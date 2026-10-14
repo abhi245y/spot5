@@ -34,12 +34,6 @@ std::int64_t now_ms()
     return duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
 }
 
-struct Reply
-{
-    int status = 0;
-    std::string body;
-};
-
 // One authorised spclient call. Status 0 means it never got an answer.
 Reply call(cspot::AccessKeyFetcher &keys, const std::string &path, const char *accept,
            const std::string *post_body = nullptr)
@@ -74,6 +68,32 @@ Reply call(cspot::AccessKeyFetcher &keys, const std::string &path, const char *a
     if (reply.status != 200)
         hui::sys::log("[HOME] %s -> HTTP %d", path.substr(0, path.find('?')).c_str(), reply.status);
     return reply;
+}
+
+// web-player-ids.json, kept current by the web-player-ids workflow.
+constexpr const char *kIdsUrl = "https://raw.githubusercontent.com/abhi245y/spot5/web-player-ids/web-player-ids.json";
+constexpr std::int64_t kIdsDailyMs = 24LL * 3600 * 1000;
+constexpr std::int64_t kIdsRetryMs = 10LL * 60 * 1000;
+
+// {"operations": {name: 64 hex}} -> the valid entries (anything else is ignored).
+std::map<std::string, std::string> parse_ids(const std::string &text)
+{
+    std::map<std::string, std::string> ids;
+    const auto json = nlohmann::json::parse(text, nullptr, false);
+    if (!json.is_object() || !json.contains("operations") || !json["operations"].is_object())
+        return ids;
+    for (const auto &[name, value] : json["operations"].items())
+    {
+        if (!value.is_string() || name.empty() || name.size() > 64)
+            continue;
+        const std::string id = value.get<std::string>();
+        const bool hex = id.size() == 64 && std::all_of(id.begin(), id.end(), [](char c) {
+                             return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+                         });
+        if (hex)
+            ids[name] = id;
+    }
+    return ids;
 }
 
 // What the user is told when pathfinder no longer knows an operation id.
@@ -125,6 +145,7 @@ Browser::Browser(std::shared_ptr<cspot::Context> ctx, std::string timezone)
     : ctx_(std::move(ctx)), timezone_(std::move(timezone))
 {
     keys_ = std::make_unique<cspot::AccessKeyFetcher>(ctx_);
+    ids_ = parse_ids(app::read_file(app::paths::kWebPlayerIds)); // the last ones read, if any
     {
         screens::Library cached;
         long long fetched = 0;
@@ -237,6 +258,57 @@ void Browser::forget_library()
     // wide art is still valid (only URLs).
 }
 
+std::string Browser::operation_id(const char *name, const char *built_in) const
+{
+    const auto found = ids_.find(name);
+    return found != ids_.end() ? found->second : built_in;
+}
+
+bool Browser::refresh_ids(bool now)
+{
+    const std::int64_t at = now_ms();
+    if (now ? at - ids_forced_ms_ < kIdsRetryMs : at - ids_checked_ms_ < kIdsDailyMs)
+        return false;
+    ids_checked_ms_ = at;
+    if (now)
+        ids_forced_ms_ = at;
+    std::string text;
+    try
+    {
+        auto response = bell::HTTPClient::get(kIdsUrl, {{"Accept", "application/json"}});
+        if (response->statusCode() == 200)
+            text = std::string(response->body());
+        else
+            hui::sys::log("[HOME] web player ids -> HTTP %d", response->statusCode());
+    }
+    catch (const std::exception &e)
+    {
+        hui::sys::log("[HOME] web player ids: %s", e.what());
+    }
+    std::map<std::string, std::string> fresh = parse_ids(text);
+    if (fresh.empty())
+        return false;
+    const bool changed = fresh != ids_;
+    ids_ = std::move(fresh);
+    if (changed)
+    {
+        hui::sys::log("[HOME] web player ids: %zu read, some changed", ids_.size());
+        if (!app::write_file(app::paths::kWebPlayerIds, text))
+            hui::sys::log("[HOME] note: could not save %s", app::paths::kWebPlayerIds.c_str());
+    }
+    return changed;
+}
+
+Reply Browser::graphql(const char *name, const char *built_in, const std::string &variables_json)
+{
+    const std::string id = operation_id(name, built_in);
+    Reply reply = pathfinder(*keys_, name, library::query(name, id.c_str(), variables_json));
+    // A retired id: perhaps the workflow has the new one already.
+    if (reply.status == 401 && refresh_ids(true) && operation_id(name, built_in) != id)
+        reply = pathfinder(*keys_, name, library::query(name, operation_id(name, built_in).c_str(), variables_json));
+    return reply;
+}
+
 std::string Browser::take_notice()
 {
     std::scoped_lock guard(lock_);
@@ -305,6 +377,14 @@ void *Browser::entry(void *self)
 
 void Browser::run()
 {
+    try
+    {
+        refresh_ids(false); // once per launch (and daily after); a 401 asks again sooner
+    }
+    catch (const std::exception &e)
+    {
+        hui::sys::log("[HOME] web player ids: %s", e.what());
+    }
     for (;;)
     {
         Job job;
@@ -464,9 +544,7 @@ void Browser::fetch_library()
         }
         if (offset > 0)
             hui::sys::sleep_us(300000);
-        const Reply reply = pathfinder(*keys_, "libraryV3",
-                                       library::query("libraryV3", library::kLibraryV3,
-                                                      library::library_variables(offset)));
+        const Reply reply = graphql("libraryV3", library::kLibraryV3, library::library_variables(offset));
         const std::size_t before = fresh.items.size();
         if (reply.status != 200 || !library::parse_library_page(reply.body, fresh.items, total))
         {
@@ -527,9 +605,7 @@ void Browser::fetch_artist(const std::string &uri)
 {
     auto page = std::make_shared<screens::ArtistPage>();
     page->card.uri = uri;
-    const Reply reply = pathfinder(*keys_, "queryArtistOverview",
-                                   library::query("queryArtistOverview", library::kArtistOverview,
-                                                  library::artist_variables(uri)));
+    const Reply reply = graphql("queryArtistOverview", library::kArtistOverview, library::artist_variables(uri));
     if (reply.status != 200 || !library::parse_artist(reply.body, *page))
     {
         page->loading = false;

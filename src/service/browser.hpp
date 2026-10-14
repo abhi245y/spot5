@@ -19,6 +19,7 @@
 #include <deque>
 #include <memory>
 #include <mutex>
+#include <map>
 #include <optional>
 #include <string>
 #include <vector>
@@ -36,6 +37,13 @@ namespace service
 {
 
 // A track list ready for Session::play, or why there is none.
+// One HTTP answer; status 0 means none came.
+struct Reply
+{
+    int status = 0;
+    std::string body;
+};
+
 struct Resolved
 {
     std::string context_uri;
@@ -108,6 +116,14 @@ class Browser
     void fetch_home();
     Resolved fetch_tracks(const screens::PlayRequest &request);
     Resolved fetch_radio(const std::string &track_uri);
+    // One pathfinder operation by name, with its id from web-player-ids.json
+    // when known, else `built_in`. A 401 (a retired id) re-reads the file
+    // and tries once more with a new id.
+    Reply graphql(const char *name, const char *built_in, const std::string &variables_json);
+    // Reads web-player-ids.json from GitHub: at most once a day, or now
+    // (`now`, at most every ten minutes). True when an id changed.
+    bool refresh_ids(bool now);
+    std::string operation_id(const char *name, const char *built_in) const;
     void fetch_details(const std::vector<std::string> &uris);
     void fetch_library();
     void fetch_artist(const std::string &uri);
@@ -136,6 +152,11 @@ class Browser
     long long library_fetched_ms_ = 0;
     screens::Library library_kept_; // worker thread only: the last library, for its wide art
     std::string notice_;            // under lock_ (take_notice)
+    // Worker thread only: operation ids from web-player-ids.json, and when
+    // it was last asked for.
+    std::map<std::string, std::string> ids_;
+    std::int64_t ids_checked_ms_ = 0;
+    std::int64_t ids_forced_ms_ = 0;
     std::int64_t fetched_ms_ = 0;
 };
 
