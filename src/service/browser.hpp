@@ -117,12 +117,12 @@ class Browser
     Resolved fetch_tracks(const screens::PlayRequest &request);
     Resolved fetch_radio(const std::string &track_uri);
     // One pathfinder operation by name, with its id from web-player-ids.json
-    // when known, else `built_in`. A 401 (a retired id) re-reads the file
-    // and tries once more with a new id.
+    // when one was saved, else `built_in`. Only a 401 (a retired id) reads
+    // the file from GitHub, then tries once more with a new id.
     Reply graphql(const char *name, const char *built_in, const std::string &variables_json);
-    // Reads web-player-ids.json from GitHub: at most once a day, or now
-    // (`now`, at most every ten minutes). True when an id changed.
-    bool refresh_ids(bool now);
+    // Reads web-player-ids.json from GitHub (after a 401, at most every ten
+    // minutes). True when an id changed.
+    bool refresh_ids();
     std::string operation_id(const char *name, const char *built_in) const;
     void fetch_details(const std::vector<std::string> &uris);
     void fetch_library();
@@ -152,11 +152,10 @@ class Browser
     long long library_fetched_ms_ = 0;
     screens::Library library_kept_; // worker thread only: the last library, for its wide art
     std::string notice_;            // under lock_ (take_notice)
-    // Worker thread only: operation ids from web-player-ids.json, and when
-    // it was last asked for.
+    // Worker thread only: operation ids from web-player-ids.json (saved, so
+    // they last across launches), and when it was last read.
     std::map<std::string, std::string> ids_;
-    std::int64_t ids_checked_ms_ = 0;
-    std::int64_t ids_forced_ms_ = 0;
+    std::int64_t ids_read_ms_ = 0;
     std::int64_t fetched_ms_ = 0;
 };
 

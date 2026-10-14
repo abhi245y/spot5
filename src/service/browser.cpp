@@ -72,8 +72,7 @@ Reply call(cspot::AccessKeyFetcher &keys, const std::string &path, const char *a
 
 // web-player-ids.json, kept current by the web-player-ids workflow.
 constexpr const char *kIdsUrl = "https://raw.githubusercontent.com/abhi245y/spot5/web-player-ids/web-player-ids.json";
-constexpr std::int64_t kIdsDailyMs = 24LL * 3600 * 1000;
-constexpr std::int64_t kIdsRetryMs = 10LL * 60 * 1000;
+constexpr std::int64_t kIdsRetryMs = 10LL * 60 * 1000; // a 401 re-reads it at most this often
 
 // {"operations": {name: 64 hex}} -> the valid entries (anything else is ignored).
 std::map<std::string, std::string> parse_ids(const std::string &text)
@@ -264,14 +263,12 @@ std::string Browser::operation_id(const char *name, const char *built_in) const
     return found != ids_.end() ? found->second : built_in;
 }
 
-bool Browser::refresh_ids(bool now)
+bool Browser::refresh_ids()
 {
     const std::int64_t at = now_ms();
-    if (now ? at - ids_forced_ms_ < kIdsRetryMs : at - ids_checked_ms_ < kIdsDailyMs)
+    if (ids_read_ms_ != 0 && at - ids_read_ms_ < kIdsRetryMs)
         return false;
-    ids_checked_ms_ = at;
-    if (now)
-        ids_forced_ms_ = at;
+    ids_read_ms_ = at;
     std::string text;
     try
     {
@@ -304,7 +301,7 @@ Reply Browser::graphql(const char *name, const char *built_in, const std::string
     const std::string id = operation_id(name, built_in);
     Reply reply = pathfinder(*keys_, name, library::query(name, id.c_str(), variables_json));
     // A retired id: perhaps the workflow has the new one already.
-    if (reply.status == 401 && refresh_ids(true) && operation_id(name, built_in) != id)
+    if (reply.status == 401 && refresh_ids() && operation_id(name, built_in) != id)
         reply = pathfinder(*keys_, name, library::query(name, operation_id(name, built_in).c_str(), variables_json));
     return reply;
 }
@@ -377,14 +374,6 @@ void *Browser::entry(void *self)
 
 void Browser::run()
 {
-    try
-    {
-        refresh_ids(false); // once per launch (and daily after); a 401 asks again sooner
-    }
-    catch (const std::exception &e)
-    {
-        hui::sys::log("[HOME] web player ids: %s", e.what());
-    }
     for (;;)
     {
         Job job;
