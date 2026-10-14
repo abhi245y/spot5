@@ -117,12 +117,20 @@ class Browser
     Resolved fetch_tracks(const screens::PlayRequest &request);
     Resolved fetch_radio(const std::string &track_uri);
     // One pathfinder operation by name, with its id from web-player-ids.json
-    // when one was saved, else `built_in`. Only a 401 (a retired id) reads
-    // the file from GitHub, then tries once more with a new id.
+    // when one was saved, else `built_in`. A 401 (a retired id) starts
+    // reading the file from GitHub; the calls after it use the new ids.
     Reply graphql(const char *name, const char *built_in, const std::string &variables_json);
-    // Reads web-player-ids.json from GitHub (after a 401, at most every ten
-    // minutes). True when an id changed.
-    bool refresh_ids();
+    // Starts reading web-player-ids.json from GitHub on its own thread (at
+    // most every ten minutes); adopt_ids() takes the result.
+    void fetch_ids();
+    void adopt_ids();
+    struct IdsFetch
+    {
+        std::mutex lock;
+        bool running = false;
+        std::string text; // the file, when a fetch has finished and nobody took it yet
+    };
+    static void *ids_entry(void *argument);
     std::string operation_id(const char *name, const char *built_in) const;
     void fetch_details(const std::vector<std::string> &uris);
     void fetch_library();
@@ -156,6 +164,8 @@ class Browser
     // they last across launches), and when it was last read.
     std::map<std::string, std::string> ids_;
     std::int64_t ids_read_ms_ = 0;
+    // Shared with the fetch thread, which may outlive this browser.
+    std::shared_ptr<IdsFetch> ids_fetch_ = std::make_shared<IdsFetch>();
     std::int64_t fetched_ms_ = 0;
 };
 

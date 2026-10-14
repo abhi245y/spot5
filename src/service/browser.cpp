@@ -10,6 +10,11 @@
 #include <map>
 #include <random>
 
+#include <arpa/inet.h>
+#include <netdb.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+
 #include "AccessKeyFetcher.h"
 #include "CSpotContext.h"
 #include "HTTPClient.h"
@@ -263,13 +268,27 @@ std::string Browser::operation_id(const char *name, const char *built_in) const
     return found != ids_.end() ? found->second : built_in;
 }
 
-bool Browser::refresh_ids()
+// The file from GitHub, on a thread of its own: a slow or failing connection
+// must never hold up the worker (playlists wait behind it).
+void *Browser::ids_entry(void *argument)
 {
-    const std::int64_t at = now_ms();
-    if (ids_read_ms_ != 0 && at - ids_read_ms_ < kIdsRetryMs)
-        return false;
-    ids_read_ms_ = at;
+    const std::unique_ptr<std::shared_ptr<IdsFetch>> fetch(static_cast<std::shared_ptr<IdsFetch> *>(argument));
+    const std::int64_t start = now_ms();
     std::string text;
+    // Where the console reaches GitHub (some networks redirect it).
+    addrinfo hints{};
+    hints.ai_socktype = SOCK_STREAM;
+    addrinfo *found = nullptr;
+    if (getaddrinfo("raw.githubusercontent.com", "443", &hints, &found) == 0 && found != nullptr)
+    {
+        char address[INET6_ADDRSTRLEN] = "?";
+        const void *raw = found->ai_family == AF_INET6
+                              ? static_cast<const void *>(&reinterpret_cast<sockaddr_in6 *>(found->ai_addr)->sin6_addr)
+                              : static_cast<const void *>(&reinterpret_cast<sockaddr_in *>(found->ai_addr)->sin_addr);
+        inet_ntop(found->ai_family, raw, address, sizeof(address));
+        hui::sys::log("[HOME] web player ids: raw.githubusercontent.com is %s", address);
+        freeaddrinfo(found);
+    }
     try
     {
         auto response = bell::HTTPClient::get(kIdsUrl, {{"Accept", "application/json"}});
@@ -280,29 +299,66 @@ bool Browser::refresh_ids()
     }
     catch (const std::exception &e)
     {
-        hui::sys::log("[HOME] web player ids: %s", e.what());
+        hui::sys::log("[HOME] web player ids: %s after %lld ms", e.what(),
+                      static_cast<long long>(now_ms() - start));
+    }
+    std::scoped_lock guard((*fetch)->lock);
+    (*fetch)->text = std::move(text);
+    (*fetch)->running = false;
+    return nullptr;
+}
+
+void Browser::fetch_ids()
+{
+    const std::int64_t at = now_ms();
+    if (ids_read_ms_ != 0 && at - ids_read_ms_ < kIdsRetryMs)
+        return;
+    {
+        std::scoped_lock guard(ids_fetch_->lock);
+        if (ids_fetch_->running)
+            return;
+        ids_fetch_->running = true;
+    }
+    ids_read_ms_ = at;
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, 1 << 20); // TLS handshake
+    pthread_t thread;
+    auto *argument = new std::shared_ptr<IdsFetch>(ids_fetch_);
+    if (pthread_create(&thread, &attr, &Browser::ids_entry, argument) == 0)
+        pthread_detach(thread);
+    else
+    {
+        delete argument;
+        std::scoped_lock guard(ids_fetch_->lock);
+        ids_fetch_->running = false;
+    }
+    pthread_attr_destroy(&attr);
+}
+
+void Browser::adopt_ids()
+{
+    std::string text;
+    {
+        std::scoped_lock guard(ids_fetch_->lock);
+        text.swap(ids_fetch_->text);
     }
     std::map<std::string, std::string> fresh = parse_ids(text);
-    if (fresh.empty())
-        return false;
-    const bool changed = fresh != ids_;
+    if (fresh.empty() || fresh == ids_)
+        return;
     ids_ = std::move(fresh);
-    if (changed)
-    {
-        hui::sys::log("[HOME] web player ids: %zu read, some changed", ids_.size());
-        if (!app::write_file(app::paths::kWebPlayerIds, text))
-            hui::sys::log("[HOME] note: could not save %s", app::paths::kWebPlayerIds.c_str());
-    }
-    return changed;
+    hui::sys::log("[HOME] web player ids: %zu read, some changed", ids_.size());
+    if (!app::write_file(app::paths::kWebPlayerIds, text))
+        hui::sys::log("[HOME] note: could not save %s", app::paths::kWebPlayerIds.c_str());
 }
 
 Reply Browser::graphql(const char *name, const char *built_in, const std::string &variables_json)
 {
-    const std::string id = operation_id(name, built_in);
-    Reply reply = pathfinder(*keys_, name, library::query(name, id.c_str(), variables_json));
-    // A retired id: perhaps the workflow has the new one already.
-    if (reply.status == 401 && refresh_ids() && operation_id(name, built_in) != id)
-        reply = pathfinder(*keys_, name, library::query(name, operation_id(name, built_in).c_str(), variables_json));
+    adopt_ids(); // ids fetched since the last call, if any
+    Reply reply = pathfinder(*keys_, name, library::query(name, operation_id(name, built_in).c_str(), variables_json));
+    // A retired id: ask GitHub for the new one; the next call uses it.
+    if (reply.status == 401)
+        fetch_ids();
     return reply;
 }
 
