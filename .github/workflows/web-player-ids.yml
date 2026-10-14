@@ -1,7 +1,11 @@
 # Keeps the web player's GraphQL operation ids current for Spot5. Spotify
 # retires them when it ships a new web player; when the app is refused one
-# (HTTP 401) it reads web-player-ids.json from the web-player-ids branch
-# instead of needing an update. A commit is made only when an id changed.
+# (HTTP 401) it reads web-player-ids.json from the web-player-ids branch.
+#
+# New ids are only proposed: a pull request from web-player-ids-update into
+# web-player-ids, listing what changed. Test it on a console first (copy its
+# web-player-ids.json into the app's folder), then merge: consoles see the
+# ids only after the merge.
 name: Web player ids
 
 on:
@@ -11,6 +15,7 @@ on:
 
 permissions:
   contents: write
+  pull-requests: write
 
 jobs:
   refresh:
@@ -21,27 +26,43 @@ jobs:
       - name: Read the ids from open.spotify.com
         run: python3 tools/web-player-ids.py new.json
 
-      - name: Save them when an id changed
+      - name: Propose them when an id changed
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          git fetch origin web-player-ids || true
-          if git rev-parse -q --verify origin/web-player-ids >/dev/null; then
-            git worktree add ids origin/web-player-ids
-            git -C ids checkout -B web-player-ids
-          else
-            git worktree add --orphan -b web-player-ids ids
-          fi
-          if [ -f ids/web-player-ids.json ] && python3 -c '
+          git fetch origin web-player-ids
+          git worktree add ids origin/web-player-ids
+          python3 - <<'EOF' > changes.md
           import json, sys
           old = json.load(open("ids/web-player-ids.json"))["operations"]
           new = json.load(open("new.json"))["operations"]
-          sys.exit(0 if old == new else 1)'; then
+          rows = [f"| `{n}` | `{old.get(n, '-')[:12]}` | `{new.get(n, '-')[:12]}` |"
+                  for n in sorted(set(old) | set(new)) if old.get(n) != new.get(n)]
+          if rows:
+              print("Operation ids changed in Spotify's web player:\n")
+              print("| Operation | Live (web-player-ids) | Proposed |\n|---|---|---|")
+              print("\n".join(rows))
+              print("\nTest: copy this branch's `web-player-ids.json` to "
+                    "`/data/homebrew/PPSA99061/` on a console, try what uses these "
+                    "operations, then merge. Consoles read the file only after the merge.")
+          EOF
+          if [ ! -s changes.md ]; then
             echo "No id changed."
             exit 0
           fi
-          cp new.json ids/web-player-ids.json
+          cat changes.md
           cd ids
+          git checkout -B web-player-ids-update
+          cp ../new.json web-player-ids.json
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add web-player-ids.json
           git commit -m "Web player ids, $(date -u +%F)"
-          git push origin web-player-ids
+          git push --force origin web-player-ids-update
+          open=$(gh pr list --head web-player-ids-update --base web-player-ids --json number -q '.[0].number')
+          if [ -n "$open" ]; then
+            gh pr edit "$open" --body-file ../changes.md
+          else
+            gh pr create --base web-player-ids --head web-player-ids-update \
+              --title "Web player ids changed" --body-file ../changes.md
+          fi
