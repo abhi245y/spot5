@@ -1,0 +1,47 @@
+# Keeps the web player's GraphQL operation ids current for Spot5. Spotify
+# retires them when it ships a new web player; the app then reads
+# web-player-ids.json from the web-player-ids branch instead of needing an
+# update. A commit is made only when an id changed.
+name: Web player ids
+
+on:
+  schedule:
+    - cron: "17 4 * * *" # daily, 04:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read the ids from open.spotify.com
+        run: python3 tools/web-player-ids.py new.json
+
+      - name: Save them when an id changed
+        run: |
+          git fetch origin web-player-ids || true
+          if git rev-parse -q --verify origin/web-player-ids >/dev/null; then
+            git worktree add ids origin/web-player-ids
+            git -C ids checkout -B web-player-ids
+          else
+            git worktree add --orphan -b web-player-ids ids
+          fi
+          if [ -f ids/web-player-ids.json ] && python3 -c '
+          import json, sys
+          old = json.load(open("ids/web-player-ids.json"))["operations"]
+          new = json.load(open("new.json"))["operations"]
+          sys.exit(0 if old == new else 1)'; then
+            echo "No id changed."
+            exit 0
+          fi
+          cp new.json ids/web-player-ids.json
+          cd ids
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add web-player-ids.json
+          git commit -m "Web player ids, $(date -u +%F)"
+          git push origin web-player-ids
