@@ -447,6 +447,8 @@ void Controller::step_browser()
     for (const screens::Request &request : requests)
         handle_request(request);
 
+    if (std::string notice = browser.take_notice(); !notice.empty())
+        set_notice(notice);
     if (auto library = browser.take_library())
     {
         std::scoped_lock guard(lock_);

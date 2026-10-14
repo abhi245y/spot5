@@ -76,9 +76,19 @@ Reply call(cspot::AccessKeyFetcher &keys, const std::string &path, const char *a
     return reply;
 }
 
+// What the user is told when pathfinder no longer knows an operation id.
+std::string outdated(const char *what)
+{
+    return std::string("Spotify changed its web player, so Spot5 can't ") + what +
+           " until Spot5 is updated.";
+}
+
 // One pathfinder query (the web player's GraphQL service): our login5 token,
 // the client-token and the web player's app-platform header.
-Reply pathfinder(cspot::AccessKeyFetcher &keys, const std::string &body)
+// Operations are named by the web player's persisted-query ids (sha256). An
+// id Spotify has retired answers HTTP 401 with an empty body, though the token
+// is good: callers tell the user with outdated().
+Reply pathfinder(cspot::AccessKeyFetcher &keys, const char *operation, const std::string &body)
 {
     Reply reply;
     try
@@ -101,8 +111,11 @@ Reply pathfinder(cspot::AccessKeyFetcher &keys, const std::string &body)
     {
         hui::sys::log("[HOME] pathfinder: %s", e.what());
     }
-    if (reply.status != 200)
-        hui::sys::log("[HOME] pathfinder -> HTTP %d", reply.status);
+    if (reply.status == 401)
+        hui::sys::log("[HOME] pathfinder %s -> HTTP 401: Spotify no longer knows this operation id "
+                      "(web player updated); Spot5 needs the new id", operation);
+    else if (reply.status != 200)
+        hui::sys::log("[HOME] pathfinder %s -> HTTP %d", operation, reply.status);
     return reply;
 }
 
@@ -222,6 +235,12 @@ void Browser::forget_library()
     library_fetched_ms_ = 0;
     // library_kept_ belongs to the worker; a fresh fetch replaces it, and its
     // wide art is still valid (only URLs).
+}
+
+std::string Browser::take_notice()
+{
+    std::scoped_lock guard(lock_);
+    return std::exchange(notice_, std::string());
 }
 
 std::shared_ptr<const screens::Library> Browser::take_library()
@@ -445,11 +464,19 @@ void Browser::fetch_library()
         }
         if (offset > 0)
             hui::sys::sleep_us(300000);
-        const Reply reply = pathfinder(*keys_, library::query("libraryV3", library::kLibraryV3,
-                                                              library::library_variables(offset)));
+        const Reply reply = pathfinder(*keys_, "libraryV3",
+                                       library::query("libraryV3", library::kLibraryV3,
+                                                      library::library_variables(offset)));
         const std::size_t before = fresh.items.size();
         if (reply.status != 200 || !library::parse_library_page(reply.body, fresh.items, total))
+        {
+            if (reply.status == 401)
+            {
+                std::scoped_lock guard(lock_);
+                notice_ = outdated("update Your Library");
+            }
             return; // keep what we have; never cache a partial error
+        }
         if (offset + library::kPageSize >= total || fresh.items.size() == before)
             break;
     }
@@ -500,12 +527,14 @@ void Browser::fetch_artist(const std::string &uri)
 {
     auto page = std::make_shared<screens::ArtistPage>();
     page->card.uri = uri;
-    const Reply reply = pathfinder(*keys_, library::query("queryArtistOverview", library::kArtistOverview,
-                                                          library::artist_variables(uri)));
+    const Reply reply = pathfinder(*keys_, "queryArtistOverview",
+                                   library::query("queryArtistOverview", library::kArtistOverview,
+                                                  library::artist_variables(uri)));
     if (reply.status != 200 || !library::parse_artist(reply.body, *page))
     {
         page->loading = false;
-        page->error = "Couldn't load this artist. Try again in a moment.";
+        page->error = reply.status == 401 ? outdated("open artist pages")
+                                          : "Couldn't load this artist. Try again in a moment.";
     }
     hui::sys::log("[HOME] artist %s: %zu top tracks, header %s", uri.c_str(), page->top.size(),
                   page->card.wide.empty() ? "none" : "yes");

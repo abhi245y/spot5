@@ -84,6 +84,8 @@ class Browser
     std::optional<Resolved> take_opened();
     std::vector<screens::TrackRow> take_described();
     std::shared_ptr<const screens::Library> take_library();
+    // Something to tell the user once (a failure with no page to show it on).
+    std::string take_notice();
     std::shared_ptr<const screens::ArtistPage> take_artist();
     long long library_fetched_ms();
     bool busy();
@@ -133,6 +135,7 @@ class Browser
     std::shared_ptr<const screens::ArtistPage> artist_;
     long long library_fetched_ms_ = 0;
     screens::Library library_kept_; // worker thread only: the last library, for its wide art
+    std::string notice_;            // under lock_ (take_notice)
     std::int64_t fetched_ms_ = 0;
 };
 
