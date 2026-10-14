@@ -1,7 +1,7 @@
 # Keeps the web player's GraphQL operation ids current for Spot5. Spotify
-# retires them when it ships a new web player; the app then reads
-# web-player-ids.json from the web-player-ids branch instead of needing an
-# update. A commit is made only when an id changed.
+# retires them when it ships a new web player; when the app is refused one
+# (HTTP 401) it reads web-player-ids.json from the web-player-ids branch
+# instead of needing an update. A commit is made only when an id changed.
 name: Web player ids
 
 on:

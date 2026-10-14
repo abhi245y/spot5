@@ -99,7 +99,7 @@ std::map<std::string, std::string> parse_ids(const std::string &text)
 std::string outdated(const char *what)
 {
     return std::string("Spotify changed its web player, so Spot5 can't ") + what +
-           " until Spot5 is updated.";
+           " yet. It catches up by itself, usually within a day.";
 }
 
 // One pathfinder query (the web player's GraphQL service): our login5 token,
