@@ -1003,7 +1003,10 @@ class NowPlaying final : public Screen
         }
         if (lines_.empty())
         {
-            ui::text(list, fonts.semibold, lyrics_->failed ? "Couldn't load the lyrics" : "No lyrics for this song", x, kSideY + 90, kLyricSize, kWhite.with_alpha(0.6f));
+            const char *line = lyrics_->refused  ? "Spotify won't share lyrics with Spot5"
+                               : lyrics_->failed ? "Couldn't load the lyrics"
+                                                 : "No lyrics for this song";
+            ui::text(list, fonts.semibold, line, x, kSideY + 90, kLyricSize, kWhite.with_alpha(0.6f));
             return;
         }
         const bool choosing = zone_ == Zone::side && lyrics_->synced;

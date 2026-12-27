@@ -12,3 +12,8 @@
 // Persistent PSA key storage sits on FS_IO; nothing here stores keys.
 #undef MBEDTLS_PSA_ITS_FILE_C
 #undef MBEDTLS_PSA_CRYPTO_STORAGE_C
+// Several connections are opened at once (covers, music, Home), and TLS 1.3 keeps its keys in
+// one store for all: without locks handshakes failed with -110 (tests/tls_threads_test.c).
+// These two change class layouts: APP_DEFINITIONS in the Makefile has them too.
+#define MBEDTLS_THREADING_C
+#define MBEDTLS_THREADING_PTHREAD

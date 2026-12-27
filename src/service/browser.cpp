@@ -4,6 +4,7 @@
 #include "service/browser.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <exception>
@@ -725,18 +726,22 @@ void Browser::fetch_library()
 
 void Browser::fetch_lyrics(const std::string &uri)
 {
+    static std::atomic<bool> refused{false}; // for the app's run: a reconnect makes a new Browser
     auto lyrics = std::make_shared<screens::Lyrics>();
     lyrics->uri = uri;
     lyrics->loading = false;
     const std::string kTrack = "spotify:track:";
-    if (uri.rfind(kTrack, 0) == 0) // a podcast has none
+    if (uri.rfind(kTrack, 0) == 0 && !refused) // a podcast has none
     {
         const Reply reply = call(*keys_, "color-lyrics/v2/track/" + uri.substr(kTrack.size()) +
                                              "?format=json&vocalRemoval=false&market=from_token",
                                  "application/json", nullptr, true);
+        // 403: Spotify refuses this client (every song tried so far): not asked again in this run.
+        refused = reply.status == 403;
         // 404: this song has none.
         lyrics->failed = reply.status != 404 && (reply.status != 200 || !library::parse_lyrics(reply.body, *lyrics));
     }
+    lyrics->refused = refused;
     hui::sys::log("[HOME] lyrics: %zu lines%s", lyrics->lines.size(), lyrics->synced ? ", timed" : "");
     std::scoped_lock guard(lock_);
     lyrics_ = std::move(lyrics);

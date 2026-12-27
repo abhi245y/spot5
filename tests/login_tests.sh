@@ -17,14 +17,18 @@ includes=(-I"$root/src" -I"$mbedtls/include" -I"$bell/main/io/include" -I"$bell/
     -I"$cspot/include" -I"$root/third_party/cspot/generated" -I"$bell/external/tremor"
     -I"$bell/external/civetweb/include")
 # The defines that change what the headers declare (tools/build-deps.sh).
-defines=(-DBELL_DISABLE_FMT -DBELL_DISABLE_REGEX -DPB_ENABLE_MALLOC -DPB_FIELD_32BIT)
+threads=(-DMBEDTLS_THREADING_C -DMBEDTLS_THREADING_PTHREAD) # src/platform/mbedtls_ps5_config.h
+defines=(-DBELL_DISABLE_FMT -DBELL_DISABLE_REGEX -DPB_ENABLE_MALLOC -DPB_FIELD_32BIT "${threads[@]}")
 
-if [[ ! -f $out/libmbedtls.a ]]; then
+if [[ ! -f $out/libmbedtls-threads.a ]]; then
     for source in "$mbedtls"/library/*.c; do
-        "$cc" -O1 -w -I"$mbedtls/include" -c "$source" -o "$out/mbedtls/$(basename "$source").o"
+        "$cc" -O1 -w "${threads[@]}" -I"$mbedtls/include" -c "$source" -o "$out/mbedtls/$(basename "$source").o"
     done
-    ar rcs "$out/libmbedtls.a" "$out"/mbedtls/*.o
+    ar rcs "$out/libmbedtls-threads.a" "$out"/mbedtls/*.o
 fi
+"$cc" -O1 -Wall "${threads[@]}" -I"$mbedtls/include" "$root/tests/tls_threads_test.c" "$out/libmbedtls-threads.a" \
+    -lpthread -o "$out/tls_threads_test"
+timeout 120 "$out/tls_threads_test"
 
 sources=("$root/src/service/code_login.cpp" "$root/host/platform_host.cpp")
 for name in TLSSocket SocketStream URLParser HTTPClient X509Bundle; do
@@ -54,6 +58,6 @@ ar rcs "$out/libunder-test.a" "${objects[@]}"
 # -UNDEBUG: the checks are asserts.
 for test in code_login_test token_login_test; do
     "$cxx" -std=c++20 -O1 -Wall -Wextra -UNDEBUG "${defines[@]}" "${includes[@]}" "$root/tests/$test.cpp" \
-        "$out/libunder-test.a" "$out/libmbedtls.a" -lpthread -o "$out/$test"
+        "$out/libunder-test.a" "$out/libmbedtls-threads.a" -lpthread -o "$out/$test"
     timeout 120 "$out/$test"
 done

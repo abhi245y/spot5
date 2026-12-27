@@ -116,6 +116,7 @@ struct Lyrics
     bool loading = true; // asked for, not here yet
     bool synced = false; // the lines have times
     bool failed = false; // no answer; asked again when the song or the view comes back
+    bool refused = false; // Spotify said no, for every song
     std::vector<Line> lines; // none and not loading: this song has no lyrics
 };
 
