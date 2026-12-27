@@ -9,6 +9,7 @@
 #include <map>
 
 #include "core/tween.hpp"
+#include "screens/parts.hpp"
 #include "screens/style.hpp"
 #include "ui/glyphs.hpp"
 #include "ui/motion.hpp"
@@ -46,13 +47,6 @@ enum class Zone
     albums,
     singles,
 };
-
-std::string clock_text(std::uint32_t ms)
-{
-    char text[16];
-    std::snprintf(text, sizeof(text), "%u:%02u", ms / 60000, ms / 1000 % 60);
-    return text;
-}
 
 class ArtistScreen final : public Screen
 {
@@ -393,39 +387,13 @@ class ArtistScreen final : public Screen
         ui::text(list, fonts.semibold, "Popular", kMargin, kPopularTop - 30, 30, kWhite);
         if (page.loading)
             list.arc(kMargin + 20, kPopularTop + 40, 12, 3, clock_ * 5.5f, 2.2f, kGreen);
-        const std::string playing = model.queue && model.queue->playing >= 0 &&
-                                            model.queue->playing < static_cast<int>(model.queue->tracks.size())
-                                        ? model.queue->tracks[static_cast<std::size_t>(model.queue->playing)].uri
-                                        : std::string();
+        const std::string playing = playing_uri(model);
         for (int i = 0; i < std::min<int>(kPopular, static_cast<int>(page.top.size())); ++i)
         {
             const TrackRow &row = page.top[static_cast<std::size_t>(i)];
             const float cy = kPopularTop + static_cast<float>(i) * kRowH + (kRowH - 6) * 0.5f;
-            const bool now = row.uri == playing;
-            if (now)
-                for (int b = 0; b < 3; ++b)
-                {
-                    const float level = model.paused ? 0.4f : 0.35f + 0.65f * std::fabs(std::sin(clock_ * (3.1f + b * 1.7f) + b));
-                    list.rounded_rect({kMargin + 4 + static_cast<float>(b) * 8, cy + 12 - 24 * level, 5, 24 * level}, 1.5f,
-                                      kGreen);
-                }
-            else
-                ui::text(list, fonts.mono, std::to_string(i + 1), kMargin + 28, cy + 8, 22, kWhite.with_alpha(0.5f),
-                         gfx::Align::right);
-            const Rect thumb{kMargin + 50, cy - 29, 58, 58};
-            const Art art = cover(row.image);
-            if (art.texture)
-                list.image(art.texture, thumb, gfx::kFullUv, kWhite, 8);
-            else
-                list.rounded_rect(thumb, 8, kWhite.with_alpha(0.08f));
-            const float width = kListW - 260;
-            ui::text(list, fonts.semibold, fonts.semibold.font->fit(row.title, 25, width), thumb.x + 80, cy - 3, 25,
-                     now ? kGreen : kWhite);
-            ui::text(list, fonts.regular, fonts.regular.font->fit(row.artists, 20, width), thumb.x + 80, cy + 24, 20,
-                     kWhite.with_alpha(0.6f));
-            if (row.duration_ms)
-                ui::text(list, fonts.mono, clock_text(row.duration_ms), kMargin + kListW, cy + 8, 22,
-                         kWhite.with_alpha(0.6f), gfx::Align::right);
+            draw_song_row(list, fonts, row, cover(row.image), kMargin, cy, kMargin + kListW, i + 1, row.uri == playing,
+                          model.paused, clock_);
         }
         // About, beside Popular.
         if (!page.biography.empty())
@@ -462,13 +430,7 @@ class ArtistScreen final : public Screen
             if (r.x > gfx::kVirtualWidth || r.x + r.w < -40)
                 continue;
             const Card &card = cards[static_cast<std::size_t>(i)];
-            const Art art = cover(card.image);
-            if (art.texture)
-                list.image(art.texture, r, gfx::kFullUv, kWhite, 14);
-            else
-                list.rounded_rect(r, 14, kWhite.with_alpha(0.07f));
-            ui::text(list, fonts.semibold, fonts.semibold.font->fit(card.title, 22, r.w), r.x, r.y + r.h + 34, 22, kWhite);
-            ui::text(list, fonts.regular, card.subtitle, r.x, r.y + r.h + 62, 19, kWhite.with_alpha(0.6f));
+            draw_shelf_card(list, fonts, card, cover(card.image), r);
         }
         list.pop_opacity();
     }

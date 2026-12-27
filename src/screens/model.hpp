@@ -162,6 +162,23 @@ struct ArtistPage
     std::string error;
 };
 
+// What one search found (pathfinder searchDesktop), or why it did not.
+struct SearchPage
+{
+    std::string query; // what it answers
+    std::string error; // set when the search failed
+    Card top;          // the "Top result"; empty uri: none
+    TrackRow top_song; // ... when that is a song (else empty uri)
+    std::vector<TrackRow> songs;
+    std::vector<Card> artists;
+    std::vector<Card> albums;
+    std::vector<Card> playlists;
+    bool empty() const
+    {
+        return top.uri.empty() && songs.empty() && artists.empty() && albums.empty() && playlists.empty();
+    }
+};
+
 // What a screen wants played: a playlist/album/... from its first track (or
 // from track `index` of its page), in order or shuffled.
 struct PlayRequest
@@ -189,11 +206,15 @@ struct Request
         back,     // the page on top closed: show the one under it again
         home,     // every page closed
         lyrics,   // fetch the lyrics of uris[0] (the playing track)
+        search,   // search for `query`; the answer is Model::search
+        remember_search, // `query` was used: keep it in Model::recent_searches
+        clear_searches,  // forget the recent searches
     };
     Kind kind = Kind::play;
     PlayRequest play;
     Card card;
     std::vector<std::string> uris;
+    std::string query;
     std::uint32_t ms = 0;
     int index = 0;
 };
@@ -237,6 +258,8 @@ struct Model
     std::shared_ptr<const ArtistPage> artist; // the artist last opened
     std::shared_ptr<const Queue> queue;       // null when nothing is queued
     std::shared_ptr<const Lyrics> lyrics;     // the ones asked for last
+    std::shared_ptr<const SearchPage> search; // the newest search answer
+    std::vector<std::string> recent_searches; // newest first
     bool home_loading = false;            // a fetch is running
     int artwork_done = 0;                 // launch: covers loaded so far...
     int artwork_total = 0;                // ... of this many

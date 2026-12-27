@@ -11,6 +11,7 @@
 
 #include "platform/ps5/system.hpp"
 #include "service/home.hpp"
+#include "service/library.hpp"
 
 namespace app
 {
@@ -67,6 +68,7 @@ const char *state_name(State state)
 
 bool Controller::start()
 {
+    status_.recent_searches = service::library::recents_from_json(read_file(paths::kSearches));
     pthread_attr_t attr;
     pthread_attr_init(&attr);
     pthread_attr_setstacksize(&attr, 1 << 20); // cspot login + JSON parsing
@@ -186,8 +188,11 @@ void Controller::handle_commands()
             // then finds nothing saved and waits for the phone (Pairing).
             std::remove(paths::kHome.c_str()); // that account's Home and Library
             std::remove(paths::kLibrary.c_str());
+            set_recent_searches({});
+            search_query_.clear();
             {
                 std::scoped_lock guard(lock_);
+                status_.search = nullptr;
                 status_.home = nullptr;
                 status_.library = nullptr;
                 status_.artist = nullptr;
@@ -218,6 +223,7 @@ void Controller::handle_commands()
             // learned about tracks, then a fresh Home.
             std::remove(paths::kHome.c_str());
             std::remove(paths::kLibrary.c_str());
+            set_recent_searches({});
             library_asked_ms_ = 0; // fetched again with its art
             if (session_)
                 session_->browser().forget_library();
@@ -460,6 +466,11 @@ void Controller::step_browser()
         std::scoped_lock guard(lock_);
         if (status_.lyrics && status_.lyrics->uri == lyrics->uri) // else the song has changed
             status_.lyrics = std::move(lyrics);
+    }
+    if (auto found = browser.take_search(); found && found->query == search_query_) // else: older words
+    {
+        std::scoped_lock guard(lock_);
+        status_.search = std::move(found);
     }
     if (auto artist = browser.take_artist())
     {
@@ -712,6 +723,20 @@ void Controller::handle_request(const screens::Request &request)
             browser.lyrics(request.uris.front());
         }
         break;
+    case Kind::search:
+        search_query_ = request.query;
+        browser.search(request.query);
+        break;
+    case Kind::remember_search:
+    {
+        std::vector<std::string> recent = status().recent_searches;
+        service::library::remember_search(recent, request.query);
+        set_recent_searches(std::move(recent));
+        break;
+    }
+    case Kind::clear_searches:
+        set_recent_searches({});
+        break;
     case Kind::describe:
     {
         std::vector<std::string> wanted;
@@ -736,6 +761,16 @@ void Controller::handle_request(const screens::Request &request)
             set_notice("That track is no longer in the queue");
         break;
     }
+}
+
+void Controller::set_recent_searches(std::vector<std::string> recent)
+{
+    if (recent.empty())
+        std::remove(paths::kSearches.c_str());
+    else if (!write_file(paths::kSearches, service::library::recents_to_json(recent)))
+        hui::sys::log("[APP] note: could not save %s", paths::kSearches.c_str());
+    std::scoped_lock guard(lock_);
+    status_.recent_searches = std::move(recent);
 }
 
 // The open page with every known detail filled in.

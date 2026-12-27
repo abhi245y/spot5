@@ -677,13 +677,14 @@ class LibraryScreen final : public Screen
     {
         style::hint_fade(list); // content scrolled down there fades out before the hints
         list.push_opacity(tween::stagger(age_, 8, 0.08f, 0.5f));
-        ui::Hint hints[5];
+        ui::Hint hints[6];
         int count = 0;
         if (focused_item())
             hints[count++] = {ui::Button::cross, "Open"};
         if (model.has_track)
             hints[count++] = {ui::Button::triangle, "Now Playing"};
-        hints[count++] = {ui::Button::l1, "Home", ui::Button::r1};
+        hints[count++] = {ui::Button::l1, "Home"};
+        hints[count++] = {ui::Button::r1, "Search"};
         hints[count++] = {ui::Button::right_stick, "Refresh"};
         hints[count++] = {ui::Button::touchpad, "Settings \xC2\xB7 Hold to quit"};
         ui::draw_hints(list, context_.fonts, style::hint_style(), hints, count, kRight, true, style::hint_layout());

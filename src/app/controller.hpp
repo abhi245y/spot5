@@ -67,6 +67,8 @@ struct Status
     std::shared_ptr<const screens::Library> library; // kept across reconnects
     bool library_loading = false;
     std::shared_ptr<const screens::ArtistPage> artist;
+    std::shared_ptr<const screens::SearchPage> search;
+    std::vector<std::string> recent_searches;
     bool home_loading = false;
     int artwork_done = 0; // reported by the app while Step::artwork
     int artwork_total = 0;
@@ -141,6 +143,9 @@ class Controller
     std::int64_t artwork_since_ms_ = 0; // launch: when Step::artwork began
     std::int64_t library_asked_ms_ = 0; // last library request, to keep calls rare
     std::string artist_uri_;            // the artist page asked for last
+    std::string search_query_;          // the search asked for last
+    // Recent searches, changed and saved (controller thread).
+    void set_recent_searches(std::vector<std::string> recent);
     // A long context started from Home: tracks not queued yet, added a
     // window at a time as the queue runs low (dropped if the phone takes over).
     std::vector<std::string> rest_;

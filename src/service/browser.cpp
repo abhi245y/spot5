@@ -141,6 +141,8 @@ Reply pathfinder(cspot::AccessKeyFetcher &keys, const char *operation, const std
     {
         hui::sys::log("[HOME] pathfinder: %s", e.what());
     }
+    if (reply.status == 412) // others see a retired id answered so
+        reply.status = 401;
     if (reply.status == 401)
         hui::sys::log("[HOME] pathfinder %s -> HTTP 401: Spotify no longer knows this operation id "
                       "(web player updated); Spot5 needs the new id", operation);
@@ -266,6 +268,17 @@ void Browser::lyrics(const std::string &track_uri)
     job.uri = track_uri;
     std::scoped_lock guard(lock_);
     jobs_.push_front(std::move(job)); // somebody is waiting to sing
+    wake_.notify_all();
+}
+
+void Browser::search(const std::string &query)
+{
+    Job job;
+    job.kind = Job::Kind::search;
+    job.uri = query;
+    std::scoped_lock guard(lock_);
+    std::erase_if(jobs_, [](const Job &queued) { return queued.kind == Job::Kind::search; });
+    jobs_.push_front(std::move(job)); // somebody is typing
     wake_.notify_all();
 }
 
@@ -402,6 +415,12 @@ std::shared_ptr<const screens::Lyrics> Browser::take_lyrics()
     return std::exchange(lyrics_, nullptr);
 }
 
+std::shared_ptr<const screens::SearchPage> Browser::take_search()
+{
+    std::scoped_lock guard(lock_);
+    return std::exchange(search_, nullptr);
+}
+
 long long Browser::library_fetched_ms()
 {
     std::scoped_lock guard(lock_);
@@ -435,7 +454,8 @@ std::optional<Resolved> Browser::take_resolved()
 bool Browser::busy()
 {
     std::scoped_lock guard(lock_);
-    return working_ || !jobs_.empty();
+    return working_ || std::any_of(jobs_.begin(), jobs_.end(),
+                                   [](const Job &job) { return job.kind != Job::Kind::search; });
 }
 
 std::int64_t Browser::fetched_ms()
@@ -462,7 +482,7 @@ void Browser::run()
                 return;
             job = std::move(jobs_.front());
             jobs_.pop_front();
-            working_ = true;
+            working_ = job.kind != Job::Kind::search; // busy() leaves searches out
         }
         // Replies are network input: a surprise in one must not end the app.
         try
@@ -504,6 +524,9 @@ void Browser::run()
             case Job::Kind::lyrics:
                 fetch_lyrics(job.uri);
                 break;
+            case Job::Kind::search:
+                fetch_search(job.uri);
+                break;
             }
         }
         catch (const std::exception &e)
@@ -532,6 +555,13 @@ void Browser::run()
                 lyrics->loading = false;
                 lyrics->failed = true;
                 lyrics_ = std::move(lyrics);
+            }
+            else if (job.kind == Job::Kind::search)
+            {
+                auto page = std::make_shared<screens::SearchPage>();
+                page->query = job.uri;
+                page->error = "Couldn't search. Try again in a moment.";
+                search_ = std::move(page);
             }
         }
         std::scoped_lock guard(lock_);
@@ -696,6 +726,23 @@ void Browser::fetch_lyrics(const std::string &uri)
     hui::sys::log("[HOME] lyrics: %zu lines%s", lyrics->lines.size(), lyrics->synced ? ", timed" : "");
     std::scoped_lock guard(lock_);
     lyrics_ = std::move(lyrics);
+}
+
+void Browser::fetch_search(const std::string &query)
+{
+    auto page = std::make_shared<screens::SearchPage>();
+    const Reply reply = graphql("searchDesktop", library::kSearchDesktop, library::search_variables(query));
+    if (reply.status != 200 || !library::parse_search(reply.body, *page))
+    {
+        *page = {};
+        page->error = reply.status == 401 ? outdated("search") : "Couldn't search. Try again in a moment.";
+    }
+    page->query = query;
+    // The words stay out of the log.
+    hui::sys::log("[HOME] search: %zu songs, %zu artists, %zu albums, %zu playlists", page->songs.size(),
+                  page->artists.size(), page->albums.size(), page->playlists.size());
+    std::scoped_lock guard(lock_);
+    search_ = std::move(page);
 }
 
 void Browser::fetch_artist(const std::string &uri)

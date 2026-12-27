@@ -84,6 +84,9 @@ class Browser
     void artist(const std::string &uri);
     // A track's lyrics (take_lyrics()).
     void lyrics(const std::string &track_uri);
+    // Search (take_search()). It goes ahead of everything queued, and
+    // replaces a search still waiting.
+    void search(const std::string &query);
     // Clear cache: forget the library kept here, so the next check fetches it.
     void forget_library();
 
@@ -98,7 +101,9 @@ class Browser
     std::string take_notice();
     std::shared_ptr<const screens::ArtistPage> take_artist();
     std::shared_ptr<const screens::Lyrics> take_lyrics();
+    std::shared_ptr<const screens::SearchPage> take_search();
     long long library_fetched_ms();
+    // A fetch is running or waiting (searches not counted).
     bool busy();
     // When Home was last fetched successfully (ms since epoch), 0 if never.
     std::int64_t fetched_ms();
@@ -106,10 +111,10 @@ class Browser
   private:
     struct Job
     {
-        enum class Kind { refresh, resolve, open, describe, library, artist, lyrics } kind = Kind::refresh;
+        enum class Kind { refresh, resolve, open, describe, library, artist, lyrics, search } kind = Kind::refresh;
         bool forget = false;                // refresh
         screens::PlayRequest play;          // resolve
-        std::string uri;                    // open (a track's URI for radio), artist, lyrics
+        std::string uri;                    // open (a track's URI for radio), artist, lyrics; search: the words
         bool radio = false;                 // open: the song radio of `uri`
         std::vector<std::string> uris;      // describe
     };
@@ -139,6 +144,7 @@ class Browser
     void fetch_library();
     void fetch_artist(const std::string &uri);
     void fetch_lyrics(const std::string &uri);
+    void fetch_search(const std::string &query);
 
     std::shared_ptr<cspot::Context> ctx_;
     std::string timezone_; // under lock_ (set_timezone from the controller thread)
@@ -162,6 +168,7 @@ class Browser
     std::shared_ptr<const screens::Library> library_;
     std::shared_ptr<const screens::ArtistPage> artist_;
     std::shared_ptr<const screens::Lyrics> lyrics_;
+    std::shared_ptr<const screens::SearchPage> search_;
     long long library_fetched_ms_ = 0;
     screens::Library library_kept_; // worker thread only: the last library, for its wide art
     std::string notice_;            // under lock_ (take_notice)

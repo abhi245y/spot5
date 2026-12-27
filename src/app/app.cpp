@@ -187,6 +187,8 @@ screens::Model model_from(const Status &status)
     model.artist = status.artist;
     model.queue = status.queue;
     model.lyrics = status.lyrics;
+    model.search = status.search;
+    model.recent_searches = status.recent_searches;
     model.artwork_done = status.artwork_done;
     model.artwork_total = status.artwork_total;
     model.notice = status.notice;
