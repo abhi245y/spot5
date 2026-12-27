@@ -110,9 +110,11 @@ size_t CDNAudioFile::readBytes(uint8_t* dst, size_t bytes) {
   size_t offsetPosition = position + SPOTIFY_OPUS_HEADER;
   size_t actualFileSize = this->totalFileSize + SPOTIFY_OPUS_HEADER;
 
-  if (broken || position + bytes >= this->totalFileSize) {
+  if (broken || position >= this->totalFileSize) {
     return 0;
   }
+  // spot5: the last bytes too, not an early end
+  bytes = std::min(bytes, this->totalFileSize - position);
 
   // // Opus tries to read header, use prefetched data
   if (offsetPosition < OPUS_HEADER_SIZE &&
@@ -124,19 +126,12 @@ size_t CDNAudioFile::readBytes(uint8_t* dst, size_t bytes) {
 
   // // Opus tries to read footer, use prefetched data
   if (offsetPosition >= (actualFileSize - this->footer.size())) {
-    size_t toReadBytes = bytes;
-
-    if ((position + bytes) > this->totalFileSize) {
-      // Tries to read outside of bounds, truncate
-      toReadBytes = this->totalFileSize - position;
-    }
-
     size_t footerOffset =
         offsetPosition - (actualFileSize - this->footer.size());
-    memcpy(dst, this->footer.data() + footerOffset, toReadBytes);
+    memcpy(dst, this->footer.data() + footerOffset, bytes);
 
-    position += toReadBytes;
-    return toReadBytes;
+    position += bytes;
+    return bytes;
   }
 
   // Data not in the headers. Make sense of whats going on.

@@ -36,6 +36,7 @@ class TrackPlayer : bell::Task {
       TrackLoadedCallback;
   typedef std::function<size_t(uint8_t*, size_t, std::string_view)>
       DataCallback;
+  // spot5: the last track of the queue is decoded (not yet heard).
   typedef std::function<void()> EOFCallback;
   // spot5: a track was given up; `halt` says playback must pause.
   typedef std::function<void(const TrackFailure&, bool halt)> FailedCallback;
@@ -49,6 +50,8 @@ class TrackPlayer : bell::Task {
   void loadTrackFromRef(TrackReference& ref, size_t playbackMs,
                         bool startAutomatically);
   void setDataCallback(DataCallback callback);
+  // spot5: true once everything given to the data callback was played.
+  void setDrainedCallback(std::function<bool()> callback) { drained = callback; }
 
   // CDNTrackStream::TrackInfo getCurrentTrackInfo();
   void seekMs(size_t ms);
@@ -72,6 +75,7 @@ class TrackPlayer : bell::Task {
 
   TrackLoadedCallback trackLoaded;
   DataCallback dataCallback = nullptr;
+  std::function<bool()> drained;
   EOFCallback eofCallback;
   FailedCallback failedCallback;
 

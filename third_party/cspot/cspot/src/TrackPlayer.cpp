@@ -129,11 +129,21 @@ void TrackPlayer::runTask() {
     if (!firstFailed) {
       firstFailed = track;
     }
+    // A seek meant for it is not for the next one.
+    pendingSeekPositionMs = 0;
     halted = streak.add(trackQueue->preloadAfter(track));
     if (halted) {
+      // The song before may still be heard, for as long as the user pauses it.
+      while (drained && !drained() && isRunning && !pendingReset) {
+        BELL_SLEEP_MS(50);
+      }
+      if (pendingReset || !isRunning) {
+        return;
+      }
       trackQueue->halt(firstFailed);
     }
-    failedCallback({reason, track->trackInfo.name, streak.repeated()}, halted);
+    failedCallback({reason, trackQueue->nameOf(track), streak.repeated()},
+                   halted);
   };
 
   while (isRunning) {
@@ -203,7 +213,7 @@ void TrackPlayer::runTask() {
 
       if (track->state != QueuedTrack::State::READY) {
         CSPOT_LOG(error, "Track failed to load (state %d), skipping it",
-                  static_cast<int>(track->state));
+                  static_cast<int>(track->state.load()));
         giveUp(track->state == QueuedTrack::State::PENDING_KEY
                    ? TrackFailure::Reason::KEY_REFUSED
                    : track->failReason);
@@ -334,11 +344,11 @@ void TrackPlayer::runTask() {
     }
 
     if (eof) {
-      if (trackQueue->isFinished()) {
+      // spot5: by the decoded track; the one heard can still be another
+      if (trackQueue->isLast(track)) {
         endOfQueueReached = true;
+        this->eofCallback();
       }
-
-      this->eofCallback();
     }
   }
 }

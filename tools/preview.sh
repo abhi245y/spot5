@@ -23,7 +23,7 @@ while IFS= read -r -d '' source; do
     sources+=("$source")
 done < <(find "$root/src/gfx" "$root/src/ui" "$root/src/core" "$root/src/screens" \
     "$root/src/audio" "$root/src/third_party/stb" "$root/src/third_party/qrcodegen" -type f \( -name '*.cpp' -o -name '*.c' \) \
-    ! -name player.cpp -print0 | sort -z)
+    ! -name player.cpp ! -name port_sink.cpp -print0 | sort -z)
 
 objects=()
 for source in "${sources[@]}"; do

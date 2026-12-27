@@ -26,6 +26,11 @@ Player::Player(std::shared_ptr<cspot::SpircHandler> handler, std::shared_ptr<Aud
             return on_data(data, bytes, std::string(track));
         });
 
+    handler_->getTrackPlayer()->setDrainedCallback([this] {
+        std::scoped_lock guard(lock_);
+        return buffered_ < kGrain * 2;
+    });
+
     handler_->setEventHandler([this](std::unique_ptr<cspot::SpircHandler::Event> event) {
         using Type = cspot::SpircHandler::EventType;
         std::scoped_lock guard(lock_);

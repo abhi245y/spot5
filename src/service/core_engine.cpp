@@ -205,8 +205,9 @@ void CoreEngine::handle(const std::string &text)
     {
         if (message.contains("build"))
             build_ = message["build"].get<std::string>();
-        if (message.contains("credentials") &&
-            !app::write_file(app::paths::kCredentials, message["credentials"].get<std::string>()))
+        if (message.contains("credentials"))
+            credentials_ = message["credentials"].get<std::string>();
+        if (message.contains("credentials") && !app::write_file(app::paths::kCredentials, credentials_))
             hui::sys::log("[APP] note: could not save refreshed login to %s", app::paths::kCredentials.c_str());
         if (message.contains("state"))
         {

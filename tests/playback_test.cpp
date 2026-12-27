@@ -63,6 +63,9 @@ int main()
         first_up = true;
         cspot::CDNAudioFile file({"a"}, {});
         file.openStream();
+        // The last bytes count too, however much is asked for.
+        file.seek(file.getSize() - 10);
+        assert(file.readBytes(buffer.data(), buffer.size()) == 10 && !file.failed());
         file.seek(file.getSize());
         assert(file.readBytes(buffer.data(), buffer.size()) == 0 && !file.failed());
         // A user's Next ends the retries.

@@ -77,7 +77,7 @@ typedef struct _AccountInfoFacebook {
 typedef PB_BYTES_ARRAY_T(2048) LoginCredentials_auth_data_t;
 typedef struct _LoginCredentials { 
     bool has_username;
-    char username[30]; 
+    char username[64]; 
     AuthenticationType typ; 
     LoginCredentials_auth_data_t auth_data; 
 } LoginCredentials;
@@ -106,7 +106,7 @@ typedef struct _ClientResponseEncrypted {
 typedef PB_BYTES_ARRAY_T(512) APWelcome_reusable_auth_credentials_t;
 typedef PB_BYTES_ARRAY_T(128) APWelcome_lfs_secret_t;
 typedef struct _APWelcome { 
-    char canonical_username[30]; 
+    char canonical_username[64]; 
     AccountType account_type_logged_in; 
     AccountType credentials_type_logged_in; 
     AuthenticationType reusable_auth_credentials_type; 
@@ -258,12 +258,12 @@ extern const pb_msgdesc_t AccountInfoFacebook_msg;
 #define AccountInfoFacebook_fields &AccountInfoFacebook_msg
 
 /* Maximum encoded size of messages (where known) */
-#define APWelcome_size                           1063
+#define APWelcome_size                           1097
 #define AccountInfoFacebook_size                 181
 #define AccountInfoSpotify_size                  0
 #define AccountInfo_size                         186
-#define ClientResponseEncrypted_size             2201
-#define LoginCredentials_size                    2086
+#define ClientResponseEncrypted_size             2235
+#define LoginCredentials_size                    2120
 #define SystemInfo_size                          75
 
 #ifdef __cplusplus

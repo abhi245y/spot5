@@ -61,7 +61,8 @@ build/mdns-helper.elf: helper/mdns_helper.c helper/kernel_1423_shim.c $(MDNSSVC)
 	$(PAYLOAD_CC) -I$(MDNSSVC) $(PAYLOAD_LDFLAGS) -o $@ $^ -lpthread
 
 # What we change of cspot and bell; a new libbell.a and build id follow.
-CSPOT_DIRS := third_party/cspot/cspot/src third_party/cspot/cspot/include $(BELL)/main third_party/cspot/generated
+CSPOT_DIRS := third_party/cspot/cspot/src third_party/cspot/cspot/include $(BELL)/main third_party/cspot/generated \
+	$(addprefix $(BELL)/external/,civetweb tremor) $(wildcard $(BELL)/external/nanopb/pb*)
 
 # Background play: the core payload, with the SceShellUI part (shell/) inside it.
 CORE_SOURCES := helper/core.cpp helper/shell_sink.cpp helper/core_system.cpp \

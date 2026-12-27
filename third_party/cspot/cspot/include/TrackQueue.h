@@ -51,7 +51,8 @@ class QueuedTrack {
 
   std::shared_ptr<bell::WrappedSemaphore> loadedSemaphore;
 
-  State state = State::QUEUED;  // Current state of the track
+  // Current state of the track. spot5: atomic, the decoder waits on it
+  std::atomic<State> state = State::QUEUED;
   TrackReference ref;           // Holds GID, URI and Context
   TrackInfo trackInfo;  // Full track information fetched from spotify, name etc
 
@@ -113,6 +114,10 @@ class TrackQueue : public bell::Task {
 
   bool hasTracks();
   bool isFinished();
+  // spot5: no track follows `track`, which may not be heard yet.
+  bool isLast(const std::shared_ptr<QueuedTrack>& track);
+  // spot5: its title; empty if Spotify never sent one.
+  std::string nameOf(const std::shared_ptr<QueuedTrack>& track);
   bool skipTrack(SkipDirection dir, bool expectNotify = true);
   bool updateTracks(uint32_t requestedPosition = 0, bool initial = false);
   // Adds tracks after the current list, without touching what plays now

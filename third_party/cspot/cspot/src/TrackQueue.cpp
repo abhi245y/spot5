@@ -86,20 +86,25 @@ static const Image& pickImage(const Image* images, pb_size_t count) {
   return images[0];
 }
 
+// spot5: Spotify may leave a text out, which is a null pointer here
+static const char* text(const char* field) {
+  return field ? field : "";
+}
+
 void TrackInfo::loadPbTrack(Track* pbTrack, const std::vector<uint8_t>& gid) {
   // Generate ID based on GID
   trackId = bytesToHexString(gid);
 
-  name = std::string(pbTrack->name);
+  name = text(pbTrack->name);
 
   if (pbTrack->artist_count > 0) {
     // Handle artist data
-    artist = std::string(pbTrack->artist[0].name);
+    artist = text(pbTrack->artist[0].name);
   }
 
   if (pbTrack->has_album) {
     // Handle album data
-    album = std::string(pbTrack->album.name);
+    album = text(pbTrack->album.name);
 
     if (pbTrack->album.has_cover_group &&
         pbTrack->album.cover_group.image_count > 0) {
@@ -121,9 +126,9 @@ void TrackInfo::loadPbEpisode(Episode* pbEpisode,
   // Generate ID based on GID
   trackId = bytesToHexString(gid);
 
-  name = std::string(pbEpisode->name);
+  name = text(pbEpisode->name);
 
-  if (pbEpisode->covers->image_count > 0) {
+  if (pbEpisode->covers && pbEpisode->covers->image_count > 0) {
     // Handle episode info
     auto imageId = pbArrayToVector(pbEpisode->covers->image[0].file_id);
     imageUrl = "https://i.scdn.co/image/" + bytesToHexString(imageId);
@@ -179,9 +184,9 @@ void QueuedTrack::stepParseMetadata(Track* pbTrack, Episode* pbEpisode) {
   const char* countryCode = ctx->config.countryCode.c_str();
 
   if (ref.type == TrackReference::Type::TRACK) {
-    CSPOT_LOG(info, "Track name: %s", pbTrack->name);
+    CSPOT_LOG(info, "Track name: %s", text(pbTrack->name));
     // spot5: known even when the track turns out not to be playable
-    trackInfo.name = pbTrack->name;
+    trackInfo.name = text(pbTrack->name);
     CSPOT_LOG(info, "Track duration: %d", pbTrack->duration);
 
     CSPOT_LOG(debug, "trackInfo.restriction.size() = %d",
@@ -214,8 +219,8 @@ void QueuedTrack::stepParseMetadata(Track* pbTrack, Episode* pbEpisode) {
     }
   } else {
     // Handle episodes
-    CSPOT_LOG(info, "Episode name: %s", pbEpisode->name);
-    trackInfo.name = pbEpisode->name;
+    CSPOT_LOG(info, "Episode name: %s", text(pbEpisode->name));
+    trackInfo.name = text(pbEpisode->name);
     CSPOT_LOG(info, "Episode duration: %d", pbEpisode->duration);
 
     CSPOT_LOG(debug, "episodeInfo.restriction.size() = %d",
@@ -270,6 +275,9 @@ void QueuedTrack::stepParseMetadata(Track* pbTrack, Episode* pbEpisode) {
 void QueuedTrack::stepLoadAudioFile(
     std::mutex& trackListMutex,
     std::shared_ptr<bell::WrappedSemaphore> updateSemaphore) {
+  // spot5: before the request, or a quick answer would be overwritten
+  state = State::PENDING_KEY;
+
   // Request audio key
   this->pendingAudioKeyRequest = ctx->session->requestAudioKey(
       trackId, fileId,
@@ -294,8 +302,6 @@ void QueuedTrack::stepLoadAudioFile(
         }
         updateSemaphore->give();
       });
-
-  state = State::PENDING_KEY;
 }
 
 void QueuedTrack::stepLoadCDNUrl(const std::string& accessKey) {
@@ -330,7 +336,11 @@ void QueuedTrack::stepLoadCDNUrl(const std::string& accessKey) {
     }
     cJSON_Delete(jsonResult);
 #else
-    auto jsonResult = nlohmann::json::parse(result);
+    // spot5: no exception, its text could quote a signed address
+    auto jsonResult = nlohmann::json::parse(result, nullptr, false);
+    if (!jsonResult.is_object()) {
+      throw std::runtime_error("The reply is not JSON");
+    }
     for (auto& url : jsonResult["cdnurl"]) {
       cdnUrls.push_back(url.get<std::string>());
     }
@@ -393,12 +403,12 @@ void QueuedTrack::stepLoadMetadata(
 
     updateSemaphore->give();
   };
+  // spot5: before the request, or a quick answer would be overwritten
+  state = State::PENDING_META;
+
   // Execute the request
   pendingMercuryRequest = ctx->session->execute(
       MercurySession::RequestType::GET, requestUrl, responseHandler);
-
-  // Set the state to pending
-  state = State::PENDING_META;
 }
 
 TrackQueue::TrackQueue(std::shared_ptr<cspot::Context> ctx,
@@ -756,6 +766,20 @@ bool TrackQueue::hasTracks() {
 bool TrackQueue::isFinished() {
   std::scoped_lock lock(tracksMutex);
   return currentTracksIndex >= currentTracks.size() - 1;
+}
+
+bool TrackQueue::isLast(const std::shared_ptr<QueuedTrack>& track) {
+  std::scoped_lock lock(tracksMutex);
+  auto found =
+      std::find(preloadedTracks.begin(), preloadedTracks.end(), track);
+  const size_t ahead =
+      found == preloadedTracks.end() ? 0 : found - preloadedTracks.begin();
+  return currentTracksIndex + ahead + 1 >= currentTracks.size();
+}
+
+std::string TrackQueue::nameOf(const std::shared_ptr<QueuedTrack>& track) {
+  std::scoped_lock lock(tracksMutex);
+  return track->trackInfo.name;
 }
 
 bool TrackQueue::updateTracks(uint32_t requestedPosition, bool initial) {

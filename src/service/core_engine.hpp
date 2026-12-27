@@ -31,6 +31,9 @@ class CoreEngine : public Engine
     bool login(const EngineConfig &config, const std::string &login, std::string &error,
                const Progress &progress);
 
+    // The refreshed login of that; empty if the core was signed in already.
+    const std::string &credentials() const { return credentials_; }
+
     void pump(int wait_ms) override;
     bool connected() const override { return fd_ >= 0 && state_.connected; }
     Health health() const override;
@@ -73,7 +76,7 @@ class CoreEngine : public Engine
     void drop();
 
     int fd_ = -1;
-    std::string in_, build_;
+    std::string in_, build_, credentials_;
     State state_;
     std::optional<cspot::TrackFailure> failure_;
     std::int64_t position_at_us_ = 0; // when state_.now.position_ms was true

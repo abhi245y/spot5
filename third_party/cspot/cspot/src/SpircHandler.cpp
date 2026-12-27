@@ -28,9 +28,7 @@ SpircHandler::SpircHandler(std::shared_ptr<cspot::Context> ctx) {
   this->trackQueue = std::make_shared<cspot::TrackQueue>(ctx, playbackState);
 
   auto EOFCallback = [this]() {
-    if (trackQueue->isFinished()) {
-      sendEvent(EventType::DEPLETED);
-    }
+    sendEvent(EventType::DEPLETED);
   };
 
   auto trackLoadedCallback = [this](std::shared_ptr<QueuedTrack> track,
@@ -50,9 +48,14 @@ SpircHandler::SpircHandler(std::shared_ptr<cspot::Context> ctx) {
   auto failedCallback = [this](const TrackFailure& failure, bool halt) {
     // Paused first: whoever reads the failure then also sees the pause.
     if (halt) {
-      setPause(true);
+      playbackState->setPlaybackState(PlaybackState::State::Paused);
+      sendEvent(EventType::PLAY_PAUSE, true);
     }
     sendEvent(EventType::TRACK_FAILED, failure);
+    // Last: this waits while the connection to Spotify is lost.
+    if (halt) {
+      notify();
+    }
   };
 
   this->ctx = ctx;
