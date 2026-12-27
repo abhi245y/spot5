@@ -39,6 +39,7 @@
 
 extern "C" std::size_t hui_heap_capacity(void); // runtime/app_heap.c
 extern "C" int hui_heap_is_direct(void);
+extern "C" void hui_limit_log(void); // runtime/runtime_shims.c
 extern "C" int sceSystemServiceParamGetInt(int id, int *value);
 extern "C" void hui_heap_stats(std::size_t *live, std::size_t *peak, std::size_t *blocks,
                                std::size_t *failures);
@@ -178,6 +179,8 @@ screens::Model model_from(const Status &status)
     model.connection = connection(status.state);
     model.step = status.step;
     model.message = status.message;
+    if (!status.heading.empty())
+        model.heading = status.heading;
     model.username = status.username;
     model.home = status.home;
     model.home_loading = status.home_loading;
@@ -190,6 +193,7 @@ screens::Model model_from(const Status &status)
     model.artwork_total = status.artwork_total;
     model.notice = status.notice;
     model.notice_id = status.notice_id;
+    model.notice_stays = status.notice_stays;
     model.busy = status.busy;
     const NowPlaying &now = status.now_playing;
     model.has_track = !now.title.empty();
@@ -579,6 +583,8 @@ void App::run()
         if (++frames == 1)
             sys::log("[APP] first frame; splash hidden=%d", sys::hide_splash_screen() ? 1 : 0);
         ++status_frames;
+        if (frames % 60 == 0)
+            hui_limit_log();
         if (const std::int64_t at = sys::monotonic_us(); at - status_at >= 60000000) // once a minute
         {
             // How much memory the app really uses, and how fast it draws.

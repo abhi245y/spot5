@@ -2,6 +2,7 @@
 
 #include <cstddef>  // for size_t
 #include <cstdint>  // for uint8_t
+#include <functional>  // for function
 #include <memory>   // for shared_ptr, unique_ptr
 #include <string>   // for string
 #include <vector>   // for vector
@@ -23,7 +24,14 @@ class AccessKeyFetcher;
 class CDNAudioFile {
 
  public:
-  CDNAudioFile(const std::string& cdnUrl, const std::vector<uint8_t>& audioKey);
+  CDNAudioFile(const std::vector<std::string>& cdnUrls,
+               const std::vector<uint8_t>& audioKey);
+
+  // spot5: true once no CDN address gave the data asked for; a short read is
+  // then a failure, not the end of the track.
+  bool failed() const { return broken; }
+  // spot5: asked between retries; true gives up at once.
+  std::function<bool()> cancelled;
 
   /**
   * @brief Opens connection to the provided cdn url, and fetches track metadata.
@@ -90,8 +98,14 @@ class CDNAudioFile {
 
   bool enableRequestMargin = false;
 
-  std::string cdnUrl;
+  std::vector<std::string> cdnUrls;
+  size_t urlIndex = 0;  // the address in use
+  bool broken = false;
   std::vector<uint8_t> audioKey;
+
+  // spot5: one range request, on this CDN address or the next one.
+  bool fetch(const bell::HTTPClient::ValueHeader& range, uint8_t* dst,
+             size_t needed, size_t capacity, size_t& length);
 
   void decrypt(uint8_t* dst, size_t nbytes, size_t pos);
 };

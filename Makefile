@@ -47,12 +47,18 @@ app: build/deps/libbell.a opengl helper
 	@bash tools/build.sh
 # The mDNS helper payload (sent to elfldr while pairing): payload SDK, plain C.
 MDNSSVC := $(BELL)/external/mdnssvc
-PAYLOAD_SDK := $(abspath .deps/native/ps5-payload-sdk)
+# Payloads have a newer SDK than the app; the shim starts them on 14.xx.
+PAYLOAD_SDK := $(abspath .deps/payload-sdk-v0.50)
+PAYLOAD_SDK_READY := $(PAYLOAD_SDK)/bin/prospero-clang
+PAYLOAD_CC := PS5_PAYLOAD_SDK=$(PAYLOAD_SDK) $(PAYLOAD_SDK)/bin/prospero-clang -O2 -Wall
+PAYLOAD_CXX := PS5_PAYLOAD_SDK=$(PAYLOAD_SDK) $(PAYLOAD_SDK)/bin/prospero-clang++ -std=c++20 -O2 -Wall
+PAYLOAD_LDFLAGS := -Wl,--wrap=__kernel_init -Wl,--wrap=__crt_syscall
+$(PAYLOAD_SDK_READY):
+	@bash tools/setup-payload-sdk.sh
 helper: build/mdns-helper.elf
-build/mdns-helper.elf: helper/mdns_helper.c $(MDNSSVC)/mdns.c $(MDNSSVC)/mdnsd.c | $(SDK_READY)
+build/mdns-helper.elf: helper/mdns_helper.c helper/kernel_1423_shim.c $(MDNSSVC)/mdns.c $(MDNSSVC)/mdnsd.c | $(PAYLOAD_SDK_READY)
 	@mkdir -p build
-	PS5_PAYLOAD_SDK=$(PAYLOAD_SDK) $(PAYLOAD_SDK)/bin/prospero-clang -O2 -Wall -I$(MDNSSVC) \
-		-o $@ $^ -lpthread
+	$(PAYLOAD_CC) -I$(MDNSSVC) $(PAYLOAD_LDFLAGS) -o $@ $^ -lpthread
 deps: | $(SDK_READY)
 	@bash tools/build-deps.sh
 build/deps/libbell.a: | $(SDK_READY)

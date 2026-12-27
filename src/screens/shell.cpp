@@ -283,6 +283,7 @@ void Shell::update(const Model &model, const InputFrame &input, float dt, ui::Fe
     {
         notice_id_ = model.notice_id;
         notice_ = model.notice;
+        notice_stays_ = model.notice_stays;
         notice_age_ = 0.0f;
         if (!notice_.empty())
             feedback.play(audio::Cue::error, 1.0f, 0.0f, 0.6f);
@@ -539,11 +540,13 @@ void Shell::draw_overlays(gfx::DrawList &list, const Model &model)
     }
 
     // A short message from the app ("This can't be played here yet").
-    constexpr float kNoticeSeconds = 3.2f;
-    if (!notice_.empty() && notice_age_ < kNoticeSeconds)
+    // Longer texts need longer to read.
+    const float kNoticeSeconds = std::max(3.2f, 0.07f * static_cast<float>(notice_.size()));
+    if (!notice_.empty() && (notice_stays_ || notice_age_ < kNoticeSeconds))
     {
         const float in = tween::cubic_out(notice_age_ / 0.3f);
-        const float out = 1.0f - tween::smoothstep((notice_age_ - (kNoticeSeconds - 0.4f)) / 0.4f);
+        const float out =
+            notice_stays_ ? 1.0f : 1.0f - tween::smoothstep((notice_age_ - (kNoticeSeconds - 0.4f)) / 0.4f);
         const float w = fonts.semibold.measure(notice_, 24) + 64.0f;
         const gfx::Rect pill{kCentreX - w * 0.5f, 140 - 20.0f * (1.0f - in), w, 60};
         list.push_opacity(std::min(in, out));

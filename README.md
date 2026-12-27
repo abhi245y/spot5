@@ -87,6 +87,15 @@ Spot5 needs no configuration file. To override the Spotify client ID it uses, pl
 { "client_id": "<your client id>" }
 ```
 
+## Something not working?
+
+Spot5 writes a log. Close Spot5, then fetch both files from the console over FTP:
+
+- `/data/homebrew/PPSA99061/logs/app.log` — the last run;
+- `/data/homebrew/PPSA99061/logs/app.prev.log` — the run before it.
+
+Open an [issue](../../issues) and attach them, with your firmware version, the homebrew launcher and ELF loader you use, the Spot5 version (Settings › About) and the message on screen. The log holds no password or login, but it does name your Spotify user, the console's name and the songs you played: remove what you would rather not post.
+
 ## Using Spot5
 
 | Where | Button | Action |
@@ -175,7 +184,7 @@ make deploy PS5_HOST=192.168.1.2       # copy to /data/homebrew/PPSA99061 over F
 
 The first `make` downloads the pinned [PS5 payload SDK](https://github.com/ps5-payload-dev/sdk) and the ps5-opengl SDK into `.deps/`, then builds mbedTLS, libwebp and the vendored cspot/bell libraries. The result is `dist/PPSA99061/` and `dist/PPSA99061.zip`.
 
-**Developing without a console:** `tools/preview.sh` renders every screen on the PC (Mesa, no GPU needed) to `build/preview/`. Host tests for the Home and Library parsers and for the pairing helper are described at the top of the files in `tests/`.
+**Developing without a console:** `tools/preview.sh` renders every screen on the PC (Mesa, no GPU needed) to `build/preview/`. Host tests for the Home and Library parsers, the pairing helper, connecting and playback failures are described at the top of the files in `tests/`.
 
 ### Repository layout
 

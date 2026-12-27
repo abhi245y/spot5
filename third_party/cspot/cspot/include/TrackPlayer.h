@@ -37,10 +37,13 @@ class TrackPlayer : bell::Task {
   typedef std::function<size_t(uint8_t*, size_t, std::string_view)>
       DataCallback;
   typedef std::function<void()> EOFCallback;
+  // spot5: a track was given up; `halt` says playback must pause.
+  typedef std::function<void(const TrackFailure&, bool halt)> FailedCallback;
 
   TrackPlayer(std::shared_ptr<cspot::Context> ctx,
               std::shared_ptr<cspot::TrackQueue> trackQueue,
-              EOFCallback eofCallback, TrackLoadedCallback loadedCallback);
+              EOFCallback eofCallback, TrackLoadedCallback loadedCallback,
+              FailedCallback failedCallback);
   ~TrackPlayer();
 
   void loadTrackFromRef(TrackReference& ref, size_t playbackMs,
@@ -70,6 +73,7 @@ class TrackPlayer : bell::Task {
   TrackLoadedCallback trackLoaded;
   DataCallback dataCallback = nullptr;
   EOFCallback eofCallback;
+  FailedCallback failedCallback;
 
   // Playback control
   std::atomic<bool> currentSongPlaying;

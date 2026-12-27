@@ -50,11 +50,13 @@ static long vorbisTellCb(TrackPlayer* self) {
 
 TrackPlayer::TrackPlayer(std::shared_ptr<cspot::Context> ctx,
                          std::shared_ptr<cspot::TrackQueue> trackQueue,
-                         EOFCallback eof, TrackLoadedCallback trackLoaded)
+                         EOFCallback eof, TrackLoadedCallback trackLoaded,
+                         FailedCallback failed)
     : bell::Task("cspot_player", 48 * 1024, 5, 1) {
   this->ctx = ctx;
   this->eofCallback = eof;
   this->trackLoaded = trackLoaded;
+  this->failedCallback = failed;
   this->trackQueue = trackQueue;
   this->playbackSemaphore = std::make_unique<bell::WrappedSemaphore>(5);
 
@@ -117,6 +119,23 @@ void TrackPlayer::runTask() {
   bool eof = false;
   bool endOfQueueReached = false;
 
+  // spot5: since the last reset. halted: too many failures, wait for the user.
+  FailStreak streak;
+  std::shared_ptr<QueuedTrack> firstFailed;
+  bool halted = false, announced = false;
+
+  auto giveUp = [&](TrackFailure::Reason reason) {
+    track->abandonned = true;
+    if (!firstFailed) {
+      firstFailed = track;
+    }
+    halted = streak.add(trackQueue->preloadAfter(track));
+    if (halted) {
+      trackQueue->halt(firstFailed);
+    }
+    failedCallback({reason, track->trackInfo.name, streak.repeated()}, halted);
+  };
+
   while (isRunning) {
     // Ensure we even have any tracks to play
     if (!this->trackQueue->hasTracks() ||
@@ -125,8 +144,20 @@ void TrackPlayer::runTask() {
       continue;
     }
 
+    if (halted && !pendingReset) {
+      this->trackQueue->playableSemaphore->twait(300);
+      continue;
+    }
+
     // Last track was interrupted, reset to default
     if (pendingReset) {
+      if (halted) {
+        trackQueue->halt(nullptr);
+      }
+      halted = false;
+      announced = false;
+      streak.reset();
+      firstFailed = nullptr;
       track = nullptr;
       pendingReset = false;
       inFuture = false;
@@ -159,12 +190,23 @@ void TrackPlayer::runTask() {
     inFuture = trackOffset > 0;
 
     if (track->state != QueuedTrack::State::READY) {
-      track->loadedSemaphore->twait(5000);
+      // spot5: wait for a verdict (a slow network tries several addresses)
+      for (int i = 0; i < 40 && isRunning && !pendingReset &&
+                      track->state != QueuedTrack::State::READY &&
+                      track->state != QueuedTrack::State::FAILED;
+           i++) {
+        track->loadedSemaphore->twait(500);
+      }
+      if (pendingReset || !isRunning) {
+        continue;
+      }
 
       if (track->state != QueuedTrack::State::READY) {
-        CSPOT_LOG(error, "Track failed to load, skipping it");
-        track->abandonned = true;
-        this->eofCallback();
+        CSPOT_LOG(error, "Track failed to load (state %d), skipping it",
+                  static_cast<int>(track->state));
+        giveUp(track->state == QueuedTrack::State::PENDING_KEY
+                   ? TrackFailure::Reason::KEY_REFUSED
+                   : track->failReason);
         continue;
       }
     }
@@ -177,10 +219,17 @@ void TrackPlayer::runTask() {
       std::scoped_lock lock(playbackMutex);
       try {
         currentTrackStream = track->getAudioFile();
+        currentTrackStream->cancelled = [this]() {
+          return pendingReset || !isRunning;
+        };
         currentTrackStream->openStream();
       } catch (const std::exception& e) {
         CSPOT_LOG(error, "Failed to open audio stream: %s", e.what());
         currentSongPlaying = false;
+        currentTrackStream = nullptr;
+        if (!pendingReset) {
+          giveUp(TrackFailure::Reason::DOWNLOAD);
+        }
         continue;
       }
      
@@ -188,13 +237,24 @@ void TrackPlayer::runTask() {
         continue;
       }
 
-      if (trackOffset == 0 && pendingSeekPositionMs == 0) {
+      // spot5: also when the tracks before this one all failed
+      if ((trackOffset == 0 || !announced) && pendingSeekPositionMs == 0) {
         this->trackLoaded(track, startPaused);
         startPaused = false;
       }
+      announced = true;
 
       int32_t r =
           ov_open_callbacks(this, &vorbisFile, NULL, 0, vorbisCallbacks);
+      if (r < 0) {
+        CSPOT_LOG(error, "Cannot decode the track (%d)", static_cast<int>(r));
+        currentSongPlaying = false;
+        currentTrackStream = nullptr;
+        if (!pendingReset) {
+          giveUp(TrackFailure::Reason::DOWNLOAD);
+        }
+        continue;
+      }
 
       if (pendingSeekPositionMs > 0) {
         track->requestedPosition = pendingSeekPositionMs;
@@ -205,6 +265,7 @@ void TrackPlayer::runTask() {
       }
 
       eof = false;
+      bool gaveUp = false;
       track->loading = true;
 
       CSPOT_LOG(info, "Playing");
@@ -224,14 +285,19 @@ void TrackPlayer::runTask() {
         long ret = VORBIS_READ(&vorbisFile, (char*)&pcmBuffer[0],
                                pcmBuffer.size(), &currentSection);
 
-        if (ret == 0) {
+        if (ret <= 0 && (ret < 0 || currentTrackStream->failed())) {
+          // spot5: a failed download is not the end of the song
+          CSPOT_LOG(error, "An error has occured in the stream %d",
+                    static_cast<int>(ret));
+          gaveUp = true;
+          break;
+        } else if (ret == 0) {
           CSPOT_LOG(info, "EOF");
           // and done :)
           eof = true;
-        } else if (ret < 0) {
-          CSPOT_LOG(error, "An error has occured in the stream %d", ret);
-          currentSongPlaying = false;
         } else {
+          streak.reset();
+          firstFailed = nullptr;
           if (this->dataCallback != nullptr) {
             auto toWrite = ret;
 
@@ -261,6 +327,10 @@ void TrackPlayer::runTask() {
       // always move back to LOADING (ensure proper seeking after last track has been loaded)
       currentTrackStream = nullptr;
       track->loading = false;
+
+      if (gaveUp && currentSongPlaying && !pendingReset) {
+        giveUp(TrackFailure::Reason::DOWNLOAD);
+      }
     }
 
     if (eof) {

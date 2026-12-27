@@ -346,7 +346,7 @@ class Launch final : public Screen
         if (alpha <= 0.01f)
             return;
         const bool failed = model.connection == Connection::error;
-        std::string name = failed ? "Could not connect" : step_name(static_cast<Step>(step));
+        std::string name = failed ? model.heading : step_name(static_cast<Step>(step));
         if (!failed && static_cast<Step>(step) == Step::artwork && model.artwork_total > 0)
             name += "  " + std::to_string(model.artwork_done) + " / " + std::to_string(model.artwork_total);
         ui::text(list, context_.fonts.semibold, ui::upper(name), kMargin + 36, 906 + dy, 17,

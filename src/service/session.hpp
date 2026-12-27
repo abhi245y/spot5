@@ -9,6 +9,7 @@
 
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 
 #include "app/config.hpp"
@@ -40,6 +41,8 @@ class Session
 
     // How start()'s error begins when the network, not the login, failed.
     static constexpr const char *kUnreachable = "Could not reach Spotify";
+    // start()'s error when the sound output could not be opened.
+    static constexpr const char *kNoAudio = "Audio output could not be opened";
 
     // Logs in (saved login or one from pairing), saves the refreshed
     // credential and starts Spotify Connect, reporting each stage. Returns
@@ -89,6 +92,10 @@ class Session
     // See Player::hold_play / take_held_play.
     void hold_play(bool hold);
     bool take_held_play();
+    std::optional<cspot::TrackFailure> take_failure() { return player_->take_failure(); }
+    int phone_volume() const { return player_->phone_volume(); }
+    // "premium", "free", ...; empty if Spotify has not said.
+    std::string account_type() const;
     void next();
     void previous();
 

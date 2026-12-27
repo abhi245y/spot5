@@ -66,6 +66,10 @@ keep their copyright lines and SPDX identifiers.
   `bb329a0a2cd0274d05519d61c667c062e06990d72e125ee2dfa8de64f0119d16`,
   downloaded into `.deps/native/`. Target C++ code uses the LLVM libc++ headers
   shipped with the SDK (Apache-2.0 WITH LLVM-exception).
+- The payload SDK v0.50, SHA-256
+  `2993a69e52fea04a32bf1753318fc60b3f918ab635bdf946870e7d1849557bb2`, in
+  `.deps/payload-sdk-v0.50`, builds the helper payload, together with
+  `helper/kernel_1423_shim.c` (MIT) so that it starts on firmware 14.xx.
 - The [ps5-opengl](https://github.com/blackbearreloaded/ps5-opengl) SDK
   (GPL-3.0-or-later), which contains Mesa (MIT) and OpenGNM PSBC components
   under their own licences, is fetched at build time and statically linked.

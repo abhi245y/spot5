@@ -15,6 +15,7 @@
 #include "Logger.h"             // for CSPOT_LOG
 #include "NanoPBHelper.h"       // for pbPutString, pbDecode, pbEncode
 #include "PlainConnection.h"    // for PlainConnection
+#include "ProductInfo.h"        // for accountType
 #include "ShannonConnection.h"  // for ShannonConnection
 #include "TimeProvider.h"       // for TimeProvider
 #include "Utils.h"              // for extract, pack, hton64
@@ -157,6 +158,14 @@ void MercurySession::handlePacket() {
       this->countryCode.resize(2);
       memcpy(this->countryCode.data(), packet.data.data(), 2);
       CSPOT_LOG(debug, "Received country code %s", this->countryCode.c_str());
+      break;
+    }
+    case RequestType::PRODUCT_INFO: {
+      this->accountTypeName = accountType(std::string_view(
+          reinterpret_cast<const char*>(packet.data.data()),
+          packet.data.size()));
+      CSPOT_LOG(info, "Account type: %s",
+                accountTypeName.empty() ? "unknown" : accountTypeName.c_str());
       break;
     }
     case RequestType::AUDIO_KEY_FAILURE_RESPONSE:

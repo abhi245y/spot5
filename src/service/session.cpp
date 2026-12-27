@@ -69,7 +69,7 @@ std::unique_ptr<Session> Session::start(const app::Config &config,
     session->player_ = std::make_unique<Player>(session->handler_);
     if (!session->player_->ok())
     {
-        error = "Audio output could not be opened";
+        error = kNoAudio;
         return nullptr;
     }
     session->player_->set_volume(settings.volume, settings.phone_volume);
@@ -104,6 +104,11 @@ void Session::set_quality(int quality)
 void Session::set_volume(int level, bool follow_phone)
 {
     player_->set_volume(level, follow_phone);
+}
+
+std::string Session::account_type() const
+{
+    return ctx_->session->getAccountType();
 }
 
 std::string Session::username() const

@@ -4,3 +4,10 @@ cspot  f8d0fb5  local branch ps5 (Spot5 changes) on https://github.com/philippe4
 bell   1c928ec  local branch ps5 (Spot5 changes) on https://github.com/philippe44/bell
   external/mdnssvc        44e78c1
   external/nlohmann_json  07182ebc1
+
+Local changes since those commits (Spot5 issues #14 to #16 and #18):
+  - cspot: every access point is tried; CDN addresses fall back and a failed read is not an
+    end of file; a given-up track is reported (TrackFailure.h) and three in a row pause;
+    the account type is read (ProductInfo.h); CDN URLs are not logged.
+  - bell: one TCP connect for HTTP, TLS and the access point, over every address with a
+    time limit (TcpConnect.h).

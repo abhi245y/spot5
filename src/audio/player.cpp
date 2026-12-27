@@ -29,10 +29,11 @@ constexpr std::size_t kCapacity = 4 * 48000 * 2; // 4 s of 48 kHz stereo samples
 
 Player::Player(std::shared_ptr<cspot::SpircHandler> handler) : handler_(std::move(handler))
 {
-    sceAudioOutInit();
+    const int init = sceAudioOutInit();
     // The console only opens 48 kHz (44.1 kHz is refused), hence the resampler.
     handle_ = sceAudioOutOpen(0xff, 0, 0, kGrain, 48000, 1 /* S16 stereo */);
-    CSPOT_LOG(info, "sceAudioOutOpen=0x%08x", static_cast<unsigned>(handle_));
+    CSPOT_LOG(info, "sceAudioOutInit=0x%08x, sceAudioOutOpen=0x%08x", static_cast<unsigned>(init),
+              static_cast<unsigned>(handle_));
 
     handler_->getTrackPlayer()->setDataCallback(
         [this](uint8_t *data, size_t bytes, std::string_view track) {
@@ -76,6 +77,9 @@ Player::Player(std::shared_ptr<cspot::SpircHandler> handler) : handler_(std::mov
             break;
         case Type::VOLUME:
             volume_ = std::get<int>(event->data);
+            break;
+        case Type::TRACK_FAILED:
+            failure_ = std::get<cspot::TrackFailure>(event->data);
             break;
         case Type::TRACK_INFO: {
             auto info = std::get<cspot::TrackInfo>(event->data);
@@ -137,6 +141,12 @@ bool Player::take_held_play()
     return std::exchange(held_play_, false);
 }
 
+std::optional<cspot::TrackFailure> Player::take_failure()
+{
+    std::scoped_lock guard(lock_);
+    return std::exchange(failure_, std::nullopt);
+}
+
 NowPlaying Player::now_playing()
 {
     std::scoped_lock guard(lock_);
@@ -185,6 +195,7 @@ void *Player::output_entry(void *self)
 void Player::output_loop()
 {
     int16_t grain[kGrain * 2];
+    bool failure_logged = false;
     while (running_)
     {
         std::string reached;
@@ -240,7 +251,8 @@ void Player::output_loop()
         if (gain < 0.9999f)
             for (auto &s : grain)
                 s = static_cast<int16_t>(static_cast<float>(s) * gain);
-        sceAudioOutOutput(handle_, grain);
+        if (const int rc = sceAudioOutOutput(handle_, grain); rc < 0 && !std::exchange(failure_logged, true))
+            CSPOT_LOG(error, "sceAudioOutOutput=0x%08x", static_cast<unsigned>(rc));
     }
     sceAudioOutOutput(handle_, nullptr);
 }

@@ -104,6 +104,7 @@ class Shell
     std::uint32_t notice_id_ = 0;
     std::string notice_;
     float notice_age_ = 100.0f;
+    bool notice_stays_ = false;
 };
 
 } // namespace screens

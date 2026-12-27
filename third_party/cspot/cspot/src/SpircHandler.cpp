@@ -46,9 +46,18 @@ SpircHandler::SpircHandler(std::shared_ptr<cspot::Context> ctx) {
     sendEvent(EventType::PLAY_PAUSE, paused);
   };
 
+  // spot5: say why a track was given up; after too many, pause.
+  auto failedCallback = [this](const TrackFailure& failure, bool halt) {
+    // Paused first: whoever reads the failure then also sees the pause.
+    if (halt) {
+      setPause(true);
+    }
+    sendEvent(EventType::TRACK_FAILED, failure);
+  };
+
   this->ctx = ctx;
   this->trackPlayer = std::make_shared<TrackPlayer>(
-      ctx, trackQueue, EOFCallback, trackLoadedCallback);
+      ctx, trackQueue, EOFCallback, trackLoadedCallback, failedCallback);
 
   // Subscribe to mercury on session ready
   ctx->session->setConnectedHandler([this]() { this->subscribeToMercury(); });
@@ -375,6 +384,12 @@ void SpircHandler::setPause(bool isPaused) {
   }
   notify();
   sendEvent(EventType::PLAY_PAUSE, isPaused);
+  // spot5: Play after playback stopped on failures tries again
+  if (!isPaused && trackQueue->resumeHalted()) {
+    playbackState->updatePositionMs(0);
+    notify();
+    trackPlayer->resetState();
+  }
 }
 
 void SpircHandler::sendEvent(EventType type) {

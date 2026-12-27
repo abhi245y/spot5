@@ -16,6 +16,7 @@
 #include "BellLogger.h"  // for AbstractLogger
 #include "Logger.h"      // for CSPOT_LOG
 #include "Packet.h"      // for cspot
+#include "TcpConnect.h"  // for tcpConnect
 #include "Utils.h"       // for extract, pack
 
 using namespace cspot;
@@ -42,62 +43,34 @@ PlainConnection::~PlainConnection() {
 };
 
 void PlainConnection::connect(const std::string& apAddress) {
-  struct addrinfo h, *airoot, *ai;
   std::string hostname = apAddress.substr(0, apAddress.find(":"));
   std::string portStr =
       apAddress.substr(apAddress.find(":") + 1, apAddress.size());
-  memset(&h, 0, sizeof(h));
-  h.ai_family = AF_INET;
-  h.ai_socktype = SOCK_STREAM;
-  h.ai_protocol = IPPROTO_IP;
 
-  // Lookup host
-  if (getaddrinfo(hostname.c_str(), portStr.c_str(), &h, &airoot)) {
-    CSPOT_LOG(error, "getaddrinfo failed");
-  }
-
-  // find the right ai, connect to server
-  for (ai = airoot; ai; ai = ai->ai_next) {
-    if (ai->ai_family != AF_INET && ai->ai_family != AF_INET6)
-      continue;
-
-    this->apSock = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
-    if (this->apSock < 0)
-      continue;
-
-    if (::connect(this->apSock, (struct sockaddr*)ai->ai_addr,
-                  ai->ai_addrlen) != -1) {
-#ifdef _WIN32
-      uint32_t tv = 3000;
-#else
-      struct timeval tv;
-      tv.tv_sec = 3;
-      tv.tv_usec = 0;
-#endif
-      setsockopt(this->apSock, SOL_SOCKET, SO_RCVTIMEO, (const char*)&tv,
-                 sizeof tv);
-      setsockopt(this->apSock, SOL_SOCKET, SO_SNDTIMEO, (const char*)&tv,
-                 sizeof tv);
-
-      int flag = 1;
-      setsockopt(this->apSock, /* socket affected */
-                 IPPROTO_TCP,  /* set option at TCP level */
-                 TCP_NODELAY,  /* name of option */
-                 (char*)&flag, /* the cast is historical cruft */
-                 sizeof(int)); /* length of option value */
-      break;
-    }
-
-#ifdef _WIN32
-    closesocket(this->apSock);
-#else
-    ::close(this->apSock);
-#endif
-    apSock = -1;
+  // spot5: every address of the access point is tried (TcpConnect.h)
+  this->apSock = bell::tcpConnect(hostname, portStr);
+  if (this->apSock < 0) {
     throw std::runtime_error("Can't connect to spotify servers");
   }
 
-  freeaddrinfo(airoot);
+#ifdef _WIN32
+  uint32_t tv = 3000;
+#else
+  struct timeval tv;
+  tv.tv_sec = 3;
+  tv.tv_usec = 0;
+#endif
+  setsockopt(this->apSock, SOL_SOCKET, SO_RCVTIMEO, (const char*)&tv,
+             sizeof tv);
+  setsockopt(this->apSock, SOL_SOCKET, SO_SNDTIMEO, (const char*)&tv,
+             sizeof tv);
+
+  int flag = 1;
+  setsockopt(this->apSock, /* socket affected */
+             IPPROTO_TCP,  /* set option at TCP level */
+             TCP_NODELAY,  /* name of option */
+             (char*)&flag, /* the cast is historical cruft */
+             sizeof(int)); /* length of option value */
   CSPOT_LOG(debug, "Connected to spotify server");
 }
 
