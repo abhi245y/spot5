@@ -83,11 +83,17 @@ included.
 | DejaVu Sans Mono | (c) 2003 Bitstream, Inc.; DejaVu changes are public domain | Bitstream Vera licence (`assets/fonts/DejaVu-LICENSE.txt`) |
 | Press Start 2P | (c) 2012 The Press Start 2P Project Authors | SIL Open Font License 1.1 (`assets/fonts/PressStart2P-LICENSE.txt`) |
 | Noto Sans Malayalam | (c) 2022 The Noto Project Authors | SIL Open Font License 1.1 (`assets/fonts/Noto-LICENSE.txt`) |
+| Noto Sans Devanagari, Tamil, Telugu, Kannada, Bengali | (c) The Noto Project Authors | SIL Open Font License 1.1 (`assets/fonts/NotoSansIndic-LICENSE.txt`) |
+| Noto Sans Arabic, Hebrew (cut to Regular weight) | (c) The Noto Project Authors | SIL Open Font License 1.1 (`assets/fonts/NotoSansScripts-LICENSE.txt`) |
 | Patrick Hand | (c) 2010-2012 Patrick Wagesreiter | SIL Open Font License 1.1 (`assets/fonts/PatrickHand-LICENSE.txt`) |
 
 `assets/fonts/*.huifont` are distance-field renderings of these typefaces;
-`NotoSansMalayalam-Regular.ttf` ships unchanged and is drawn at runtime. The
-licence texts ship beside them.
+the `assets/fonts/*.ttf` files are drawn at runtime, copied as they are from the
+Dcord app by the same author. The licence texts ship beside them. Japanese,
+Chinese, Korean and Thai text uses the console's own fonts; none are shipped.
+
+The right-to-left ordering in `src/gfx/font.cpp` is taken from the same file of
+the Dcord app (GPL-3.0-or-later, as ps5-homebrew-ui's header there says).
 
 ## Certificates and artwork
 

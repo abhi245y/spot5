@@ -490,10 +490,10 @@ int main(int argc, char **argv)
         return 1;
     display.add_fallback(&semibold, fonts.semibold.texture); // Montserrat has no Greek
     gfx::Shaper shaper;
+    for (const char *name : gfx::kShippedFaces) // the console's own are not on a PC
     {
         std::string data;
-        if (!save::read_file(assets + "/fonts/NotoSansMalayalam-Regular.ttf", &data) ||
-            !shaper.add_face(std::move(data)))
+        if (!save::read_file(assets + "/fonts/" + name, &data) || !shaper.add_face(std::move(data)))
             return 1;
     }
     shaper.per_frame = 1 << 20; // only captured frames are drawn
@@ -548,11 +548,15 @@ int main(int argc, char **argv)
     std::remove((g_fixture + "/missing-covers.txt").c_str());
     g_home = load_home_fixture(g_fixture);
     load_rows_fixture(g_fixture);
-    // Letters beyond ASCII: baked accents, Greek and Cyrillic; shaped Malayalam.
+    // Letters beyond ASCII: baked accents, Greek and Cyrillic; shaped scripts,
+    // two of them right to left.
     const char *const samples[][2] = {
         {"Amsham - അംശം", "Aksomaniac"},
         {"സ്ത്രീ കേരളം മലയാളം പാട്ട് ഒരു വളരെ നീണ്ട പേര്", "Sushin Shyam"},
         {"Dancing In The Flames - Live from São Paulo", "Ludwig Göransson, Μάριος Φραγκούλης, Жанна"},
+        {"Tum Hi Ho (तुम ही हो)", "अरिजीत सिंह, தமிழ், తెలుగు, ಕನ್ನಡ, বাংলা"},
+        {"Enta Omri (إنت عمري) - 1964", "أم كلثوم"},
+        {"שיר לשלום (Live 1995)", "מירי אלוני"},
     };
     for (std::size_t i = 0; i < std::size(samples) && i < g_rows.size(); ++i)
     {

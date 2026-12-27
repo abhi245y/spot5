@@ -386,8 +386,7 @@ class Home final : public Screen
         }
         // Loading: a soft tile with the title's first letter.
         list.rounded_rect(r, corner, kWhite.with_alpha(0.07f * alpha));
-        const std::string letter = card.title.substr(0, 1);
-        ui::text(list, context_.fonts.semibold, ui::upper(letter), r.cx(), r.cy() + r.h * 0.14f,
+        ui::text(list, context_.fonts.semibold, ui::initial(card.title), r.cx(), r.cy() + r.h * 0.14f,
                  r.h * 0.4f, kWhite.with_alpha(0.25f * alpha), gfx::Align::center);
     }
 
@@ -412,7 +411,7 @@ class Home final : public Screen
         if (!model.username.empty())
         {
             list.circle(1800, 82, 22, accent());
-            ui::text(list, fonts.semibold, ui::upper(model.username.substr(0, 1)), 1800, 91, 22,
+            ui::text(list, fonts.semibold, ui::initial(model.username), 1800, 91, 22,
                      Color::rgb(0x0b0d16), gfx::Align::center);
         }
         list.pop_opacity();

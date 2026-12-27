@@ -511,7 +511,7 @@ class LibraryScreen final : public Screen
         else
         {
             list.rounded_rect(art, corner, kWhite.with_alpha(0.06f));
-            ui::text(list, fonts.semibold, ui::upper(item.card.title.substr(0, 1)), art.cx(), art.cy() + 22, 64,
+            ui::text(list, fonts.semibold, ui::initial(item.card.title), art.cx(), art.cy() + 22, 64,
                      kWhite.with_alpha(0.2f), gfx::Align::center);
         }
         const float text_x = r.x + kCoverInset + 2;
@@ -643,7 +643,7 @@ class LibraryScreen final : public Screen
         if (!model.username.empty())
         {
             list.circle(1800, 82, 22, kGreen);
-            ui::text(list, fonts.semibold, ui::upper(model.username.substr(0, 1)), 1800, 91, 22, Color::rgb(0x0b0d16),
+            ui::text(list, fonts.semibold, ui::initial(model.username), 1800, 91, 22, Color::rgb(0x0b0d16),
                      gfx::Align::center);
         }
         const float rise = reduced ? 0.0f : 14.0f * (1.0f - in);

@@ -65,8 +65,8 @@ int console_utc_minutes()
 using namespace hui;
 
 constexpr const char *kFonts = "/app0/assets/fonts/";
-// Scripts the baked fonts lack, shaped and drawn at runtime (gfx::Shaper).
-constexpr const char *kScriptFonts[] = {"NotoSansMalayalam-Regular.ttf"};
+// The console's own fonts (gfx::kConsoleFaces).
+constexpr const char *kConsoleFonts = "/preinst/common/font/";
 
 bool load_font(gfx::Renderer &renderer, const char *name, gfx::Font &font, ui::FontRef &ref)
 {
@@ -421,13 +421,28 @@ void App::run()
         sys::park();
     }
     display_face.add_fallback(&semibold, fonts.semibold.texture); // Montserrat has no Greek
+    // Scripts the baked fonts lack, shaped and drawn at runtime. A face that is
+    // missing leaves its letters as '?'.
     gfx::Shaper shaper;
-    for (const char *name : kScriptFonts)
-    {
+    int faces = 0;
+    std::size_t face_bytes = 0;
+    const auto add_face = [&](const std::string &path) {
         std::string data;
-        if (!save::read_file(std::string(kFonts) + name, &data) || !shaper.add_face(std::move(data)))
-            sys::log("[APP] font %s failed", name);
-    }
+        const bool read = save::read_file(path, &data, 16u << 20); // CJK faces are large
+        const std::size_t size = data.size();
+        if (!read || !shaper.add_face(std::move(data)))
+        {
+            sys::log("[APP] font %s failed", path.c_str());
+            return;
+        }
+        ++faces;
+        face_bytes += size;
+    };
+    for (const char *name : gfx::kShippedFaces)
+        add_face(std::string(kFonts) + name);
+    for (const char *name : gfx::kConsoleFaces)
+        add_face(std::string(kConsoleFonts) + name);
+    sys::log("[APP] %d script fonts, %zu KB", faces, face_bytes >> 10);
     shaper.attach(renderer.batch());
     for (gfx::Font *font : {&regular, &semibold, &display_face, &mono})
         font->set_shaper(&shaper);
