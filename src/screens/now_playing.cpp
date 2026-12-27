@@ -793,7 +793,8 @@ class NowPlaying final : public Screen
         const float q = side_.value;
         const float y = art.y + art.h;
         list.push_opacity(alpha);
-        const float width = tween::lerp(kTextAloneW, kTextW, q);
+        const bool beside = q > 0.05f; // from the moment a side view comes: it needs the room
+        const float width = beside ? kTextW : kTextAloneW;
         const auto line = [&](const ui::FontRef &font, const std::string &text, float baseline, float size, float ink) {
             const std::string fitted = font.font->fit(text, size, width);
             const float centred = style::kCentreX - font.measure(fitted, size) * 0.5f;
@@ -802,7 +803,7 @@ class NowPlaying final : public Screen
         // A long title first drops a size. Beside a side view it then takes a second line, for which
         // there is room below the smaller cover; the last line ends in an ellipsis.
         const bool small = fonts.semibold.measure(track.title, 48) > width;
-        if (small && q > 0.5f && fonts.semibold.measure(track.title, 38) > width)
+        if (small && beside && fonts.semibold.measure(track.title, 38) > width)
         {
             ui::paragraph(list, fonts.semibold, track.title, art.x + dx, y + 60, 38, width, 44, kWhite, 2);
             line(fonts.regular, track.artist, 146, 30, 0.75f);
