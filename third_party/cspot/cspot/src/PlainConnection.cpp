@@ -110,6 +110,10 @@ void PlainConnection::readBlock(const uint8_t* dst, size_t size) {
 
   while (idx < size) {
     if ((n = recv(this->apSock, (char*)&dst[idx], size - idx, 0)) <= 0) {
+      // spot5: closed by the other side. errno is an older call's then: with
+      // EAGAIN in it this loop span on the dead socket until the ping limit.
+      if (n == 0)
+        throw std::runtime_error("Closed by Spotify");
       switch (getErrno()) {
         case EAGAIN:
         case ETIMEDOUT:
@@ -122,7 +126,8 @@ void PlainConnection::readBlock(const uint8_t* dst, size_t size) {
           continue;
         default:
           if (retries++ > 4)
-            throw std::runtime_error("Error in read");
+            throw std::runtime_error("Error in read: " +
+                                     std::to_string(getErrno()));
           continue;
       }
     }
@@ -150,7 +155,8 @@ size_t PlainConnection::writeBlock(const std::vector<uint8_t>& data) {
           continue;
         default:
           if (retries++ > 4)
-            throw std::runtime_error("Error in write");
+            throw std::runtime_error("Error in write: " +
+                                     std::to_string(getErrno()));
           continue;
       }
     }

@@ -9,6 +9,7 @@
 #include <unistd.h>
 
 #include <cassert>
+#include <cerrno>
 #include <cstdio>
 #include <cstring>
 #include <memory>
@@ -131,11 +132,42 @@ Bytes sent_data(const Login &login)
     return Bytes(data.bytes, data.bytes + data.size);
 }
 
+// A connection the other side has closed is noticed at once, also with an old
+// "try again" in errno, and does not wait for the ping limit.
+void closed_by_the_other_side()
+{
+    const int server = socket(AF_INET, SOCK_STREAM, 0);
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    socklen_t length = sizeof(address);
+    assert(bind(server, reinterpret_cast<sockaddr *>(&address), length) == 0 && listen(server, 1) == 0);
+    assert(getsockname(server, reinterpret_cast<sockaddr *>(&address), &length) == 0);
+    cspot::PlainConnection plain;
+    plain.connect("127.0.0.1:" + std::to_string(ntohs(address.sin_port)));
+    close(accept(server, nullptr, nullptr));
+    close(server);
+    int asked = 0;
+    plain.timeoutHandler = [&] { return ++asked > 3; };
+    errno = EAGAIN;
+    std::string why;
+    try
+    {
+        plain.recvPacket();
+    }
+    catch (const std::exception &e)
+    {
+        why = e.what();
+    }
+    assert(why == "Closed by Spotify" && asked == 0);
+}
+
 } // namespace
 
 int main()
 {
     bell::setDefaultLogger(); // cspot logs through bell
+    closed_by_the_other_side();
     // Longer than the 512 bytes a stored credential gets.
     const std::string token = "BQ" + std::string(900, 't');
 
