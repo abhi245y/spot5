@@ -58,6 +58,7 @@ constexpr std::int64_t kSecond = 1000000;
 // Ends this long after the last music when Spot5 is not open.
 constexpr std::int64_t kIdleLimit = 600 * kSecond;
 constexpr const char *kShellDir = "/data/spot5/shell"; // SceShellUI sees it under /user
+constexpr const char *kNowNote = "/data/spot5/now-playing.json"; // docs/now-playing-note.md
 
 // ---- The connection to Spot5 ----
 
@@ -437,7 +438,7 @@ class Core
         engine_.reset();
         error_.clear();
         std::string error;
-        engine_ = LocalEngine::start(config, blob, sink_, "/data/spot5/now-playing.json", error, [this](Engine::Stage stage) {
+        engine_ = LocalEngine::start(config, blob, sink_, kNowNote, error, [this](Engine::Stage stage) {
             stage_ = stage == Engine::Stage::connecting ? "connecting" : "starting";
             publish(); // the app shows the step while this thread is busy
         });
@@ -582,6 +583,7 @@ int main()
     if (!spotify.open())
         _exit(1);
     hui::sys::log("[CORE] start, build %s", SPOT5_BUILD_ID);
+    service::NowNote::remove(kNowNote); // of a core that crashed
     bell::setDefaultLogger();
     bell::X509Bundle::init(spot5_x509_bundle, spot5_x509_bundle_size);
     spotify.run();

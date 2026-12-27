@@ -30,10 +30,17 @@ auto song(const NowPlaying &p)
 void NowNote::set_on(bool on)
 {
     on_ = on;
-    if (!on && !path_.empty())
-        unlink(path_.c_str());
-    if (!on)
-        written_us_ = 0;
+    if (on)
+        return;
+    written_us_ = 0;
+    if (!path_.empty())
+        remove(path_);
+}
+
+void NowNote::remove(const std::string &path)
+{
+    unlink(path.c_str());
+    unlink((path + ".tmp").c_str());
 }
 
 void NowNote::update(const NowPlaying &playing, std::int64_t now_us, std::int64_t wall_s)
@@ -44,12 +51,14 @@ void NowNote::update(const NowPlaying &playing, std::int64_t now_us, std::int64_
     {
         const std::int64_t passed = now_us - written_us_;
         const std::int64_t expected = written_.position_ms + (written_.paused ? 0 : passed / 1000);
-        const bool changed = song(playing) != song(written_) || std::llabs(playing.position_ms - expected) > kJumpMs;
+        const bool changed = failed_ || song(playing) != song(written_) ||
+                             std::llabs(playing.position_ms - expected) > (playing.paused ? 0 : kJumpMs);
         if (passed < (changed ? kSecond : kRepeat)) // at most one write a second
             return;
     }
     written_ = playing;
-    written_us_ = std::max<std::int64_t>(now_us, 1); // also after a failed write: not again at once
+    written_us_ = std::max<std::int64_t>(now_us, 1);
+    failed_ = true;
 
     const std::string text = nlohmann::json{{"version", 1},
                                             {"title", playing.title},
@@ -66,7 +75,8 @@ void NowNote::update(const NowPlaying &playing, std::int64_t now_us, std::int64_
     if (!file)
         return;
     const bool whole = std::fwrite(text.data(), 1, text.size(), file) == text.size();
-    if (std::fclose(file) != 0 || !whole || std::rename(temporary.c_str(), path_.c_str()) != 0)
+    failed_ = std::fclose(file) != 0 || !whole || std::rename(temporary.c_str(), path_.c_str()) != 0;
+    if (failed_)
         unlink(temporary.c_str());
 }
 

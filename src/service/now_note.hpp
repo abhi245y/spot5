@@ -21,6 +21,7 @@ class NowNote
 
     void set_path(std::string path) { path_ = std::move(path); }
     void set_on(bool on); // off also removes the file
+    static void remove(const std::string &path); // one left by a crash too
     // Call often; writes on a change, else every 15 s. `now_us` never jumps, `wall_s` is Unix time.
     void update(const NowPlaying &playing, std::int64_t now_us, std::int64_t wall_s);
 
@@ -29,6 +30,7 @@ class NowNote
     bool on_ = false;
     NowPlaying written_;
     std::int64_t written_us_ = 0; // 0: no note there
+    bool failed_ = false;         // the last write; tried again after a second
 };
 
 } // namespace service

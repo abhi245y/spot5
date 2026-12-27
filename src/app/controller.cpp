@@ -246,8 +246,10 @@ void Controller::handle_commands()
                 status_.search = nullptr;
                 status_.home = nullptr;
                 status_.library = nullptr;
+                status_.library_loading = status_.library_failed = false;
                 status_.artist = nullptr;
             }
+            library_asked_ms_ = 0;
             if (std::remove(paths::kCredentials.c_str()) == 0)
                 hui::sys::log("[APP] saved login forgotten");
             else
