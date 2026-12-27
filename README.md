@@ -97,8 +97,8 @@ Spot5 needs no configuration file. To override the Spotify client ID it uses, pl
 
 Spot5 writes a log. Close Spot5, then fetch both files from the console over FTP:
 
-- `/data/homebrew/PPSA99061/logs/app.log` — the last run;
-- `/data/homebrew/PPSA99061/logs/app.prev.log` — the run before it.
+- `/data/homebrew/PPSA99061/logs/app.log` — the run before the current one: start Spot5 once more after a problem, then fetch it;
+- `/mnt/sandbox/PPSA99061_000/download0/spt/app.log` — the current run, only while Spot5 is open.
 
 Open an [issue](../../issues) and attach them, with your firmware version, the homebrew launcher and ELF loader you use, the Spot5 version (Settings › About) and the message on screen. The log holds no password or login, but it does name your Spotify user, the console's name and the songs you played: remove what you would rather not post.
 

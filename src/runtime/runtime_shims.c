@@ -17,29 +17,39 @@
 extern int sceKernelUsleep(uint32_t microseconds);
 extern uint64_t sceKernelGetProcessTime(void);
 
-/* The log goes into the app's install folder, so people can fetch it by FTP:
- * /data/homebrew/<TITLE_ID>/logs/app.log. When that cannot be written it goes
- * into the title's own storage, which FTP reads while the title runs, at
- * /mnt/sandbox/<TITLE_ID>_000/download0/spt/app.log. */
+/* The log goes into the title's own storage; while the title runs, FTP reads it
+ * at /mnt/sandbox/<TITLE_ID>_000/download0/spt/app.log. Not into the install
+ * folder: many small writes there held up the whole app, the picture stood
+ * still for seconds. The log of the run before is copied there in one go, so
+ * people can fetch it by FTP: /data/homebrew/<TITLE_ID>/logs/app.log. */
 #define HUI_LOG_LIMIT (2 * 1024 * 1024)
 
-static const char *hui_log_path = "/app0/logs/app.log";
+static const char *hui_log_path = "/download0/spt/app.log";
+
+static void hui_publish_log(void)
+{
+    FILE *from = fopen(hui_log_path, "rb");
+    if (from == NULL)
+        return;
+    mkdir("/app0/logs", 0777);
+    FILE *to = fopen("/app0/logs/app.log", "wb");
+    char *text = malloc(2 * HUI_LOG_LIMIT);
+    if (to != NULL && text != NULL)
+    {
+        setvbuf(to, NULL, _IONBF, 0); /* one write */
+        fwrite(text, 1, fread(text, 1, 2 * HUI_LOG_LIMIT, from), to);
+    }
+    free(text);
+    if (to != NULL)
+        fclose(to);
+    fclose(from);
+}
 
 __attribute__((constructor)) static void hui_open_log(void)
 {
-    mkdir("/app0/logs", 0755);
-    /* Keep the previous launch's log for post-close inspection. */
-    rename(hui_log_path, "/app0/logs/app.prev.log");
-    FILE *stream = fopen(hui_log_path, "w");
-    if (stream != NULL)
-        fclose(stream);
-    else
-    {
-        hui_log_path = "/download0/spt/app.log";
-        mkdir("/download0/spt", 0755);
-        rename(hui_log_path, "/download0/spt/app.prev.log");
-    }
-    stream = freopen(hui_log_path, "w", stdout);
+    mkdir("/download0/spt", 0755);
+    hui_publish_log();
+    FILE *stream = freopen(hui_log_path, "w", stdout);
     /* Start a fresh receipt, then make both streams append-only and unbuffered
      * so the log survives a shell close or a GPU fail-stop. */
     if (stream != NULL)
