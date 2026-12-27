@@ -170,8 +170,9 @@ class Home final : public Screen
         draw_top_bar(list, context_, model, Tab::home, tween::stagger(age_, 0, 0.05f, 0.5f));
         // A soft scrim under the bottom row: the shelf peeking in below stays
         // a hint and never fights the now-playing bar or the button hints.
-        list.gradient_rect({0, 900, gfx::kVirtualWidth, gfx::kVirtualHeight - 900}, 0,
-                           palette_[0].value(0.0f), palette_[0].value(0.92f));
+        const Color foot = gfx::mix(palette_[0].value(), Color::rgb(0x000000), 0.4f);
+        list.gradient_rect({0, 880, gfx::kVirtualWidth, 110}, 0, foot.with_alpha(0.0f), foot.with_alpha(0.97f));
+        list.rounded_rect({0, 990, gfx::kVirtualWidth, gfx::kVirtualHeight - 990}, 0, foot.with_alpha(0.97f));
         list.pop_transform();
         if (back > 0.01f)
         {
@@ -474,7 +475,8 @@ class Home final : public Screen
         list.image_gradient(wide.texture, r, uv, kWhite, kWhite.with_alpha(0.0f), 0.0f);
         const Color base = palette_[0].value();
         list.gradient_rect({0, 0, gfx::kVirtualWidth, 220}, 0, Color::rgb(0x000000, 0.45f), Color::rgb(0x000000, 0.0f));
-        list.gradient_rect_h({0, 0, 1300, kBannerH}, 0, base.with_alpha(0.85f), base.with_alpha(0.0f));
+        // Down to the foot of the screen: an end at the banner's would show as a line.
+        list.gradient_rect_h({0, 0, 1300, gfx::kVirtualHeight}, 0, base.with_alpha(0.85f), base.with_alpha(0.0f));
     }
 
     void draw_hero(gfx::DrawList &list) const

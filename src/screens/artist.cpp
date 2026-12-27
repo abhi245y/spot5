@@ -363,8 +363,6 @@ class ArtistScreen final : public Screen
         const float in = tween::stagger(age_, 1, 0.08f, 0.6f);
         const float rise = context_.settings.reduced_motion ? 0.0f : 20.0f * (1.0f - in);
         list.push_opacity(in);
-        ui::text(list, fonts.semibold, "ARTIST", kMargin, kNameBaseline - 130 + rise, 20, palette_[3].value(),
-                 gfx::Align::left, 4.0f);
         const float size = fonts.semibold.measure(page.card.title, 110) <= 1500 ? 110.0f : 76.0f;
         ui::text(list, fonts.semibold, fonts.semibold.font->fit(page.card.title, size, 1600), kMargin - 6,
                  kNameBaseline + rise, size, kWhite);

@@ -119,6 +119,8 @@ void playing(Model &m, const char *id, const char *title, const char *artist, co
 // Words of our own: real lyrics belong to their writers.
 std::shared_ptr<const screens::Lyrics> fixture_lyrics(const Model &m, bool some)
 {
+    if (!m.queue)
+        return nullptr; // no sample data here (tests/home-fixture)
     auto lyrics = std::make_shared<screens::Lyrics>();
     lyrics->uri = m.queue->tracks[static_cast<std::size_t>(m.queue->playing)].uri;
     lyrics->loading = false;

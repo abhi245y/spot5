@@ -949,9 +949,7 @@ class ControlRoom final : public Screen
         const float in = tween::stagger(age_, 0, 0.06f, 0.5f);
         const float lift = 14.0f * (1.0f - in) * travel();
         list.push_opacity(in);
-        ui::text(list, fonts.semibold, "CONTROL ROOM", kMargin + 2, 118 - lift, 18, kAccent,
-                 gfx::Align::left, 4.0f);
-        ui::text(list, fonts.display, "Settings", kMargin - 3, 186 - lift, 64, kInk);
+        ui::text(list, fonts.semibold, "Settings", kMargin - 3, 186 - lift, 64, kInk);
         list.pop_opacity();
     }
 
