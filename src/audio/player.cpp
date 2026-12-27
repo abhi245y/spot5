@@ -26,9 +26,12 @@ Player::Player(std::shared_ptr<cspot::SpircHandler> handler, std::shared_ptr<Aud
             return on_data(data, bytes, std::string(track));
         });
 
-    handler_->getTrackPlayer()->setDrainedCallback([this] {
+    // Asked every 50 ms. 2 s without progress is a dead output, nothing more will be heard.
+    handler_->getTrackPlayer()->setDrainedCallback([this, last = std::size_t{0}, stuck = 0]() mutable {
         std::scoped_lock guard(lock_);
-        return buffered_ < kGrain * 2;
+        stuck = paused_ || buffered_ != last ? 0 : stuck + 1;
+        last = buffered_;
+        return buffered_ < kGrain * 2 || stuck > 40;
     });
 
     handler_->setEventHandler([this](std::unique_ptr<cspot::SpircHandler::Event> event) {

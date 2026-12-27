@@ -772,9 +772,11 @@ bool TrackQueue::isLast(const std::shared_ptr<QueuedTrack>& track) {
   std::scoped_lock lock(tracksMutex);
   auto found =
       std::find(preloadedTracks.begin(), preloadedTracks.end(), track);
-  const size_t ahead =
-      found == preloadedTracks.end() ? 0 : found - preloadedTracks.begin();
-  return currentTracksIndex + ahead + 1 >= currentTracks.size();
+  if (found == preloadedTracks.end()) {
+    return false;  // from a queue that was replaced meanwhile
+  }
+  return currentTracksIndex + (found - preloadedTracks.begin()) + 1 >=
+         currentTracks.size();
 }
 
 std::string TrackQueue::nameOf(const std::shared_ptr<QueuedTrack>& track) {

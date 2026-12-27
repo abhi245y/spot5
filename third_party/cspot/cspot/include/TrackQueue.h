@@ -61,7 +61,7 @@ class QueuedTrack {
   bool loading = false;
   std::atomic <bool> abandonned = false;
   // spot5: why state became FAILED
-  TrackFailure::Reason failReason = TrackFailure::Reason::DOWNLOAD;
+  std::atomic<TrackFailure::Reason> failReason = TrackFailure::Reason::DOWNLOAD;
 
   // Will return nullptr if the track is not ready
   std::shared_ptr<cspot::CDNAudioFile> getAudioFile();

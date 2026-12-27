@@ -237,6 +237,7 @@ void HTTPClient::Response::readRawBody() {
       char* end = nullptr;
       const size_t size = std::strtoul(line.c_str(), &end, 16);
       if (!socketStream || end == line.c_str() ||
+          !std::strchr("\r; ", *end) ||
           size > kMaxBody - whole.size()) {
         throw std::runtime_error("Broken chunked reply");
       }

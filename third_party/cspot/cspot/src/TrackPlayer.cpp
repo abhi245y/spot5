@@ -1,5 +1,6 @@
 #include "TrackPlayer.h"
 
+#include <algorithm>  // for max
 #include <mutex>        // for mutex, scoped_lock
 #include <string>       // for string
 #include <type_traits>  // for remove_extent_t
@@ -94,6 +95,8 @@ void TrackPlayer::resetState(bool paused) {
   this->pendingReset = true;
   this->currentSongPlaying = false;
   this->startPaused = paused;
+  // spot5: a seek not done yet was meant for what played until now
+  this->pendingSeekPositionMs = 0;
 
   std::scoped_lock lock(dataOutMutex);
 
@@ -107,7 +110,8 @@ void TrackPlayer::seekMs(size_t ms) {
   }
 
   CSPOT_LOG(info, "Seeking...");
-  this->pendingSeekPositionMs = ms;
+  // spot5: 0 means no seek is waiting
+  this->pendingSeekPositionMs = std::max<size_t>(ms, 1);
 }
 
 void TrackPlayer::runTask() {
@@ -216,7 +220,7 @@ void TrackPlayer::runTask() {
                   static_cast<int>(track->state.load()));
         giveUp(track->state == QueuedTrack::State::PENDING_KEY
                    ? TrackFailure::Reason::KEY_REFUSED
-                   : track->failReason);
+                   : track->failReason.load());
         continue;
       }
     }
