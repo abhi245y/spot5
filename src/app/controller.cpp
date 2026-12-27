@@ -616,6 +616,7 @@ void Controller::step_browser()
         std::scoped_lock guard(lock_);
         status_.library = std::move(library);
         status_.library_loading = false;
+        status_.library_failed = false;
     }
     if (auto lyrics = browser.take_lyrics())
     {
@@ -721,7 +722,11 @@ void Controller::step_browser()
 
     std::scoped_lock guard(lock_);
     status_.home_loading = browser.busy();
-    status_.library_loading = status_.library_loading && browser.busy();
+    if (status_.library_loading && !browser.busy())
+    {
+        status_.library_loading = false;
+        status_.library_failed = true;
+    }
 }
 
 void Controller::handle_request(const screens::Request &request)

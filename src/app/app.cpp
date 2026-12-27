@@ -190,6 +190,7 @@ screens::Model model_from(const Status &status)
     model.page = status.page;
     model.library = status.library;
     model.library_loading = status.library_loading;
+    model.library_failed = status.library_failed;
     model.artist = status.artist;
     model.queue = status.queue;
     model.lyrics = status.lyrics;

@@ -605,8 +605,12 @@ class LibraryScreen final : public Screen
         const ui::Fonts &fonts = context_.fonts;
         const float in = tween::stagger(age_, 3, 0.07f, 0.5f);
         list.push_opacity(in);
-        const char *headline = model.library_loading || !library_ ? "Loading your library" : "Nothing here yet";
-        const char *line = model.library_loading || !library_ ? "Playlists, albums and artists you saved on Spotify."
+        const bool failed = model.library_failed && !model.library_loading && !library_;
+        const char *headline = failed                                ? "Couldn't load your library"
+                               : model.library_loading || !library_ ? "Loading your library"
+                                                                    : "Nothing here yet";
+        const char *line = failed                                ? "Try again in a moment."
+                           : model.library_loading || !library_ ? "Playlists, albums and artists you saved on Spotify."
                            : filter_ == Filter::artists ? "Artists you follow on Spotify show up here."
                            : filter_ == Filter::albums  ? "Albums you save on Spotify show up here."
                                                         : "Playlists you save on Spotify show up here.";

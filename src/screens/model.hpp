@@ -268,6 +268,7 @@ struct Model
     std::shared_ptr<const PlaylistPage> page; // the page last opened from Home
     std::shared_ptr<const Library> library;   // null until the first load (or the cache)
     bool library_loading = false;
+    bool library_failed = false; // the last try brought nothing
     std::shared_ptr<const ArtistPage> artist; // the artist last opened
     std::shared_ptr<const Queue> queue;       // null when nothing is queued
     std::shared_ptr<const Lyrics> lyrics;     // the ones asked for last

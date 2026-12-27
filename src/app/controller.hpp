@@ -70,6 +70,7 @@ struct Status
     std::shared_ptr<const screens::Lyrics> lyrics;
     std::shared_ptr<const screens::Library> library; // kept across reconnects
     bool library_loading = false;
+    bool library_failed = false; // the last try brought nothing
     std::shared_ptr<const screens::ArtistPage> artist;
     std::shared_ptr<const screens::SearchPage> search;
     std::vector<std::string> recent_searches;
