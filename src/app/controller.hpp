@@ -141,6 +141,7 @@ class Controller
     std::unique_ptr<service::Pairing> pairing_; // only in Pairing (and the login after it)
     std::int64_t reconnect_started_ms_ = 0;
     int core_failures_ = 0;    // Background play: how often the core let us down
+    std::int64_t session_since_ms_ = 0;
     bool retry_sound_ = false; // Background play was just turned on by hand
     bool configured_ = false;  // settings_ holds the saved settings
     std::int64_t home_asked_ms_ = 0; // last refresh request, to keep calls rare

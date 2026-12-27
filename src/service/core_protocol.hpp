@@ -9,7 +9,6 @@
 //   {"state": {...}, "position": ms}   whenever anything but the position changed
 //   {"position": ms}            about once a second while playing
 //   {"credentials": "..."}      the refreshed login, for the app to save
-//   {"stopped": true}           last message: the card asked the core to end
 //   {"reply": id, "ok": bool}   answers a command that has an "id"
 // App -> core
 //   {"cmd": name, "id": n (optional), ...}: login, quit, play, jump, seek, pause, next,

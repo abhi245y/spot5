@@ -205,8 +205,6 @@ void CoreEngine::handle(const std::string &text)
     {
         if (message.contains("build"))
             build_ = message["build"].get<std::string>();
-        if (message.contains("stopped"))
-            stopped_ = true;
         if (message.contains("credentials") &&
             !app::write_file(app::paths::kCredentials, message["credentials"].get<std::string>()))
             hui::sys::log("[APP] note: could not save refreshed login to %s", app::paths::kCredentials.c_str());
@@ -272,7 +270,7 @@ bool CoreEngine::call(std::string command, int timeout_ms)
 Engine::Health CoreEngine::health() const
 {
     if (fd_ < 0)
-        return stopped_ ? Health::stopped : Health::lost;
+        return Health::lost;
     if (state_.sound == "outdated")
         return Health::outdated;
     return state_.sound == "failed" ? Health::silent : Health::fine;

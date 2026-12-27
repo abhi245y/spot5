@@ -73,7 +73,6 @@ class Engine
     {
         fine,
         lost,     // the core ended
-        stopped,  // ... because the Control Center card asked it to
         silent,   // the core has no sound output
         outdated, // as silent, until the console restarts (an older version's worker is loaded)
     };

@@ -68,7 +68,6 @@ class CoreEngine : public Engine
 
     int fd_ = -1;
     std::string in_, build_;
-    bool stopped_ = false; // "Stop Spot5" on the card ended the core
     State state_;
     std::int64_t position_at_us_ = 0; // when state_.now.position_ms was true
     int next_id_ = 1, reply_id_ = 0;

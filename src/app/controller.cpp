@@ -399,6 +399,7 @@ void Controller::start_session(std::shared_ptr<cspot::LoginBlob> login, std::uin
         std::scoped_lock guard(lock_);
         status_.username = session_->engine().username();
     }
+    session_since_ms_ = now_ms();
     home_asked_ms_ = 0; // a new session checks Home's age at once
     set_state(State::Ready);
 }
@@ -424,8 +425,10 @@ bool Controller::check_engine()
     const Health health = session_->engine().health();
     if (health == Health::fine)
         return true;
-    if (health != Health::stopped) // "Stop Spot5" on the card is no failure
-        core_failures_ = health == Health::lost ? core_failures_ + 1 : kMaxCoreFailures;
+    // Only quick ends in a row count: the card's "Stop Spot5" ends the core too.
+    if (now_ms() - session_since_ms_ > 60000)
+        core_failures_ = 0;
+    core_failures_ = health == Health::lost ? core_failures_ + 1 : kMaxCoreFailures;
     hui::sys::log("[APP] the core cannot go on (%d), failure %d", static_cast<int>(health), core_failures_);
     if (health == Health::outdated)
         set_notice("Restart your PS5 to finish updating Background play.");

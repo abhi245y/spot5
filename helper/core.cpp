@@ -162,7 +162,7 @@ class AppLink
 class Covers
 {
   public:
-    Covers()
+    void start()
     {
         clean();
         std::thread([this] { run(); }).detach(); // ends with the process (_exit)
@@ -256,7 +256,11 @@ class Core
   public:
     bool open()
     {
-        return app_.listen() && sink_->listen();
+        if (!app_.listen() || !sink_->listen())
+            return false;
+        // Only now: another core that runs still needs its files.
+        covers_.start();
+        return true;
     }
 
     // Until asked to quit, or nobody needs it any more.
@@ -376,10 +380,7 @@ class Core
         const std::string name = command.substr(0, space);
         const int value = space == std::string::npos ? 0 : std::atoi(command.c_str() + space);
         if (name == "quit")
-        {
             quit_ = true;
-            app_.send({{"stopped", true}});
-        }
         if (!engine_)
             return;
         if (name == "play" || name == "pause")

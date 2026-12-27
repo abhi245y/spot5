@@ -570,9 +570,9 @@ bool step_link() {
         g_consumed = 0;
         if (!send_frame('K', frames, sizeof frames)) return false;
     }
-    if (g_port_errors >= kMaxPortErrors && !g_error_told) {
-        g_error_told = true;
-        if (!send_frame('E', "", 0)) return false;
+    if (g_error_told ? g_port_errors == 0 : g_port_errors >= kMaxPortErrors) {
+        g_error_told = !g_error_told;
+        if (!send_frame('E', g_error_told ? "\1" : "\0", 1)) return false;
     }
     for (;;) {
         char command[sizeof g_commands[0]];
