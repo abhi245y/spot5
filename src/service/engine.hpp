@@ -12,9 +12,11 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
+#include "TrackFailure.h"
 #include "audio/player.hpp"
 
 namespace cspot
@@ -61,6 +63,8 @@ class Engine
 
     // How a start error begins when the network, not the login, failed.
     static constexpr const char *kUnreachable = "Could not reach Spotify";
+    // ... and when the sound output did.
+    static constexpr const char *kNoAudio = "The sound output could not be";
 
     virtual ~Engine() = default;
 
@@ -80,7 +84,12 @@ class Engine
 
     virtual std::string username() const = 0;
     virtual std::string country() const = 0; // "" until Spotify has said it
+    // "premium", "free", ...; empty if Spotify has not said.
+    virtual std::string account_type() const = 0;
     virtual NowPlaying now_playing() = 0;
+    // The last track given up since the last call, if any.
+    virtual std::optional<cspot::TrackFailure> take_failure() = 0;
+    virtual int phone_volume() const = 0; // 0..65535
     // The queued track URIs and the playing position (-1: none).
     virtual std::vector<std::string> queue(int &index) const = 0;
 
@@ -120,7 +129,10 @@ class LocalEngine : public Engine
     bool connected() const override;
     std::string username() const override;
     std::string country() const override;
+    std::string account_type() const override;
     NowPlaying now_playing() override { return player_->now_playing(); }
+    std::optional<cspot::TrackFailure> take_failure() override { return player_->take_failure(); }
+    int phone_volume() const override { return player_->phone_volume(); }
     std::vector<std::string> queue(int &index) const override;
     void set_quality(int quality) override;
     void set_volume(int level, bool follow_phone) override;

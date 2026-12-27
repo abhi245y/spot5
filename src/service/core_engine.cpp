@@ -218,7 +218,9 @@ void CoreEngine::handle(const std::string &text)
             next.username = from.value("username", std::string());
             next.country = from.value("country", std::string());
             next.connected = from.value("connected", false);
+            next.account = from.value("account", std::string());
             next.volume = from.value("volume", -1);
+            next.phone_volume = from.value("phone_volume", 65535);
             next.queue = from.value("queue", std::vector<std::string>());
             next.index = from.value("index", -1);
             const json now = from.value("now", json::object());
@@ -233,6 +235,13 @@ void CoreEngine::handle(const std::string &text)
             state_ = std::move(next);
             if (progress_ && new_stage && (state_.stage == "connecting" || state_.stage == "starting"))
                 (*progress_)(state_.stage == "connecting" ? Stage::connecting : Stage::starting);
+        }
+        if (message.contains("failure"))
+        {
+            const json &from = message["failure"];
+            failure_ = cspot::TrackFailure{
+                static_cast<cspot::TrackFailure::Reason>(std::clamp(from.value("reason", 2), 0, 2)),
+                from.value("name", std::string()), from.value("repeated", false)};
         }
         if (message.contains("position"))
         {

@@ -16,9 +16,11 @@
 #include <deque>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
+#include "TrackFailure.h"
 #include "audio/resampler.hpp"
 #include "audio/sink.hpp"
 
@@ -62,6 +64,10 @@ class Player
     void hold_play(bool hold);
     // True once if a play was held back since the last call.
     bool take_held_play();
+    // The last track cspot gave up since the last call, if any.
+    std::optional<cspot::TrackFailure> take_failure();
+    // The phone's volume, 0..65535.
+    int phone_volume() const { return volume_; }
 
   private:
     struct Chunk
@@ -89,6 +95,7 @@ class Player
     std::string stream_track_, play_track_;
     bool paused_ = true, playlist_end_ = false;
     bool hold_play_ = false, held_play_ = false;
+    std::optional<cspot::TrackFailure> failure_;
     std::atomic<int> volume_{65535}; // spirc volume, 0..65535
     std::atomic<float> local_gain_{1.0f};
     std::atomic<bool> follow_phone_{true};

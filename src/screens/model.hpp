@@ -251,7 +251,7 @@ struct SignIn
     std::string page;        // "spotify.com/pair"
     std::string link;        // what the QR code holds: the page with the code
     std::string code_error;  // why there is no code
-    bool phone_failed = false; // the Spotify app cannot be used (the log says why)
+    std::string phone_error; // why the Spotify app cannot be used
 };
 
 struct Model
@@ -278,6 +278,8 @@ struct Model
     int artwork_total = 0;                // ... of this many
     std::string notice;                   // a short message, e.g. "This can't be played here yet"
     std::uint32_t notice_id = 0;          // changes with each new notice: show it once
+    bool notice_stays = false;            // shown until the next notice, not for a few seconds
+    std::string heading = "Could not connect"; // over `message` when connection is error
     std::string busy;                     // an action under way ("Shuffling Focus Mix"); empty when idle
 
     bool has_track = false; // a track is loaded (from the phone or from Home)

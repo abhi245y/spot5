@@ -162,6 +162,11 @@ std::string LocalEngine::country() const
     return ctx_->config.countryCode;
 }
 
+std::string LocalEngine::account_type() const
+{
+    return ctx_->session->getAccountType();
+}
+
 bool LocalEngine::play(const PlayList &list, std::size_t start)
 {
     // The window starts a little before `start` so Previous still works.

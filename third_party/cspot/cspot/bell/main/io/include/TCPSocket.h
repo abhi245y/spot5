@@ -26,6 +26,7 @@
 #endif
 #endif
 #include <BellLogger.h>
+#include <TcpConnect.h>
 #include <fstream>
 #include <sstream>
 
@@ -42,36 +43,10 @@ class TCPSocket : public bell::Socket {
   int getFd() { return sockFd; }
 
   void open(const std::string& host, uint16_t port) {
-    int err;
-    int domain = AF_INET;
-    int socketType = SOCK_STREAM;
-
-    struct addrinfo hints {
-    }, *addr;
-    //fine-tune hints according to which socket you want to open
-    hints.ai_family = domain;
-    hints.ai_socktype = socketType;
-    hints.ai_protocol =
-        IPPROTO_IP;  // no enum : possible value can be read in /etc/protocols
-    hints.ai_flags = AI_CANONNAME | AI_ALL | AI_ADDRCONFIG;
-
-    // BELL_LOG(info, "http", "%s %d", host.c_str(), port);
-
-    char portStr[6];
-    sprintf(portStr, "%u", port);
-    err = getaddrinfo(host.c_str(), portStr, &hints, &addr);
-    if (err != 0) {
-      throw std::runtime_error("Resolve failed");
-    }
-
-    sockFd = socket(addr->ai_family, addr->ai_socktype, addr->ai_protocol);
-
-    err = connect(sockFd, addr->ai_addr, addr->ai_addrlen);
-    if (err < 0) {
-      close();
-      BELL_LOG(error, "http", "Could not connect to %s. Error %d", host.c_str(),
-               errno);
-      throw std::runtime_error("Resolve failed");
+    // spot5: every address, each with a time limit
+    sockFd = bell::tcpConnect(host, std::to_string(port));
+    if (sockFd < 0) {
+      throw std::runtime_error("Cannot connect to " + host);
     }
 
     int flag = 1;
@@ -81,7 +56,6 @@ class TCPSocket : public bell::Socket {
                (char*)&flag, /* the cast is historical cruft */
                sizeof(int)); /* length of option value */
 
-    freeaddrinfo(addr);
     isClosed = false;
   }
 

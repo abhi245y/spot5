@@ -162,7 +162,7 @@ class Launch final : public Screen
             ready_age_ += dt;
 
         // A way in that failed to start can be started again.
-        if (model.connection == Connection::pairing && model.sign_in.phone_failed &&
+        if (model.connection == Connection::pairing && !model.sign_in.phone_error.empty() &&
             input.is_pressed(Action::confirm))
         {
             feedback.play(audio::Cue::select);
@@ -363,7 +363,7 @@ class Launch final : public Screen
         if (alpha <= 0.01f)
             return;
         const bool failed = model.connection == Connection::error;
-        std::string name = failed ? "Could not connect" : step_name(static_cast<Step>(step));
+        std::string name = failed ? model.heading : step_name(static_cast<Step>(step));
         if (!failed && static_cast<Step>(step) == Step::artwork && model.artwork_total > 0)
             name += "  " + std::to_string(model.artwork_done) + " / " + std::to_string(model.artwork_total);
         ui::text(list, context_.fonts.semibold, ui::upper(name), kMargin + 36, 906 + dy, 17,
@@ -519,12 +519,12 @@ class Launch final : public Screen
         const ui::Fonts &fonts = context_.fonts;
         draw_half(list, card, "Use the Spotify app");
         const float x = card.x + kPad;
-        if (model.sign_in.phone_failed)
+        if (!model.sign_in.phone_error.empty())
         {
             ui::paragraph(list, fonts.regular, "The Spotify app can't find this PS5 right now.", x,
                           card.y + 130, 28, card.w - 2 * kPad, 40, kInk, 2);
             ui::paragraph(list, fonts.regular,
-                          "Check that your ELF loader is running, then try again.", x, card.y + 190,
+                          model.sign_in.phone_error, x, card.y + 190,
                           24, card.w - 2 * kPad, 34, kInk.with_alpha(0.6f), 2);
             return;
         }
@@ -612,7 +612,7 @@ class Launch final : public Screen
         const bool failed = model.connection == Connection::error;
         list.push_opacity(tween::stagger(age_, 4, 0.08f, 0.6f));
         const ui::GlyphStyle glyphs = style::hint_style();
-        if (failed || (model.connection == Connection::pairing && model.sign_in.phone_failed))
+        if (failed || (model.connection == Connection::pairing && !model.sign_in.phone_error.empty()))
         {
             const ui::Hint hints[] = {{ui::Button::cross, "Try again"},
                                       {ui::Button::touchpad, "Settings"}};

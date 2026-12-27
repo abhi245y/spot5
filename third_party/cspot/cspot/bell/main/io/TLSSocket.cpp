@@ -8,6 +8,7 @@
 #include <stdexcept>              // for runtime_error
 
 #include "BellLogger.h"  // for AbstractLogger, BELL_LOG
+#include "TcpConnect.h"  // for tcpConnect
 #include "X509Bundle.h"  // for shouldVerify, attach
 
 /**
@@ -39,10 +40,10 @@ bell::TLSSocket::TLSSocket() {
 
 void bell::TLSSocket::open(const std::string& hostUrl, uint16_t port) {
   int ret;
-  if ((ret = mbedtls_net_connect(&server_fd, hostUrl.c_str(),
-                                 std::to_string(port).c_str(),
-                                 MBEDTLS_NET_PROTO_TCP)) != 0) {
-    BELL_LOG(error, "http_tls", "failed! connect returned %d\n", ret);
+  // spot5: every address, each with a time limit (mbedtls_net_connect has none)
+  server_fd.fd = bell::tcpConnect(hostUrl, std::to_string(port));
+  if (server_fd.fd < 0) {
+    throw std::runtime_error("Cannot connect to " + hostUrl);
   }
 
   if ((ret = mbedtls_ssl_config_defaults(&conf, MBEDTLS_SSL_IS_CLIENT,

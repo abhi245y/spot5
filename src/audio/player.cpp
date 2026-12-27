@@ -67,6 +67,9 @@ Player::Player(std::shared_ptr<cspot::SpircHandler> handler, std::shared_ptr<Aud
         case Type::VOLUME:
             volume_ = std::get<int>(event->data);
             break;
+        case Type::TRACK_FAILED:
+            failure_ = std::get<cspot::TrackFailure>(event->data);
+            break;
         case Type::TRACK_INFO: {
             auto info = std::get<cspot::TrackInfo>(event->data);
             now_playing_.track_id = info.trackId;
@@ -119,6 +122,12 @@ bool Player::take_held_play()
     return std::exchange(held_play_, false);
 }
 
+std::optional<cspot::TrackFailure> Player::take_failure()
+{
+    std::scoped_lock guard(lock_);
+    return std::exchange(failure_, std::nullopt);
+}
+
 NowPlaying Player::now_playing()
 {
     std::scoped_lock guard(lock_);
@@ -168,6 +177,7 @@ void *Player::output_entry(void *self)
 void Player::output_loop()
 {
     int16_t grain[kGrain * 2];
+    bool failure_logged = false;
     while (running_)
     {
         std::string reached;

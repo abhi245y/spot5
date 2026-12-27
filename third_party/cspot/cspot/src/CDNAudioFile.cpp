@@ -1,34 +1,67 @@
 #include "CDNAudioFile.h"
 
-#include <string.h>          // for memcpy
-#include <functional>        // for __base
-#include <initializer_list>  // for initializer_list
-#include <map>               // for operator!=, operator==
-#include <stdexcept>         // for runtime_error
-#include <string_view>       // for string_view
-#include <type_traits>       // for remove_extent_t
+#include <string.h>   // for memcpy
+#include <algorithm>  // for max
+#include <stdexcept>  // for runtime_error
 
-#include "AccessKeyFetcher.h"  // for AccessKeyFetcher
-#include "BellLogger.h"        // for AbstractLogger
+#include "BellLogger.h"  // for AbstractLogger
+#include "BellUtils.h"   // for BELL_SLEEP_MS
 #include "Crypto.h"
-#include "Logger.h"            // for CSPOT_LOG
-#include "Packet.h"            // for cspot
-#include "SocketStream.h"      // for SocketStream
-#include "Utils.h"             // for bigNumAdd, bytesToHexString, string...
-#include "WrappedSemaphore.h"  // for WrappedSemaphore
-#ifdef BELL_ONLY_CJSON
-#include "cJSON.h"
-#else
-#include "nlohmann/json.hpp"      // for basic_json<>::object_t, basic_json
-#include "nlohmann/json_fwd.hpp"  // for json
-#endif
+#include "Logger.h"  // for CSPOT_LOG
+#include "Utils.h"   // for bigNumAdd
 
 using namespace cspot;
 
-CDNAudioFile::CDNAudioFile(const std::string& cdnUrl,
+CDNAudioFile::CDNAudioFile(const std::vector<std::string>& cdnUrls,
                            const std::vector<uint8_t>& audioKey)
-    : cdnUrl(cdnUrl), audioKey(audioKey) {
+    : cdnUrls(cdnUrls), audioKey(audioKey) {
   this->crypto = std::make_unique<Crypto>();
+}
+
+bool CDNAudioFile::fetch(const bell::HTTPClient::ValueHeader& range,
+                         uint8_t* dst, size_t needed, size_t capacity,
+                         size_t& length) {
+  const size_t tries = std::max<size_t>(3, cdnUrls.size() + 1);
+
+  for (size_t attempt = 0; attempt < tries && !cdnUrls.empty(); attempt++) {
+    if (cancelled && cancelled())
+      break;
+    // Every address had its turn: give the network a moment.
+    if (attempt > 0 && attempt % cdnUrls.size() == 0)
+      BELL_SLEEP_MS(500);
+
+    try {
+      const std::string& url = cdnUrls[urlIndex % cdnUrls.size()];
+      if (!httpConnection) {
+        httpConnection = bell::HTTPClient::get(url, {range});
+      } else {
+        httpConnection->get(url, {range});
+      }
+      if (httpConnection->statusCode() != 206) {
+        throw std::runtime_error(
+            "HTTP " + std::to_string(httpConnection->statusCode()));
+      }
+      length = httpConnection->contentLength();
+      if (length < needed || length > capacity) {
+        throw std::runtime_error("Unexpected length of audio data");
+      }
+      httpConnection->stream().read((char*)dst, length);
+      if (httpConnection->stream().gcount() != (std::streamsize)length) {
+        throw std::runtime_error("Short read of audio data");
+      }
+      return true;
+    } catch (const std::exception& e) {
+      CSPOT_LOG(error, "CDN address %d of %d failed: %s",
+                (int)(urlIndex % cdnUrls.size()) + 1, (int)cdnUrls.size(),
+                e.what());
+      // A new address needs a new connection.
+      httpConnection.reset();
+      urlIndex++;
+    }
+  }
+
+  broken = true;
+  return false;
 }
 
 size_t CDNAudioFile::getPosition() {
@@ -41,14 +74,14 @@ void CDNAudioFile::seek(size_t newPos) {
 }
 
 void CDNAudioFile::openStream() {
-  CSPOT_LOG(info, "Opening HTTP stream to %s", this->cdnUrl.c_str());
+  CSPOT_LOG(info, "Opening HTTP stream");
+  size_t length = 0;
 
   // Open connection, read first 128 bytes
-  this->httpConnection = bell::HTTPClient::get(
-      this->cdnUrl,
-      {bell::HTTPClient::RangeHeader::range(0, OPUS_HEADER_SIZE - 1)});
-
-  this->httpConnection->stream().read((char*)header.data(), OPUS_HEADER_SIZE);
+  if (!fetch(bell::HTTPClient::RangeHeader::range(0, OPUS_HEADER_SIZE - 1),
+             header.data(), OPUS_HEADER_SIZE, OPUS_HEADER_SIZE, length)) {
+    throw std::runtime_error("No CDN address gave the track");
+  }
   this->totalFileSize =
       this->httpConnection->totalLength() - SPOTIFY_OPUS_HEADER;
 
@@ -61,11 +94,10 @@ void CDNAudioFile::openStream() {
 
   this->footer = std::vector<uint8_t>(
       this->totalFileSize - footerStartLocation + SPOTIFY_OPUS_HEADER);
-  this->httpConnection->get(
-      cdnUrl, {bell::HTTPClient::RangeHeader::last(footer.size())});
-
-  this->httpConnection->stream().read((char*)footer.data(),
-                                      this->footer.size());
+  if (!fetch(bell::HTTPClient::RangeHeader::last(footer.size()), footer.data(),
+             footer.size(), footer.size(), length)) {
+    throw std::runtime_error("No CDN address gave the end of the track");
+  }
 
   this->decrypt(footer.data(), footer.size(), footerStartLocation);
   CSPOT_LOG(info, "Header and footer bytes received");
@@ -78,7 +110,7 @@ size_t CDNAudioFile::readBytes(uint8_t* dst, size_t bytes) {
   size_t offsetPosition = position + SPOTIFY_OPUS_HEADER;
   size_t actualFileSize = this->totalFileSize + SPOTIFY_OPUS_HEADER;
 
-  if (position + bytes >= this->totalFileSize) {
+  if (broken || position + bytes >= this->totalFileSize) {
     return 0;
   }
 
@@ -133,27 +165,14 @@ size_t CDNAudioFile::readBytes(uint8_t* dst, size_t bytes) {
 
     size_t readCapacity = 0;
 
-    try {
-      this->httpConnection->get(
-          cdnUrl,
-          {bell::HTTPClient::RangeHeader::range(
-              requestPosition, requestPosition + HTTP_BUFFER_SIZE - 1)});
-      readCapacity = this->httpConnection->contentLength();
-
-      this->httpConnection->stream().read((char*)this->httpBuffer.data(),
-                                          readCapacity);
-
-      if (this->httpConnection->stream().gcount() !=
-          (std::streamsize)readCapacity) {
-        throw std::runtime_error("Short read of audio chunk body");
-      }
-    } catch (const std::exception& e) {
-      // A network failure must not propagate through the vorbis C call
-      // frames above us (TrackPlayer::runTask has no handler). Invalidate
-      // the cache window and report EOF so the player survives and moves
-      // on to the next track.
-      CSPOT_LOG(error, "Failed to read audio chunk at %u: %s",
-                (unsigned int)requestPosition, e.what());
+    // A network failure must not propagate through the vorbis C call frames
+    // above us: fetch() catches it, and failed() tells it from the end.
+    if (!fetch(bell::HTTPClient::RangeHeader::range(
+                   requestPosition, requestPosition + HTTP_BUFFER_SIZE - 1),
+               this->httpBuffer.data(), offsetPosition - requestPosition + 1,
+               HTTP_BUFFER_SIZE, readCapacity)) {
+      CSPOT_LOG(error, "Failed to read audio chunk at %u",
+                (unsigned int)requestPosition);
       this->lastRequestPosition = 0;
       this->lastRequestCapacity = 0;
       return 0;

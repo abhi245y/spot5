@@ -59,6 +59,7 @@ struct Status
     State state = State::Connecting;
     screens::Step step = screens::Step::certificates; // loader progress
     std::string message; // why we are in Error/Reconnecting
+    std::string heading; // what kind of Error, in a few words
     std::string username; // the signed-in account, once connected
     screens::SignIn sign_in; // while Pairing
     NowPlaying now_playing;
@@ -78,6 +79,7 @@ struct Status
     std::string notice; // see screens::Model::notice
     std::string busy;   // see screens::Model::busy
     std::uint32_t notice_id = 0;
+    bool notice_stays = false; // until playback goes on
 };
 
 class Controller
@@ -118,7 +120,7 @@ class Controller
     bool check_engine();
     void step_ready();
     void step_reconnecting();
-    void set_state(State next, const std::string &message = {});
+    void set_state(State next, const std::string &message = {}, const char *heading = "Could not connect");
     void set_step(screens::Step step);
     void publish_now_playing();
     void step_browser();
@@ -126,7 +128,11 @@ class Controller
     void publish_page();
     void step_queue();
     void refresh_home(const char *why);
-    void set_notice(const std::string &text);
+    void set_notice(const std::string &text, bool stays = false);
+    // Spotify said this account is not Premium.
+    bool not_premium() const;
+    // Says why tracks fail or there is no sound.
+    void report_playback();
     // The busy pill: what is under way, and what ends it.
     enum class Until
     {
@@ -148,6 +154,8 @@ class Controller
     std::int64_t session_since_ms_ = 0;
     bool retry_sound_ = false; // Background play was just turned on by hand
     bool configured_ = false;  // settings_ holds the saved settings
+    bool premium_told_ = false;      // once a login
+    bool volume_told_ = false;       // once
     std::int64_t home_asked_ms_ = 0; // last refresh request, to keep calls rare
     std::int64_t artwork_since_ms_ = 0; // launch: when Step::artwork began
     std::int64_t library_asked_ms_ = 0; // last library request, to keep calls rare

@@ -491,6 +491,8 @@ class Core
             std::vector<std::string> queue = engine_->queue(index);
             state["username"] = engine_->username();
             state["country"] = engine_->country();
+            state["account"] = engine_->account_type();
+            state["phone_volume"] = engine_->phone_volume();
             state["connected"] = engine_->connected();
             state["index"] = index;
             state["queue"] = std::move(queue);
@@ -498,6 +500,9 @@ class Core
                             {"album", now.album},       {"image_url", now.image_url}, {"duration", now.duration_ms},
                             {"paused", now.paused}};
         }
+        if (engine_)
+            if (auto failure = engine_->take_failure())
+                failure_ = std::move(failure);
         if (app_.write()) // else Spot5 is suspended or slow: the newest state goes out later
         {
             std::string text = state.dump(-1, ' ', false, json::error_handler_t::replace);
@@ -514,7 +519,15 @@ class Core
                 position_sent_us_ = time;
                 position_sent_ms_ = now.position_ms;
             }
+            // After the state: a pause that goes with it is known by then.
+            if (failure_)
+                app_.send({{"failure", {{"reason", static_cast<int>(failure_->reason)},
+                                        {"name", failure_->name},
+                                        {"repeated", failure_->repeated}}}});
+            failure_.reset();
         }
+        else if (!app_.connected() && failure_ && !failure_->repeated)
+            failure_.reset(); // nobody to tell, and the music went on
 
         service::CardState card;
         card.signed_in = engine_ != nullptr;
@@ -543,6 +556,7 @@ class Core
     int volume_ = 10;
     bool phone_volume_ = true;
     std::string last_state_;
+    std::optional<cspot::TrackFailure> failure_; // for the app
     std::int64_t published_us_ = 0, position_sent_us_ = 0;
     std::uint32_t position_sent_ms_ = 0;
 };

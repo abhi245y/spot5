@@ -351,7 +351,8 @@ const std::vector<Beat> &script()
          0, "03b2-sign-in-no-code"},
         {0.5f,
          [](Model &m) {
-             m.sign_in = {"B0O1IL", "spotify.com/pair", "https://spotify.com/pair?code=B0O1IL", "", true};
+             m.sign_in = {"B0O1IL", "spotify.com/pair", "https://spotify.com/pair?code=B0O1IL", "",
+                         "Pairing needs the ELF loader. Load it again, then retry."};
          },
          0, "03b3-sign-in-no-phone"},
         {0.3f,

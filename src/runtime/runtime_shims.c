@@ -17,27 +17,51 @@
 extern int sceKernelUsleep(uint32_t microseconds);
 extern uint64_t sceKernelGetProcessTime(void);
 
-/* The log goes into the title's own storage (a sandbox has no /data). While
- * the title runs, FTP reads it at
+/* The log goes into the app's install folder, so people can fetch it by FTP:
+ * /data/homebrew/<TITLE_ID>/logs/app.log. When that cannot be written it goes
+ * into the title's own storage, which FTP reads while the title runs, at
  * /mnt/sandbox/<TITLE_ID>_000/download0/spt/app.log. */
-#define HUI_DATA_DIR "/download0/spt"
-#define HUI_LOG_PATH HUI_DATA_DIR "/app.log"
+#define HUI_LOG_LIMIT (2 * 1024 * 1024)
+
+static const char *hui_log_path = "/app0/logs/app.log";
 
 __attribute__((constructor)) static void hui_open_log(void)
 {
-    mkdir(HUI_DATA_DIR, 0755);
+    mkdir("/app0/logs", 0755);
     /* Keep the previous launch's log for post-close inspection. */
-    rename(HUI_LOG_PATH, HUI_DATA_DIR "/app.prev.log");
-    FILE *stream = freopen(HUI_LOG_PATH, "w", stdout);
+    rename(hui_log_path, "/app0/logs/app.prev.log");
+    FILE *stream = fopen(hui_log_path, "w");
+    if (stream != NULL)
+        fclose(stream);
+    else
+    {
+        hui_log_path = "/download0/spt/app.log";
+        mkdir("/download0/spt", 0755);
+        rename(hui_log_path, "/download0/spt/app.prev.log");
+    }
+    stream = freopen(hui_log_path, "w", stdout);
     /* Start a fresh receipt, then make both streams append-only and unbuffered
      * so the log survives a shell close or a GPU fail-stop. */
     if (stream != NULL)
-        stream = freopen(HUI_LOG_PATH, "a", stdout);
+        stream = freopen(hui_log_path, "a", stdout);
     if (stream != NULL)
         setvbuf(stream, NULL, _IONBF, 0);
-    stream = freopen(HUI_LOG_PATH, "a", stderr);
+    stream = freopen(hui_log_path, "a", stderr);
     if (stream != NULL)
         setvbuf(stream, NULL, _IONBF, 0);
+}
+
+/* Called now and then: a log past the limit starts over (the streams append,
+ * so they go on at the new end). */
+void hui_limit_log(void)
+{
+    if (ftell(stdout) < HUI_LOG_LIMIT)
+        return;
+    FILE *stream = fopen(hui_log_path, "w");
+    if (stream == NULL)
+        return;
+    fclose(stream);
+    fputs("[HUI] log passed 2 MB and started over\n", stdout);
 }
 
 /* Returning from main or calling exit() crashes a native title; stay alive

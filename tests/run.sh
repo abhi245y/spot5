@@ -5,14 +5,32 @@ set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 mkdir -p build/tests
 cxx=${CXX:-clang++-18}
-json=third_party/cspot/cspot/bell/external/nlohmann_json/include
-[ $# -gt 0 ] || set -- shell_link library search
+cspot=third_party/cspot/cspot
+bell=$cspot/bell
+h=.deps/src/harfbuzz-11.2.1/src # text only; `make deps` fetches it
+[ $# -gt 0 ] || set -- shell_link library search home palette resampler connect playback text
 jobs=()
 for name in "$@"; do
     sources=("tests/${name}_test.cpp")
-    case $name in library | search) sources+=(src/service/library.cpp) ;; esac
-    ("$cxx" -std=c++20 -Wall -Wextra -fsanitize=address,undefined -g \
-        -Isrc -Ishell/src -isystem $json "${sources[@]}" -o "build/tests/$name" && "build/tests/$name") &
+    flags=(-Isrc -Ishell/src -isystem $bell/external/nlohmann_json/include)
+    case $name in
+    library | search) sources+=(src/service/library.cpp) ;;
+    home) sources+=(src/service/home.cpp) ;;
+    connect | playback)
+        sources+=($bell/main/utilities/BellLogger.cpp)
+        flags=(-Itests/stubs -isystem $bell/main/io/include -isystem $bell/main/utilities/include -I$cspot/include)
+        [ "$name" = connect ] && flags=("${flags[@]:1}") || sources+=($cspot/src/CDNAudioFile.cpp)
+        ;;
+    text)
+        flags+=(-isystem $h -DHB_NO_MT)
+        clang=${cxx/++/}
+        "$cxx" -std=c++17 -O1 -w -fno-exceptions -fno-rtti -DHB_NO_MT -c $h/harfbuzz.cc -o build/tests/hb.o
+        "$clang" -O1 -Isrc -w -c src/third_party/stb/truetype.c -o build/tests/stbtt.o
+        sources+=(src/gfx/font.cpp src/gfx/shaper.cpp build/tests/hb.o build/tests/stbtt.o)
+        ;;
+    esac
+    ("$cxx" -std=c++20 -Wall -Wextra -fsanitize=address,undefined -g "${flags[@]}" \
+        "${sources[@]}" -o "build/tests/$name" && "build/tests/$name") &
     jobs+=($!)
 done
 failed=0

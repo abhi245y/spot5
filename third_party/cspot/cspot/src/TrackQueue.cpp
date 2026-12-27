@@ -168,7 +168,7 @@ std::shared_ptr<cspot::CDNAudioFile> QueuedTrack::getAudioFile() {
     return nullptr;
   }
 
-  return std::make_shared<cspot::CDNAudioFile>(cdnUrl, audioKey);
+  return std::make_shared<cspot::CDNAudioFile>(cdnUrls, audioKey);
 }
 
 void QueuedTrack::stepParseMetadata(Track* pbTrack, Episode* pbEpisode) {
@@ -180,6 +180,8 @@ void QueuedTrack::stepParseMetadata(Track* pbTrack, Episode* pbEpisode) {
 
   if (ref.type == TrackReference::Type::TRACK) {
     CSPOT_LOG(info, "Track name: %s", pbTrack->name);
+    // spot5: known even when the track turns out not to be playable
+    trackInfo.name = pbTrack->name;
     CSPOT_LOG(info, "Track duration: %d", pbTrack->duration);
 
     CSPOT_LOG(debug, "trackInfo.restriction.size() = %d",
@@ -213,6 +215,7 @@ void QueuedTrack::stepParseMetadata(Track* pbTrack, Episode* pbEpisode) {
   } else {
     // Handle episodes
     CSPOT_LOG(info, "Episode name: %s", pbEpisode->name);
+    trackInfo.name = pbEpisode->name;
     CSPOT_LOG(info, "Episode duration: %d", pbEpisode->duration);
 
     CSPOT_LOG(debug, "episodeInfo.restriction.size() = %d",
@@ -248,9 +251,11 @@ void QueuedTrack::stepParseMetadata(Track* pbTrack, Episode* pbEpisode) {
 
   // No viable files found for playback
   if (fileId.size() == 0) {
-    CSPOT_LOG(info, "File not available for playback");
+    CSPOT_LOG(info, "File not available for playback (country %s, %d files)",
+              countryCode, filesCount);
 
     // no alternatives for song
+    failReason = TrackFailure::Reason::UNAVAILABLE;
     state = State::FAILED;
     loadedSemaphore->give();
     return;
@@ -279,7 +284,11 @@ void QueuedTrack::stepLoadAudioFile(
 
           state = State::CDN_REQUIRED;
         } else {
-          CSPOT_LOG(error, "Failed to get audio key");
+          // Reply: sequence (4 bytes), then the error code.
+          CSPOT_LOG(error, "Failed to get audio key (error %d %d)",
+                    audioKey.size() > 5 ? audioKey[4] : -1,
+                    audioKey.size() > 5 ? audioKey[5] : -1);
+          failReason = TrackFailure::Reason::KEY_REFUSED;
           state = State::FAILED;
           loadedSemaphore->give();
         }
@@ -311,22 +320,31 @@ void QueuedTrack::stepLoadCDNUrl(const std::string& accessKey) {
 
     // Wait for response
     std::string_view result = req->body();
+    CSPOT_LOG(info, "storage-resolve: HTTP %d", req->statusCode());
 
 #ifdef BELL_ONLY_CJSON
     cJSON* jsonResult = cJSON_ParseWithLength(result.data(), result.size());
-    cdnUrl = cJSON_GetArrayItem(cJSON_GetObjectItem(jsonResult, "cdnurl"), 0)
-                 ->valuestring;
+    cJSON* entry = nullptr;
+    cJSON_ArrayForEach(entry, cJSON_GetObjectItem(jsonResult, "cdnurl")) {
+      cdnUrls.push_back(entry->valuestring);
+    }
     cJSON_Delete(jsonResult);
 #else
     auto jsonResult = nlohmann::json::parse(result);
-    cdnUrl = jsonResult["cdnurl"][0];
+    for (auto& url : jsonResult["cdnurl"]) {
+      cdnUrls.push_back(url.get<std::string>());
+    }
 #endif
 
-    CSPOT_LOG(info, "Received CDN URL, %s", cdnUrl.c_str());
+    if (cdnUrls.empty()) {
+      throw std::runtime_error("No CDN URL in the reply");
+    }
+    // spot5: the URLs carry an access token, so they are not logged
+    CSPOT_LOG(info, "Received %d CDN URLs", static_cast<int>(cdnUrls.size()));
     state = State::READY;
     loadedSemaphore->give();
-  } catch (...) {
-    CSPOT_LOG(error, "Cannot fetch CDN URL");
+  } catch (const std::exception& e) {
+    CSPOT_LOG(error, "Cannot fetch CDN URL: %s", e.what());
     state = State::FAILED;
     loadedSemaphore->give();
   }
@@ -561,8 +579,38 @@ bool TrackQueue::queueNextTrack(int offset, uint32_t positionMs) {
   return true;
 }
 
+bool TrackQueue::preloadAfter(const std::shared_ptr<QueuedTrack>& track) {
+  std::scoped_lock lock(tracksMutex);
+  auto found =
+      std::find(preloadedTracks.begin(), preloadedTracks.end(), track);
+  // Gone or not the last: something else is queued already.
+  if (found == preloadedTracks.end() || found + 1 != preloadedTracks.end()) {
+    return true;
+  }
+  return queueNextTrack(preloadedTracks.size());
+}
+
+void TrackQueue::halt(const std::shared_ptr<QueuedTrack>& firstFailed) {
+  std::scoped_lock lock(tracksMutex);
+  auto found = std::find(preloadedTracks.begin(), preloadedTracks.end(),
+                         firstFailed);
+  haltedIndex = found == preloadedTracks.end()
+                    ? -1
+                    : currentTracksIndex + (found - preloadedTracks.begin());
+}
+
+bool TrackQueue::resumeHalted() {
+  int index;
+  {
+    std::scoped_lock lock(tracksMutex);
+    index = haltedIndex;
+  }
+  return index >= 0 && jumpTo(index);
+}
+
 bool TrackQueue::skipTrack(SkipDirection dir, bool expectNotify) {
   std::scoped_lock lock(tracksMutex);
+  haltedIndex = -1;
 
   return skipTrackUnlocked(dir, expectNotify);
 }
@@ -683,6 +731,7 @@ bool TrackQueue::jumpTo(size_t index) {
     return false;
   }
   // As updateTracks(initial = true), for a list we already have.
+  haltedIndex = -1;
   currentTracksIndex = index;
   playbackState->innerFrame.state.playing_track_index = index;
   preloadedTracks.clear();
@@ -712,6 +761,7 @@ bool TrackQueue::isFinished() {
 bool TrackQueue::updateTracks(uint32_t requestedPosition, bool initial) {
   std::scoped_lock lock(tracksMutex);
   bool cleared = true;
+  haltedIndex = -1;
 
   // Copy requested track list
   currentTracks = playbackState->remoteTracks;
