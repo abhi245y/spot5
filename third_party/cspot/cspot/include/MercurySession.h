@@ -61,7 +61,7 @@ class MercurySession : public bell::Task, public cspot::Session {
       {RequestType::UNSUB, "UNSUB"},
   };
 
-  void handlePacket();
+  void handlePacket(int waitMs = 200);
 
   uint64_t executeSubscription(RequestType type, const std::string& uri,
                                ResponseCallback callback,

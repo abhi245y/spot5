@@ -85,6 +85,8 @@ enum class Field : std::uint8_t
     quality,
     volume,
     phone_volume,
+    background,
+    card,
     device_name,
     account,
     forget,
@@ -133,6 +135,10 @@ constexpr Row kPlaybackRows[] = {
      Field::volume},
     {"Phone controls volume", "The volume buttons on your phone also turn this console up and down.",
      Kind::toggle, Field::phone_volume},
+    {"Background play", "Keeps the music playing in games and after you close Spot5. Needs the ELF loader. Reconnects to apply.",
+     Kind::toggle, Field::background},
+    {"Control Center card", "With Background play on, press the PS button once to see and control the music.",
+     Kind::toggle, Field::card},
 };
 constexpr Row kDeviceRows[] = {
     {"Name", "How this console appears in Spotify's device list. Reconnects to apply.", Kind::name,
@@ -167,7 +173,7 @@ constexpr Row kQuitRows[] = {
 constexpr int kAbout = 4;
 constexpr int kQuit = 5;
 constexpr Category kCategories[] = {
-    {"Playback", "Sound quality and how loud this console plays.", kPlaybackRows, 3},
+    {"Playback", "Sound quality and how loud this console plays.", kPlaybackRows, 5},
     {"Device", "How this console shows up in Spotify, and its local time.", kDeviceRows, 2},
     {"Account", "Who is signed in, and how to forget it.", kAccountRows, 2},
     {"Display", "How sharp and how calm the interface is, and how menus open.", kDisplayRows, 3},
@@ -442,6 +448,10 @@ class ControlRoom final : public Screen
             return s.volume;
         case Field::phone_volume:
             return s.phone_volume ? 1 : 0;
+        case Field::background:
+            return s.background ? 1 : 0;
+        case Field::card:
+            return s.card ? 1 : 0;
         case Field::reduce_motion:
             return s.reduced_motion ? 1 : 0;
         case Field::resolution:
@@ -480,6 +490,12 @@ class ControlRoom final : public Screen
             break;
         case Field::phone_volume:
             s.phone_volume = next != 0;
+            break;
+        case Field::background:
+            s.background = next != 0;
+            break;
+        case Field::card:
+            s.card = next != 0;
             break;
         case Field::reduce_motion:
             s.reduced_motion = next != 0;

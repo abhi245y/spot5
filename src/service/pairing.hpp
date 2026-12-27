@@ -28,6 +28,10 @@ class LoginBlob;
 namespace service
 {
 
+// Hands the payload at `path` to the ELF loader (port 9021), which starts it. False and
+// `error` (a message for the user) if that failed.
+bool send_payload(const char *path, std::string &error);
+
 class Pairing
 {
   public:
