@@ -12,6 +12,7 @@
 
 #include "core/tween.hpp"
 #include "screens/style.hpp"
+#include "screens/top_bar.hpp"
 #include "ui/glyphs.hpp"
 #include "ui/motion.hpp"
 
@@ -565,16 +566,12 @@ class LibraryScreen final : public Screen
         ring.y += ui::shake(nudge_.value, clock_, 12.0f, 8.0f) * nudge_y_;
         const float radius = kCardRadius * (1.0f + kLift);
         if (ring_alpha > 0.01f)
-        {
-            const float breath = context_.settings.reduced_motion ? 0.5f : ui::breathe(clock_);
-            list.glow(ring.inset(-kRingGap), radius + kRingGap, 26,
-                      kGreen.with_alpha((0.28f + 0.18f * breath) * ring_alpha * landed));
-        }
+            list.shadow(ring.inset(-kRingGap), radius + kRingGap, 26, kBlack.with_alpha(0.4f * ring_alpha * landed));
         if (const LibraryItem *item = focused_item())
             draw_card(list, *item, motion_.at(item->card.uri), true);
         if (ring_alpha > 0.01f)
-            list.bordered_rect(ring.inset(-kRingGap), radius + kRingGap, Color::rgb(0, 0.0f), 4.0f,
-                               kGreen.with_alpha(ring_alpha));
+            list.bordered_rect(ring.inset(-kRingGap), radius + kRingGap, Color::rgb(0, 0.0f), 3.0f,
+                               kWhite.with_alpha(ring_alpha));
         list.pop_clip();
     }
 
@@ -615,7 +612,7 @@ class LibraryScreen final : public Screen
                                                         : "Playlists you save on Spotify show up here.";
         if (model.library_loading)
             list.arc(kCentreX, 520, 22, 4, clock_ * 5.5f, 2.2f, kGreen);
-        ui::text(list, fonts.display, headline, kCentreX, 620, 44, kWhite, gfx::Align::center);
+        ui::text(list, fonts.semibold, headline, kCentreX, 620, 44, kWhite, gfx::Align::center);
         ui::text(list, fonts.regular, line, kCentreX, 670, 26, kMuted, gfx::Align::center);
         list.pop_opacity();
     }
@@ -626,33 +623,15 @@ class LibraryScreen final : public Screen
         const bool reduced = context_.settings.reduced_motion;
         char text[64];
         float in = tween::stagger(age_, 0, 0.05f, 0.5f);
-        // The tabs, as on Home: Library is the one underlined.
+        draw_top_bar(list, context_, model, Tab::library, in);
         list.push_opacity(in);
-        const char *tabs[] = {"Home", "Library"};
-        draw_logo(list, context_, {kMargin - 4, 56, 52, 52});
-        float x = kMargin + 64;
-        for (int i = 0; i < 2; ++i)
-        {
-            const bool active = i == 1;
-            const float w = ui::text(list, active ? fonts.semibold : fonts.regular, tabs[i], x, 92 - 10 * (1.0f - in), 26,
-                                     kWhite.with_alpha(active ? 1.0f : 0.4f));
-            if (active)
-                list.rounded_rect({x, 104, w, 4}, 2, kGreen);
-            x += w + 44;
-        }
-        if (!model.username.empty())
-        {
-            list.circle(1800, 82, 22, kGreen);
-            ui::text(list, fonts.semibold, ui::upper(model.username.substr(0, 1)), 1800, 91, 22, Color::rgb(0x0b0d16),
-                     gfx::Align::center);
-        }
         const float rise = reduced ? 0.0f : 14.0f * (1.0f - in);
-        const float title_w = ui::text(list, fonts.display, "Your Library", kMargin - 3, kTitleBaseline - rise, 52, kWhite);
+        const float title_w = ui::text(list, fonts.semibold, "Your Library", kMargin - 3, kTitleBaseline - rise, 52, kWhite);
         std::snprintf(text, sizeof(text), "%d saved", static_cast<int>(items().size()));
         ui::text(list, fonts.regular, text, kMargin + title_w + 24, kTitleBaseline - rise, 26, kMuted);
         list.pop_opacity();
 
-        // Filter chips between L2 and R2; one green tab slides under the labels.
+        // Filter chips between L2 and R2; one white tab slides under the labels.
         in = tween::stagger(age_, 1, 0.07f, 0.5f);
         list.push_opacity(in);
         const ui::GlyphStyle glyphs = style::hint_style();
@@ -662,7 +641,7 @@ class LibraryScreen final : public Screen
         ui::draw_button(list, fonts, glyphs, ui::Button::r2, last.x + last.w + 18, chip_cy, kShoulder);
         const Rect tab = chip_.value();
         list.shadow({tab.x, tab.y + 5, tab.w, tab.h}, kChipH * 0.5f, 12, kBlack.with_alpha(0.4f));
-        list.rounded_rect(tab, kChipH * 0.5f, kGreen);
+        list.rounded_rect(tab, kChipH * 0.5f, kWhite);
         for (int i = 0; i < kFilters; ++i)
         {
             const Rect chip = chip_rect(i);

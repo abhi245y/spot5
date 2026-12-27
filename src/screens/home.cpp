@@ -19,6 +19,7 @@
 
 #include "core/tween.hpp"
 #include "screens/style.hpp"
+#include "screens/top_bar.hpp"
 #include "ui/glyphs.hpp"
 #include "ui/motion.hpp"
 
@@ -36,18 +37,18 @@ const Color kWhite = Color::rgb(0xffffff);
 const Color kTeal = Color::rgb(0x1aa39a);
 
 // Shelves (Aurora's numbers).
-constexpr float kCard = 196.0f;
+constexpr float kCard = 208.0f;
 constexpr float kCardGap = 26.0f;
-constexpr float kCardGrow = 1.2f;
-constexpr float kShelfY = 730.0f;     // top of the focused shelf
-constexpr float kShelfPitch = 304.0f; // distance between shelves
+constexpr float kCardGrow = 1.12f;
+constexpr float kShelfY = 568.0f;     // top of the focused shelf
+constexpr float kShelfPitch = 340.0f; // distance between shelves
 // Shortcut tiles: four across the screen, two lines.
 constexpr int kTileColumns = 4;
 constexpr float kTileGap = 22.0f;
 constexpr float kTileW = (gfx::kVirtualWidth - 2.0f * kMargin - 3.0f * kTileGap) / kTileColumns;
 constexpr float kTileH = 84.0f;
 // Hero.
-const Rect kHeroArt{1316, 132, 440, 440};
+const Rect kHeroArt{1504, 144, 320, 320};
 constexpr float kHeroTextWidth = 1120.0f;
 // Now-playing bar.
 
@@ -166,7 +167,7 @@ class Home final : public Screen
             draw_shelves(list);
             prefetch();
         }
-        draw_top_bar(list, model);
+        draw_top_bar(list, context_, model, Tab::home, tween::stagger(age_, 0, 0.05f, 0.5f));
         // A soft scrim under the bottom row: the shelf peeking in below stays
         // a hint and never fights the now-playing bar or the button hints.
         list.gradient_rect({0, 900, gfx::kVirtualWidth, gfx::kVirtualHeight - 900}, 0,
@@ -391,49 +392,21 @@ class Home final : public Screen
                  r.h * 0.4f, kWhite.with_alpha(0.25f * alpha), gfx::Align::center);
     }
 
-    void draw_top_bar(gfx::DrawList &list, const Model &model) const
-    {
-        const ui::Fonts &fonts = context_.fonts;
-        const float in = tween::stagger(age_, 0, 0.05f, 0.5f);
-        list.push_opacity(in);
-        const char *tabs[] = {"Home", "Library"};
-        draw_logo(list, context_, {kMargin - 4, 56, 52, 52});
-        float x = kMargin + 64;
-        for (int i = 0; i < 2; ++i)
-        {
-            const bool active = i == 0;
-            const float w = ui::text(list, active ? fonts.semibold : fonts.regular, tabs[i], x,
-                                     92 - 10 * (1.0f - in), 26, kWhite.with_alpha(active ? 1.0f : 0.4f));
-            if (active)
-                list.rounded_rect({x, 104, w, 4}, 2, accent());
-            x += w + 44;
-        }
-        // Account initial, and a spinner while Home is being fetched.
-        if (!model.username.empty())
-        {
-            list.circle(1800, 82, 22, accent());
-            ui::text(list, fonts.semibold, ui::upper(model.username.substr(0, 1)), 1800, 91, 22,
-                     Color::rgb(0x0b0d16), gfx::Align::center);
-        }
-        list.pop_opacity();
-    }
-
     void draw_empty(gfx::DrawList &list, const Model &model) const
     {
         const ui::Fonts &fonts = context_.fonts;
         const float in = tween::stagger(age_, 1, 0.08f, 0.6f);
         list.push_opacity(in);
         const float x = kMargin + 30.0f * (1.0f - in);
-        ui::text(list, fonts.semibold, "HOME", x, 212, 20, accent(), gfx::Align::left, 4.0f);
         if (model.home_loading)
         {
-            ui::text(list, fonts.display, "Loading your Home", x - 4, 304, 88, kWhite);
+            ui::text(list, fonts.semibold, "Loading your Home", x - 4, 304, 88, kWhite);
             ui::text(list, fonts.regular, "Your shelves, mixes and recent plays, as on your phone.", x,
                      358, 26, kWhite.with_alpha(0.78f));
         }
         else
         {
-            ui::text(list, fonts.display, "Home isn't here yet", x - 4, 304, 88, kWhite);
+            ui::text(list, fonts.semibold, "Home isn't here yet", x - 4, 304, 88, kWhite);
             ui::text(list, fonts.regular,
                      "Press R3 to try again. You can still play from your phone.", x, 358, 26,
                      kWhite.with_alpha(0.78f));
@@ -460,7 +433,6 @@ class Home final : public Screen
         const Rect cover{kHeroArt.x + slide * 1.6f, kHeroArt.y + bob, kHeroArt.w, kHeroArt.h};
         if (!wide.texture)
         {
-            list.glow(cover.inset(30), 60, 90, accent().with_alpha(0.3f));
             list.shadow({cover.x, cover.y + 26, cover.w, cover.h}, 36, 46, Color::rgb(0x000000, 0.55f));
             const Art large = art(card.image_large);
             draw_cover(list, card, large.texture ? card.image_large : card.image, cover, 36, 1.0f);
@@ -469,13 +441,11 @@ class Home final : public Screen
         }
 
         const float x = kMargin + slide;
-        ui::text(list, fonts.semibold, ui::upper(hero.shelf.empty() ? "Shortcuts" : hero.shelf), x, 212,
-                 20, accent(), gfx::Align::left, 4.0f);
-        ui::text(list, fonts.display, fonts.display.font->fit(card.title, 80, kHeroTextWidth), x - 4,
-                 300, 80, kWhite);
-        ui::text(list, fonts.regular, card.subtitle, x, 354, 26, kWhite.with_alpha(0.78f));
-        ui::paragraph(list, fonts.regular, plain_text(card.description), x, 414, 28, kHeroTextWidth - 200,
-                      40, kWhite.with_alpha(0.86f), 2);
+        ui::text(list, fonts.semibold, fonts.semibold.font->fit(card.title, 68, kHeroTextWidth), x - 3,
+                 258, 68, kWhite);
+        ui::text(list, fonts.regular, card.subtitle, x, 310, 28, kWhite.with_alpha(0.8f));
+        ui::paragraph(list, fonts.regular, plain_text(card.description), x, 364, 26, kHeroTextWidth - 200,
+                      38, kWhite.with_alpha(0.8f), 2);
         list.pop_opacity();
     }
 
@@ -583,7 +553,7 @@ class Home final : public Screen
             list.push_transform(1.0f, 0, 0, 0, lift);
             const Row &row = rows_[static_cast<std::size_t>(r)];
             if (!shelf.shortcuts)
-                ui::text(list, fonts.semibold, shelf.title, kMargin, row_top(r) - 62, 24,
+                ui::text(list, fonts.semibold, shelf.title, kMargin, row_top(r) - 46, 28,
                          kWhite.with_alpha(r == row_ ? 0.95f : 0.6f));
             for (int c = 0; c < static_cast<int>(shelf.cards.size()); ++c)
             {
@@ -624,9 +594,8 @@ class Home final : public Screen
         {
             const float corner = card->round ? ring.w * 0.5f : 26.0f;
             list.shadow({ring.x, ring.y + 18, ring.w, ring.h}, corner, 34, Color::rgb(0x000000, 0.6f));
-            list.glow(ring, corner, 26, accent().with_alpha(0.4f + 0.15f * ui::breathe(clock_)));
             draw_cover(list, *card, card->image, ring, 26, 1.0f);
-            list.bordered_rect(ring.inset(-5), corner + 4, Color::rgb(0x000000, 0.0f), 4, kWhite);
+            list.bordered_rect(ring.inset(-6), corner + 5, Color::rgb(0x000000, 0.0f), 3, kWhite);
         }
         list.pop_opacity();
     }

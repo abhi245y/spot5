@@ -31,6 +31,15 @@ int main(int argc, char **argv)
         "visuals":{"avatarImage":{"sources":[{"url":"a-640","width":640},{"url":"a-160","width":160}]}}}}},
       {"item":{"__typename":"LibraryFolderResponseWrapper","_uri":"spotify:user:x:folder:1","data":{"name":"Folder"}}}
     ]}}}})";
+    screens::Lyrics lyrics;
+    assert(library::parse_lyrics(R"({"lyrics":{"syncType":"LINE_SYNCED","lines":[
+      {"startTimeMs":"960","words":"First","syllables":[],"endTimeMs":"0"},{"startTimeMs":"61500","words":""},
+      {"startTimeMs":5,"words":7}]},"colors":{}})", lyrics));
+    assert(lyrics.synced && lyrics.lines.size() == 2 && lyrics.lines[0].at_ms == 960 && lyrics.lines[1].at_ms == 61500);
+    assert(library::parse_lyrics(R"({"lyrics":{"syncType":"UNSYNCED","lines":[{"startTimeMs":"0","words":"a"}]}})", lyrics));
+    assert(!lyrics.synced && lyrics.lines.size() == 1);
+    assert(!library::parse_lyrics("", lyrics) && !library::parse_lyrics("[]", lyrics) && !library::parse_lyrics("{}", lyrics));
+
     std::vector<screens::LibraryItem> items;
     int total = 0;
     assert(library::parse_library_page(page, items, total));

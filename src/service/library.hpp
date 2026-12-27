@@ -34,6 +34,8 @@ bool parse_library_page(const std::string &reply, std::vector<screens::LibraryIt
 
 // queryArtistOverview -> the artist's page. False if not an artist reply.
 bool parse_artist(const std::string &reply, screens::ArtistPage &page);
+// A color-lyrics reply. False if it is not one.
+bool parse_lyrics(const std::string &reply, screens::Lyrics &lyrics);
 
 // Liked Songs appears as spotify:collection:tracks; playback needs the user's URI.
 std::string playable_uri(const std::string &uri, const std::string &username);

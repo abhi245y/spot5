@@ -82,6 +82,8 @@ class Browser
     void refresh_library();
     // An artist's page (take_artist()).
     void artist(const std::string &uri);
+    // A track's lyrics (take_lyrics()).
+    void lyrics(const std::string &track_uri);
     // Clear cache: forget the library kept here, so the next check fetches it.
     void forget_library();
 
@@ -95,6 +97,7 @@ class Browser
     // Something to tell the user once (a failure with no page to show it on).
     std::string take_notice();
     std::shared_ptr<const screens::ArtistPage> take_artist();
+    std::shared_ptr<const screens::Lyrics> take_lyrics();
     long long library_fetched_ms();
     bool busy();
     // When Home was last fetched successfully (ms since epoch), 0 if never.
@@ -103,10 +106,10 @@ class Browser
   private:
     struct Job
     {
-        enum class Kind { refresh, resolve, open, describe, library, artist } kind = Kind::refresh;
+        enum class Kind { refresh, resolve, open, describe, library, artist, lyrics } kind = Kind::refresh;
         bool forget = false;                // refresh
         screens::PlayRequest play;          // resolve
-        std::string uri;                    // open (a track's URI for radio)
+        std::string uri;                    // open (a track's URI for radio), artist, lyrics
         bool radio = false;                 // open: the song radio of `uri`
         std::vector<std::string> uris;      // describe
     };
@@ -135,6 +138,7 @@ class Browser
     void fetch_details(const std::vector<std::string> &uris);
     void fetch_library();
     void fetch_artist(const std::string &uri);
+    void fetch_lyrics(const std::string &uri);
 
     std::shared_ptr<cspot::Context> ctx_;
     std::string timezone_; // under lock_ (set_timezone from the controller thread)
@@ -157,6 +161,7 @@ class Browser
     std::vector<screens::TrackRow> described_;
     std::shared_ptr<const screens::Library> library_;
     std::shared_ptr<const screens::ArtistPage> artist_;
+    std::shared_ptr<const screens::Lyrics> lyrics_;
     long long library_fetched_ms_ = 0;
     screens::Library library_kept_; // worker thread only: the last library, for its wide art
     std::string notice_;            // under lock_ (take_notice)

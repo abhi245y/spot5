@@ -455,6 +455,12 @@ void Controller::step_browser()
         status_.library = std::move(library);
         status_.library_loading = false;
     }
+    if (auto lyrics = browser.take_lyrics())
+    {
+        std::scoped_lock guard(lock_);
+        if (status_.lyrics && status_.lyrics->uri == lyrics->uri) // else the song has changed
+            status_.lyrics = std::move(lyrics);
+    }
     if (auto artist = browser.take_artist())
     {
         if (artist->card.uri == artist_uri_)
@@ -691,6 +697,20 @@ void Controller::handle_request(const screens::Request &request)
         break;
     case Kind::home:
         visits_.clear();
+        break;
+    case Kind::lyrics:
+        if (!request.uris.empty())
+        {
+            auto waiting = std::make_shared<screens::Lyrics>();
+            waiting->uri = request.uris.front();
+            {
+                std::scoped_lock guard(lock_);
+                if (status_.lyrics && status_.lyrics->uri == waiting->uri && !status_.lyrics->failed)
+                    break; // here already
+                status_.lyrics = std::move(waiting);
+            }
+            browser.lyrics(request.uris.front());
+        }
         break;
     case Kind::describe:
     {

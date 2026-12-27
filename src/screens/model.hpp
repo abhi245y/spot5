@@ -104,6 +104,21 @@ struct Queue
     int first = 0;    // queue position of tracks[0] (for Request::jump)
 };
 
+// The words of the playing song (Spotify's color-lyrics).
+struct Lyrics
+{
+    struct Line
+    {
+        std::uint32_t at_ms = 0;
+        std::string text; // empty: an instrumental gap
+    };
+    std::string uri;     // the track's
+    bool loading = true; // asked for, not here yet
+    bool synced = false; // the lines have times
+    bool failed = false; // no answer; asked again when the song or the view comes back
+    std::vector<Line> lines; // none and not loading: this song has no lyrics
+};
+
 // The personalised Home page, as Spotify's own apps get it (casita).
 struct HomePage
 {
@@ -173,6 +188,7 @@ struct Request
         radio,    // open card.uri's (a track's) song radio as a page, and play it
         back,     // the page on top closed: show the one under it again
         home,     // every page closed
+        lyrics,   // fetch the lyrics of uris[0] (the playing track)
     };
     Kind kind = Kind::play;
     PlayRequest play;
@@ -220,6 +236,7 @@ struct Model
     bool library_loading = false;
     std::shared_ptr<const ArtistPage> artist; // the artist last opened
     std::shared_ptr<const Queue> queue;       // null when nothing is queued
+    std::shared_ptr<const Lyrics> lyrics;     // the ones asked for last
     bool home_loading = false;            // a fetch is running
     int artwork_done = 0;                 // launch: covers loaded so far...
     int artwork_total = 0;                // ... of this many

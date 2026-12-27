@@ -116,6 +116,23 @@ void playing(Model &m, const char *id, const char *title, const char *artist, co
     m.queue = fixture_queue();
 }
 
+// Words of our own: real lyrics belong to their writers.
+std::shared_ptr<const screens::Lyrics> fixture_lyrics(const Model &m, bool some)
+{
+    auto lyrics = std::make_shared<screens::Lyrics>();
+    lyrics->uri = m.queue->tracks[static_cast<std::size_t>(m.queue->playing)].uri;
+    lyrics->loading = false;
+    lyrics->synced = true;
+    static const char *kLines[] = {"The evening train is late again", "I count the lights along the shore", "",
+                                   "And every window that goes by has someone else's kitchen in it", "Leave a lamp on for me",
+                                   "Leave a lamp on", "I am nearly there", "The river keeps the city's time",
+                                   "It never asks me where I've been", "Leave a lamp on for me", "I am nearly home"};
+    if (some)
+        for (std::uint32_t i = 0; i < std::size(kLines); ++i)
+            lyrics->lines.push_back({m.position_ms - 12000 + i * 4000, kLines[i]});
+    return lyrics;
+}
+
 // Test covers (tests/covers, made with ffmpeg): textures and palettes.
 struct TestCover
 {
@@ -399,14 +416,20 @@ const std::vector<Beat> &script()
         {0.4f, nullptr, 0, nullptr, Direction::up},             // scrubber
         {0.25f, nullptr, 0, nullptr, Direction::right},
         {0.5f, nullptr, 0, "08b-scrubbing", Direction::right},
-        {0.3f, nullptr, 0, nullptr, Direction::down},           // transport
-        {0.3f, nullptr, 0, nullptr, Direction::down},           // queue
+        {0.3f, nullptr, 0, nullptr, Direction::up},             // queue
         {0.3f, nullptr, 0, nullptr, Direction::down},
         {0.6f, nullptr, 0, "08c-queue", Direction::down},
         {0.6f, nullptr, action_bit(Action::menu), "08c2-queue-song-menu"},
         {0.6f, nullptr, action_bit(Action::back)},
         {0.4f, nullptr, action_bit(Action::back)},              // back to the transport
-        {0.6f, nullptr, action_bit(Action::west), "08d-queue-hidden"},
+        {0.8f, nullptr, action_bit(Action::west), "08d1-lyrics-loading"},
+        {1.5f, [](Model &m) { m.lyrics = fixture_lyrics(m, true); }, 0, "08d2-lyrics"},
+        {0.3f, nullptr, 0, nullptr, Direction::up},             // scrubber
+        {0.3f, nullptr, 0, nullptr, Direction::up},             // lyrics
+        {0.8f, nullptr, 0, "08d3-lyrics-choosing", Direction::down},
+        {0.4f, nullptr, action_bit(Action::back)},
+        {0.6f, [](Model &m) { m.lyrics = fixture_lyrics(m, false); }, 0, "08d4-lyrics-none"},
+        {0.9f, nullptr, action_bit(Action::west), "08d5-cover-only"},
         {0.6f, nullptr, action_bit(Action::west)},
         {1.2f, [](Model &m) { m.paused = true; }, 0, "09-paused"},
         {0.6f, [](Model &m) { m.paused = false; }},

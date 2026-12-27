@@ -60,6 +60,16 @@ inline void hint_fade(gfx::DrawList &list, float alpha = 1.0f)
                        Color::rgb(0x000000, 0.62f * alpha));
 }
 
+// The one look of "this has the focus" for rows, cards and tiles: a light plate with a
+// white edge, on any cover's colours.
+inline void focus_plate(gfx::DrawList &list, const gfx::Rect &r, float radius, float amount)
+{
+    if (amount <= 0.01f)
+        return;
+    list.rounded_rect(r, radius, kInk.with_alpha(0.12f * amount));
+    list.bordered_rect(r, radius, kClear, 3.0f, kInk.with_alpha(amount));
+}
+
 // "3:07" (or "1:02:03" for long episodes).
 inline void format_time(char *out, std::size_t size, float seconds)
 {
