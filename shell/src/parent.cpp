@@ -187,12 +187,10 @@ int main() {
     if (now_ms() - asked > 200) usleep(3000000);
 
     overlay::ShelluiLock turn(kLockWaitMs);
-    if (turn.result == overlay::ShelluiLock::Result::timed_out) {
-        note("REFUSED: shellui-coord lock busy");
+    if (turn.result != overlay::ShelluiLock::Result::held) { // never beside another loader
+        note("REFUSED: shellui-coord lock %s",
+             turn.result == overlay::ShelluiLock::Result::timed_out ? "busy" : "unavailable");
         return 1;
-    }
-    if (turn.result != overlay::ShelluiLock::Result::held) {
-        note("shellui-coord lock unavailable; continuing");
     }
 
     Request check{};

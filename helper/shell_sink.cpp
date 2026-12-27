@@ -210,10 +210,16 @@ void ShellSink::serve(int fd)
                 in_flight_ -= std::min(in_flight_, shell_link::get_u32(data));
                 room_.notify_all();
             }
+            else if (type == 'E' && known)
+            {
+                hui::sys::log("[SHELL] the worker has no working sound port");
+                state_ = State::failed;
+            }
             else if (type == 'C' && length < 64 && known)
             {
                 std::scoped_lock guard(lock_);
-                commands_.emplace_back(reinterpret_cast<const char *>(data), length);
+                if (commands_.size() < 32) // the engine is busy: more would only come too late
+                    commands_.emplace_back(reinterpret_cast<const char *>(data), length);
             }
         });
         if (!whole)

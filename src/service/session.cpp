@@ -26,8 +26,8 @@ std::shared_ptr<cspot::LoginBlob> Session::saved_login(const std::string &device
 
 std::unique_ptr<Session> Session::start(const app::Config &config, const screens::Settings &settings,
                                         const std::string &timezone, std::shared_ptr<cspot::LoginBlob> login,
-                                        bool background, bool retry_sound, std::string &error,
-                                        const Engine::Progress &progress)
+                                        bool background, bool retry_sound, std::uint32_t hold_ms,
+                                        std::string &error, const Engine::Progress &progress)
 {
     std::unique_ptr<Session> session(new Session());
     EngineConfig engine_config;
@@ -38,6 +38,7 @@ std::unique_ptr<Session> Session::start(const app::Config &config, const screens
     engine_config.phone_volume = settings.phone_volume;
     engine_config.card = settings.card;
     engine_config.retry_sound = retry_sound;
+    engine_config.hold_ms = hold_ms;
 
     if (background)
     {
@@ -78,6 +79,7 @@ std::unique_ptr<Session> Session::start(const app::Config &config, const screens
         session->engine_ = std::move(engine);
     }
     session->browser_ = std::make_unique<Browser>(session->ctx_, timezone);
+    session->browser_->set_country(session->engine_->country());
     return session;
 }
 
@@ -89,8 +91,7 @@ Session::~Session()
 void Session::pump()
 {
     engine_->pump(50);
-    if (background_ && ctx_->config.countryCode.empty())
-        ctx_->config.countryCode = engine_->country(); // it can come after the login
+    browser_->set_country(engine_->country()); // it can come after the login
 }
 
 } // namespace service

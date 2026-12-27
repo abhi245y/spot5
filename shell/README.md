@@ -40,6 +40,7 @@ Frames: type u8, reserved u8 (0), payload length u16 little endian, payload (at 
 | core | `F` | flush: drop what has not been played (seek, skip, pause) |
 | core | `S` | the card's state, JSON (below), sent on every change |
 | worker | `K` | u32: frames played or dropped since the last `K`; the core keeps at most 100 ms on its way |
+| worker | `E` | no data: the sound port failed five times in a row; the core gives up on this output |
 | worker | `C` | a command from the card, plain text (below) |
 
 ## Card state (`S`)

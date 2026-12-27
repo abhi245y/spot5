@@ -44,6 +44,9 @@ struct EngineConfig
     bool phone_volume = true;  // Settings::phone_volume
     bool card = true;          // Settings::card (Background play only)
     bool retry_sound = false;  // load the sound output again even if that failed before
+    // After pairing: picking this console on the phone also moves the phone's music here,
+    // playing. For this long the first such play arrives paused instead (Play continues it).
+    std::uint32_t hold_ms = 0;
 };
 
 class Engine
@@ -70,6 +73,7 @@ class Engine
     {
         fine,
         lost,     // the core ended
+        stopped,  // ... because the Control Center card asked it to
         silent,   // the core has no sound output
         outdated, // as silent, until the console restarts (an older version's worker is loaded)
     };
@@ -96,9 +100,6 @@ class Engine
     virtual void set_paused(bool paused) = 0;
     virtual void next() = 0;
     virtual void previous() = 0;
-    // Picking this console on the phone also moves the phone's music here, playing. For
-    // `ms` from now the first such play arrives paused instead (Play continues it).
-    virtual void hold_first_play(std::uint32_t ms) = 0;
 };
 
 class LocalEngine : public Engine
@@ -130,7 +131,7 @@ class LocalEngine : public Engine
     void set_paused(bool paused) override;
     void next() override;
     void previous() override;
-    void hold_first_play(std::uint32_t ms) override;
+    void hold_first_play(std::uint32_t ms); // EngineConfig::hold_ms, from now
 
   private:
     LocalEngine() = default;

@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <exception>
 #include <random>
+#include <utility>
 
 #include "platform/ps5/system.hpp"
 #include "service/core_engine.hpp"
@@ -187,6 +188,7 @@ void Controller::handle_commands()
         case Command::forget_login:
             // Delete the saved login and end the session; connecting again
             // then finds nothing saved and waits for the phone (Pairing).
+            session_.reset(); // first: a fetch that still runs would save them again
             std::remove(paths::kHome.c_str()); // that account's Home and Library
             std::remove(paths::kLibrary.c_str());
             set_recent_searches({});
@@ -202,7 +204,6 @@ void Controller::handle_commands()
                 hui::sys::log("[APP] saved login forgotten");
             else
                 hui::sys::log("[APP] could not delete %s (nothing saved?)", paths::kCredentials.c_str());
-            session_.reset();
             service::CoreEngine::stop_running(); // it must not go on with that login
             pairing_.reset();
             set_state(State::Connecting);
@@ -257,9 +258,10 @@ void Controller::apply_settings()
     }
     if (!next)
         return;
+    const bool first = !std::exchange(configured_, true); // the saved ones, at launch
     const bool renamed = next->device_name != settings_.device_name;
     const bool rezoned = next->timezone != settings_.timezone;
-    const bool moved = next->background != settings_.background;
+    const bool moved = !first && next->background != settings_.background;
     settings_ = *next;
     if (moved) // chosen by hand: try again, whatever happened before
     {
@@ -344,19 +346,15 @@ void Controller::step_pairing()
         return;
     }
     set_state(State::Connecting);
-    start_session(std::move(login));
-    if (session_)
-    {
-        // Picking this console on the phone also moves the phone's music
-        // here, playing: let it arrive paused (Play continues it).
-        session_->engine().hold_first_play(kPairingHoldMs);
-    }
+    // Picking this console on the phone also moves the phone's music
+    // here, playing: let it arrive paused (Play continues it).
+    start_session(std::move(login), kPairingHoldMs);
     // ponytail: the phone may check /spotify_info while we log in, so the
     // advertisement stays up until the login is done.
     pairing_.reset();
 }
 
-void Controller::start_session(std::shared_ptr<cspot::LoginBlob> login)
+void Controller::start_session(std::shared_ptr<cspot::LoginBlob> login, std::uint32_t hold_ms)
 {
     Config config;
     std::string error;
@@ -372,7 +370,7 @@ void Controller::start_session(std::shared_ptr<cspot::LoginBlob> login)
     for (int attempt = 1;; ++attempt)
     {
         error.clear();
-        session_ = service::Session::start(config, settings_, timezone(), login, background, retry_sound_, error,
+        session_ = service::Session::start(config, settings_, timezone(), login, background, retry_sound_, hold_ms, error,
                                            [this](service::Engine::Stage stage) {
                                                set_step(stage == service::Engine::Stage::connecting
                                                             ? screens::Step::connect
@@ -426,7 +424,8 @@ bool Controller::check_engine()
     const Health health = session_->engine().health();
     if (health == Health::fine)
         return true;
-    core_failures_ = health == Health::lost ? core_failures_ + 1 : kMaxCoreFailures;
+    if (health != Health::stopped) // "Stop Spot5" on the card is no failure
+        core_failures_ = health == Health::lost ? core_failures_ + 1 : kMaxCoreFailures;
     hui::sys::log("[APP] the core cannot go on (%d), failure %d", static_cast<int>(health), core_failures_);
     if (health == Health::outdated)
         set_notice("Restart your PS5 to finish updating Background play.");

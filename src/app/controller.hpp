@@ -111,7 +111,7 @@ class Controller
     void connect();
     void start_pairing();
     void step_pairing();
-    void start_session(std::shared_ptr<cspot::LoginBlob> login);
+    void start_session(std::shared_ptr<cspot::LoginBlob> login, std::uint32_t hold_ms = 0);
     bool check_engine();
     void step_ready();
     void step_reconnecting();
@@ -142,6 +142,7 @@ class Controller
     std::int64_t reconnect_started_ms_ = 0;
     int core_failures_ = 0;    // Background play: how often the core let us down
     bool retry_sound_ = false; // Background play was just turned on by hand
+    bool configured_ = false;  // settings_ holds the saved settings
     std::int64_t home_asked_ms_ = 0; // last refresh request, to keep calls rare
     std::int64_t artwork_since_ms_ = 0; // launch: when Step::artwork began
     std::int64_t library_asked_ms_ = 0; // last library request, to keep calls rare

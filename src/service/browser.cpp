@@ -575,6 +575,18 @@ void Browser::set_timezone(std::string timezone)
     timezone_ = std::move(timezone);
 }
 
+void Browser::set_country(const std::string &country)
+{
+    std::scoped_lock guard(lock_);
+    country_ = country;
+}
+
+std::string Browser::country()
+{
+    std::scoped_lock guard(lock_);
+    return country_;
+}
+
 void Browser::fetch_home()
 {
     std::string timezone;
@@ -618,7 +630,7 @@ void Browser::fetch_home()
         const std::vector<std::string> batch(
             wanted.begin() + static_cast<std::ptrdiff_t>(first),
             wanted.begin() + static_cast<std::ptrdiff_t>(std::min(wanted.size(), first + kTraitsBatch)));
-        const std::string request = home::metadata_request(batch, ctx_->config.countryCode);
+        const std::string request = home::metadata_request(batch, country());
         const Reply traits = call(*keys_, "extended-metadata/v0/extended-metadata",
                                   "application/protobuf", &request);
         if (traits.status != 200 || !home::parse_traits(traits.body, entities_, now))
@@ -689,7 +701,7 @@ void Browser::fetch_library()
         const std::vector<std::string> batch(
             wanted.begin() + static_cast<std::ptrdiff_t>(first),
             wanted.begin() + static_cast<std::ptrdiff_t>(std::min(wanted.size(), first + kTraitsBatch)));
-        const std::string request = home::metadata_request(batch, ctx_->config.countryCode, {home::kVisualIdentityTrait});
+        const std::string request = home::metadata_request(batch, country(), {home::kVisualIdentityTrait});
         const Reply reply = call(*keys_, "extended-metadata/v0/extended-metadata", "application/protobuf", &request);
         if (reply.status != 200 || !home::parse_traits(reply.body, art, now_ms()))
             break;
@@ -776,7 +788,7 @@ void Browser::fetch_details(const std::vector<std::string> &uris)
         const std::vector<std::string> batch(
             uris.begin() + static_cast<std::ptrdiff_t>(first),
             uris.begin() + static_cast<std::ptrdiff_t>(std::min(uris.size(), first + kTraitsBatch)));
-        const std::string request = home::metadata_request(batch, ctx_->config.countryCode, {home::kTrackV4});
+        const std::string request = home::metadata_request(batch, country(), {home::kTrackV4});
         const Reply reply = call(*keys_, "extended-metadata/v0/extended-metadata", "application/protobuf", &request);
         std::map<std::string, screens::TrackRow> rows;
         if (reply.status != 200 || !home::parse_tracks(reply.body, rows))
@@ -814,7 +826,7 @@ Resolved Browser::fetch_radio(const std::string &track_uri)
     playlist.uri = mix;
     Resolved resolved = fetch_tracks(playlist);
     // Its title and radio artwork.
-    const std::string request = home::metadata_request({mix}, ctx_->config.countryCode);
+    const std::string request = home::metadata_request({mix}, country());
     const Reply traits = call(*keys_, "extended-metadata/v0/extended-metadata", "application/protobuf", &request);
     home::Entities entities;
     if (traits.status == 200 && home::parse_traits(traits.body, entities, now_ms()) && entities.count(mix) &&
