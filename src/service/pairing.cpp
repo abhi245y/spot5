@@ -55,7 +55,7 @@ bool send_payload(const char *path, std::string &error)
         if (fd >= 0)
             close(fd);
         hui::sys::log("[APP] pairing: nothing listens on port %d (error %d)", kElfLoaderPort, errno);
-        error = "Pairing needs the ELF loader. Load it again, then retry.";
+        error = "Pairing needs the ELF loader. Load it again, then try again.";
         return false;
     }
     size_t sent = 0;
@@ -142,8 +142,8 @@ std::unique_ptr<Pairing> Pairing::start(const std::string &device_name, std::str
     if (pairing->control_ < 0 ||
         send(pairing->control_, hello.data(), hello.size(), 0) != static_cast<ssize_t>(hello.size()))
     {
-        error = started ? "The pairing helper did not answer."
-                        : "The pairing helper did not start on this firmware.";
+        error = started ? "Pairing didn't respond. Try again or sign in with a code."
+                        : "Pairing couldn't start on this PS5 software version. Sign in with a code.";
         hui::sys::log("[APP] pairing: %s", error.c_str());
         return nullptr;
     }

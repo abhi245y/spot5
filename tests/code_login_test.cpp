@@ -236,7 +236,7 @@ void refused(const std::string &name, bool at_poll)
     server.serve();
     auto login = start(server);
     assert(eventually([&] { return !login->view().error.empty(); }));
-    assert(login->view().error == "Spotify does not allow signing in with a code right now.");
+    assert(login->view().error == "Spotify doesn't allow code sign-in right now. Use the Spotify app.");
     assert(login->view().code.empty());
     const std::size_t asked = server.requests().size();
     std::this_thread::sleep_for(20 * kSecond);
@@ -253,7 +253,7 @@ void no_code_then_code()
     server.serve();
     auto login = start(server);
     assert(eventually([&] { return !login->view().error.empty(); }, milliseconds(20000)));
-    assert(login->view().error == "Spotify did not send a code.");
+    assert(login->view().error == "Spotify didn't send a code. Trying again.");
     assert(token_of(*login) == "the-token");
     assert(login->view().error.empty() && login->view().code == "ABCDEF");
 }
@@ -266,7 +266,7 @@ void no_network()
         port = std::atoi(closed.base().substr(closed.base().rfind(':') + 1).c_str());
     }
     auto login = CodeLogin::start("test-client", "http://127.0.0.1:" + std::to_string(port), kSecond);
-    assert(eventually([&] { return login->view().error == "Can't reach Spotify right now."; }));
+    assert(eventually([&] { return login->view().error == "Can't reach Spotify right now. Trying again."; }));
 }
 
 // Trouble while polling keeps the code the person may be typing.

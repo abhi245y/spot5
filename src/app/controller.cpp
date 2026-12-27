@@ -61,7 +61,7 @@ std::string failure_text(const cspot::TrackFailure &failure)
     switch (failure.reason)
     {
     case Reason::KEY_REFUSED:
-        text = "Spotify didn't give this PS5 the key to play " + title + ".";
+        text = "Spotify didn't let this PS5 play " + title + ".";
         break;
     case Reason::UNAVAILABLE:
         text = title + " isn't available in your country or for your account.";
@@ -352,7 +352,7 @@ void Controller::connect()
     }
     catch (const std::exception &)
     {
-        set_state(State::Error, "The saved login is unreadable. Forget it in Settings > Account.",
+        set_state(State::Error, "Couldn't read the saved login. Choose Forget this login in Settings > Account.",
                   "Can't sign in");
         return;
     }
@@ -405,7 +405,7 @@ void Controller::step_pairing()
             pairing_.reset();
             hui::sys::log("[APP] pairing stopped");
             std::scoped_lock guard(lock_);
-            status_.sign_in.phone_error = "The pairing helper stopped.";
+            status_.sign_in.phone_error = "Pairing stopped. Try again or sign in with a code.";
         }
         else if (!error.empty())
             hui::sys::log("[APP] pairing: %s", error.c_str()); // the phone can try again
@@ -546,7 +546,7 @@ void Controller::report_playback()
     const NowPlaying now = session_->engine().now_playing();
     if (!volume_told_ && settings_.phone_volume && !now.paused && session_->engine().phone_volume() == 0)
     {
-        set_notice("Your phone's volume is 0, so there is no sound.");
+        set_notice("No sound because your phone's volume is 0. Turn it up.");
         volume_told_ = true;
     }
 }

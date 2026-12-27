@@ -34,9 +34,9 @@ constexpr const char *kScopes =
     "user-read-private user-read-recently-played user-top-read";
 
 // The screen's sentences.
-constexpr const char *kUnreachable = "Can't reach Spotify right now.";
-constexpr const char *kBadAnswer = "Spotify did not send a code.";
-constexpr const char *kRefused = "Spotify does not allow signing in with a code right now.";
+constexpr const char *kUnreachable = "Can't reach Spotify right now. Trying again.";
+constexpr const char *kBadAnswer = "Spotify didn't send a code. Trying again.";
+constexpr const char *kRefused = "Spotify doesn't allow code sign-in right now. Use the Spotify app.";
 
 constexpr int kSlowest = 60; // seconds: the longest wait between retries
 
@@ -247,7 +247,7 @@ std::unique_ptr<CodeLogin> CodeLogin::start(const std::string &client_id, const 
     else
     {
         delete argument;
-        login->shared_->view.error = "Signing in with a code could not start.";
+        login->shared_->view.error = "Couldn't start code sign-in. Use the Spotify app.";
     }
     pthread_attr_destroy(&attr);
     return login;

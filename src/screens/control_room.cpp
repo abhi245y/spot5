@@ -136,7 +136,7 @@ constexpr Row kPlaybackRows[] = {
      Field::volume},
     {"Phone controls volume", "The volume buttons on your phone also turn this console up and down.",
      Kind::toggle, Field::phone_volume},
-    {"Background play", "Keeps the music playing in games and after you close Spot5. Needs the ELF loader. Reconnects to apply.",
+    {"Background play", "Keeps the music playing in games and after you close Spot5. Needs the ELF loader. Spot5 reconnects when you change this.",
      Kind::toggle, Field::background},
     {"Control Center card", "With Background play on, press the PS button once to see and control the music.",
      Kind::toggle, Field::card},

@@ -56,7 +56,7 @@ std::unique_ptr<AudioSink> open_port_sink(std::string &error)
     if (handle < 0)
     {
         char text[64];
-        std::snprintf(text, sizeof text, "The sound output could not be opened (0x%08x)",
+        std::snprintf(text, sizeof text, "Couldn't start the sound. Restart Spot5. (0x%08x)",
                       static_cast<unsigned>(handle));
         error = text;
         return nullptr;

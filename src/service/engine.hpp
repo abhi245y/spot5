@@ -64,7 +64,7 @@ class Engine
     // How a start error begins when the network, not the login, failed.
     static constexpr const char *kUnreachable = "Could not reach Spotify";
     // ... and when the sound output did.
-    static constexpr const char *kNoAudio = "The sound output could not be";
+    static constexpr const char *kNoAudio = "Couldn't start the sound";
 
     virtual ~Engine() = default;
 
