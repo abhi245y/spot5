@@ -7,8 +7,8 @@
 //
 // States:
 //   Connecting   -> Ready          login worked
-//   Connecting   -> Pairing        nothing saved: wait for the phone (zeroconf)
-//   Pairing      -> Connecting     the phone sent its login
+//   Connecting   -> Pairing        nothing saved: offer the phone (zeroconf) and a code
+//   Pairing      -> Connecting     the phone sent its login, or the code was approved
 //   Connecting   -> Error          no config, no network, rejected login
 //   Ready        -> Reconnecting   cspot lost the connection (it retries itself)
 //   Reconnecting -> Ready          cspot got it back
@@ -31,6 +31,7 @@
 
 #include "audio/player.hpp"
 #include "screens/model.hpp"
+#include "service/code_login.hpp"
 #include "service/pairing.hpp"
 #include "service/session.hpp"
 
@@ -59,6 +60,7 @@ struct Status
     screens::Step step = screens::Step::certificates; // loader progress
     std::string message; // why we are in Error/Reconnecting
     std::string username; // the signed-in account, once connected
+    screens::SignIn sign_in; // while Pairing
     NowPlaying now_playing;
     std::shared_ptr<const screens::HomePage> home; // kept across reconnects
     std::shared_ptr<const screens::PlaylistPage> page;
@@ -106,6 +108,7 @@ class Controller
     void apply_settings();
     void connect();
     void start_pairing();
+    void start_phone_pairing();
     void step_pairing();
     void start_session(std::shared_ptr<cspot::LoginBlob> login);
     void step_ready();
@@ -134,6 +137,7 @@ class Controller
     // Controller thread only.
     std::unique_ptr<service::Session> session_;
     std::unique_ptr<service::Pairing> pairing_; // only in Pairing (and the login after it)
+    std::unique_ptr<service::CodeLogin> code_;  // only in Pairing
     std::int64_t reconnect_started_ms_ = 0;
     std::int64_t hold_play_until_ms_ = 0; // after a pairing login: the phone's first play lands paused
     std::int64_t home_asked_ms_ = 0; // last refresh request, to keep calls rare

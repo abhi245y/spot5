@@ -142,7 +142,7 @@ constexpr Row kDeviceRows[] = {
 };
 constexpr Row kAccountRows[] = {
     {"Signed in as", "The Spotify account this console plays for.", Kind::info, Field::account},
-    {"Forget this login", "Deletes the saved login from this console. You will need to pair again.",
+    {"Forget this login", "Deletes the saved login from this console. You will need to sign in again.",
      Kind::action, Field::forget},
 };
 constexpr Row kDisplayRows[] = {

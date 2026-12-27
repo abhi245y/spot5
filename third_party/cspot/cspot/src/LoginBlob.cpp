@@ -2,6 +2,7 @@
 
 #include <stdio.h>           // for sprintf
 #include <initializer_list>  // for initializer_list
+#include <stdexcept>         // for runtime_error
 
 #include "BellLogger.h"                  // for AbstractLogger
 #include "ConstantParameters.h"          // for brandName, cspot, protoc...
@@ -135,6 +136,16 @@ void LoginBlob::loadUserPass(const std::string& username,
   this->authData = std::vector<uint8_t>(password.begin(), password.end());
   this->authType =
       static_cast<uint32_t>(AuthenticationType_AUTHENTICATION_USER_PASS);
+}
+
+void LoginBlob::loadAccessToken(const std::string& token) {
+  if (token.empty() || token.size() > sizeof(LoginCredentials_auth_data_t::bytes)) {
+    throw std::runtime_error("access token does not fit a login");
+  }
+  this->username.clear();
+  this->authData = std::vector<uint8_t>(token.begin(), token.end());
+  this->authType =
+      static_cast<uint32_t>(AuthenticationType_AUTHENTICATION_SPOTIFY_TOKEN);
 }
 
 void LoginBlob::loadJson(const std::string& json) {

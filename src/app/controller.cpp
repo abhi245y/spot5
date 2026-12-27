@@ -9,6 +9,8 @@
 #include <exception>
 #include <random>
 
+#include "LoginBlob.h"
+
 #include "platform/ps5/system.hpp"
 #include "service/home.hpp"
 
@@ -160,8 +162,11 @@ void Controller::handle_commands()
             {
                 session_.reset();
                 pairing_.reset();
+                code_.reset();
                 set_state(State::Connecting);
             }
+            else if (state == State::Pairing && !pairing_)
+                start_phone_pairing(); // again; the code goes on meanwhile
             break;
         case Command::play_pause:
             if (state == State::Ready)
@@ -198,6 +203,7 @@ void Controller::handle_commands()
                 hui::sys::log("[APP] could not delete %s (nothing saved?)", paths::kCredentials.c_str());
             session_.reset();
             pairing_.reset();
+            code_.reset();
             set_state(State::Connecting);
             break;
         case Command::refresh_home:
@@ -252,9 +258,9 @@ void Controller::apply_settings()
     const bool renamed = next->device_name != settings_.device_name;
     const bool rezoned = next->timezone != settings_.timezone;
     settings_ = *next;
-    if (pairing_ && renamed)
+    if (renamed && status().state == State::Pairing)
     {
-        // Advertise under the new name.
+        // Advertise under the new name (the code stays).
         pairing_.reset();
         set_state(State::Connecting);
         return;
@@ -288,50 +294,101 @@ void Controller::connect()
         return;
     }
     if (login)
+    {
+        code_.reset();
         start_session(std::move(login));
+    }
     else
         start_pairing();
 }
 
+// Nothing saved: the phone pairing and the sign-in code, side by side.
 void Controller::start_pairing()
+{
+    {
+        std::scoped_lock guard(lock_);
+        status_.username.clear();
+        status_.sign_in = {};
+    }
+    // First the code: the pairing helper below can take seconds to answer.
+    // Its client id is the default one even with a config.json: Spotify allows
+    // signing in with a code for few ids.
+    if (!code_)
+        code_ = service::CodeLogin::start(Config{}.client_id, "https://accounts.spotify.com");
+    start_phone_pairing();
+    set_state(State::Pairing);
+}
+
+void Controller::start_phone_pairing()
 {
     std::string error;
     pairing_ = service::Pairing::start(settings_.device_name, error);
     if (!pairing_)
-    {
-        set_state(State::Error, error);
-        return;
-    }
-    {
-        std::scoped_lock guard(lock_);
-        status_.username.clear();
-    }
-    set_state(State::Pairing);
+        hui::sys::log("[APP] pairing: %s", error.c_str());
+    std::scoped_lock guard(lock_);
+    status_.sign_in.phone_failed = !pairing_;
 }
 
 void Controller::step_pairing()
 {
-    std::string error;
-    std::shared_ptr<cspot::LoginBlob> login = pairing_->take_login(error);
-    if (pairing_->lost())
+    std::shared_ptr<cspot::LoginBlob> login;
+    if (pairing_)
     {
-        pairing_.reset();
-        set_state(State::Error, "Pairing stopped. Try again.");
-        return;
+        std::string error;
+        login = pairing_->take_login(error);
+        if (pairing_->lost())
+        {
+            login = nullptr;
+            pairing_.reset();
+            hui::sys::log("[APP] pairing stopped");
+            std::scoped_lock guard(lock_);
+            status_.sign_in.phone_failed = true;
+        }
+        else if (!error.empty())
+            hui::sys::log("[APP] pairing: %s", error.c_str()); // the phone can try again
     }
-    if (!error.empty())
-        hui::sys::log("[APP] pairing: %s", error.c_str()); // the phone can try again
+    const bool from_phone = login != nullptr; // whichever is first wins
+    const service::CodeLogin::View view = code_->view();
+    {
+        std::scoped_lock guard(lock_);
+        status_.sign_in.code = view.code;
+        status_.sign_in.page = view.page;
+        status_.sign_in.link = view.link;
+        status_.sign_in.code_error = view.error;
+    }
+    if (!login)
+    {
+        if (const std::string token = code_->take_token(); !token.empty())
+        {
+            try
+            {
+                login = std::make_shared<cspot::LoginBlob>(settings_.device_name);
+                login->loadAccessToken(token);
+            }
+            catch (const std::exception &e)
+            {
+                code_.reset();
+                pairing_.reset();
+                set_state(State::Error, std::string("Could not sign in (") + e.what() + ")");
+                return;
+            }
+        }
+    }
     if (!login)
     {
         hui::sys::sleep_us(100000);
         return;
     }
+    code_.reset();
+    if (!from_phone)
+        pairing_.reset();
     set_state(State::Connecting);
     start_session(std::move(login));
-    if (session_)
+    if (session_ && from_phone)
     {
         // Picking this console on the phone also moves the phone's music
-        // here, playing: let it arrive paused (Play continues it).
+        // here, playing: let it arrive paused (Play continues it). A code
+        // sign-in moves nothing.
         session_->hold_play(true);
         hold_play_until_ms_ = now_ms() + kPairingHoldMs;
     }

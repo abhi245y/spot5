@@ -179,6 +179,7 @@ screens::Model model_from(const Status &status)
     model.step = status.step;
     model.message = status.message;
     model.username = status.username;
+    model.sign_in = status.sign_in;
     model.home = status.home;
     model.home_loading = status.home_loading;
     model.page = status.page;

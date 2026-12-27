@@ -44,6 +44,7 @@ std::unique_ptr<Session> Session::start(const app::Config &config,
         progress(Stage::connecting);
         ctx.session->connectWithRandomAp();
         ctx.config.authData = ctx.session->authenticate(blob);
+        ctx.config.username = blob->username; // a token login learns it here
         if (ctx.config.authData.empty())
         {
             error = "Spotify rejected the login";

@@ -39,7 +39,7 @@
 - Registers as a media app on the console's home screen.
 
 **Sign in once, then forget the phone**
-- The first time, log in by choosing **PS5** in the Spotify app on your phone. Spot5 keeps the login and signs in by itself from then on.
+- The first time, [sign in](#signing-in) from the Spotify app on your phone, or with a code on Spotify's own page. Spot5 keeps the login and signs in by itself from then on.
 
 **Spotify Connect as a bonus**
 - Spot5 also appears as a speaker in Spotify on your phone, tablet or computer, so you can start or control music from there when you like.
@@ -61,10 +61,10 @@
 
 - A jailbroken PS5 that can run homebrew apps (tested on firmware 13.00), with:
   - a homebrew launcher that registers apps from `/data/homebrew` (for example etaHEN or ShadowMountPlus);
-  - an ELF loader listening on port **9021** — Spot5 uses it to start its small pairing helper the first time you pair;
+  - an ELF loader listening on port **9021** — Spot5 uses it to start its small pairing helper when you sign in from the Spotify app;
   - FTP access to the console, to copy the app across.
 - A **Spotify Premium** account.
-- A phone (or computer) with the Spotify app, on the **same network** as the PS5.
+- To sign in: a phone or computer with the Spotify app on the **same network** as the PS5, or any phone or computer with a web browser ([sign in with a code](#signing-in)).
 
 ## Installation
 
@@ -72,12 +72,18 @@
 2. **Copy it to the console.** Upload the `PPSA99061` folder to `/data/homebrew/PPSA99061` over FTP.
    From a source checkout this is one command: `make deploy PS5_HOST=<console IP>`.
 3. **Register it.** Use your homebrew launcher to register the folder. A **Spot5** tile appears on the home screen.
-4. **Launch Spot5** and wait for *Pair with your phone*.
-5. **Pair.** On your phone, open Spotify, tap the devices icon and choose **PS5**. Spot5 signs in and opens Home.
+4. **Launch Spot5** and [sign in](#signing-in).
+
+### Signing in
+
+The first screen offers two ways; use whichever you like.
+
+- **Use the Spotify app.** On a phone on the same network, open Spotify, tap the devices icon and choose **PS5**.
+- **Sign in with a code.** Use this if the PS5 never shows up in the Spotify app. Scan the QR code on the TV (or go to [spotify.com/pair](https://spotify.com/pair) and type the code), sign in on Spotify's page and approve. Spot5 never sees your password.
 
 That's it — from now on Spot5 signs in by itself. To sign out, open **Settings › Account › Forget this login**.
 
-> **Note:** deleting the Spot5 tile from the home screen also deletes its folder on the console, including the saved login and settings. You'll need to pair again after reinstalling.
+> **Note:** deleting the Spot5 tile from the home screen also deletes its folder on the console, including the saved login and settings. You'll need to sign in again after reinstalling.
 
 ### Optional configuration
 
