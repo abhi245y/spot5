@@ -104,6 +104,21 @@ struct Beat
 
 std::shared_ptr<const screens::Queue> fixture_queue();
 
+// Search: the screen asks, a beat answers (so "searching" can be seen) with
+// tests/search-reply.json, with nothing, or with a failure.
+std::string g_reply;
+std::string g_asked;
+
+void answer_search(Model &m, bool found = true, const char *error = "")
+{
+    auto page = std::make_shared<screens::SearchPage>();
+    if (found)
+        service::library::parse_search(g_reply, *page);
+    page->query = g_asked;
+    page->error = error;
+    m.search = page;
+}
+
 void playing(Model &m, const char *id, const char *title, const char *artist, const char *album,
              std::uint32_t at_ms, std::uint32_t length_ms)
 {
@@ -282,7 +297,9 @@ screens::Art preview_art(const std::string &url)
             stbi_image_free(px);
         }
     }
-    else if (FILE *list = std::fopen((g_fixture + "/missing-covers.txt").c_str(), "a"))
+    else if (FILE *list = url.rfind("http", 0) == 0 // the search reply's made-up ones are not
+                              ? std::fopen((g_fixture + "/missing-covers.txt").c_str(), "a")
+                              : nullptr)
     {
         std::fprintf(list, "%s %s\n", url.c_str(), cover_file(url).c_str());
         std::fclose(list);
@@ -410,6 +427,47 @@ const std::vector<Beat> &script()
         {1.0f, nullptr, 0, "06m2-docked"},
         {0.18f, nullptr, action_bit(Action::back), "06m3-undock-flying"},
         {0.8f, nullptr, 0, "06m4-corner"},
+        // Search: R1 twice from Home. "am" is typed on the kit keyboard.
+        {0.4f, nullptr, action_bit(Action::page_next)},
+        {1.2f,
+         [](Model &m) { m.recent_searches = {"amara quinn", "the paper lanterns", "focus", "low tide"}; },
+         action_bit(Action::page_next), "06s01-search-recents"},
+        {0.6f, nullptr, 0, "06s02-search-recent-focus", Direction::down},
+        {0.3f, nullptr, 0, nullptr, Direction::up},
+        {0.8f, nullptr, action_bit(Action::confirm), "06s03-search-keyboard"},
+        {0.12f, nullptr, 0, nullptr, Direction::down},
+        {0.12f, nullptr, 0, nullptr, Direction::down},
+        {0.12f, nullptr, action_bit(Action::confirm)},          // a
+        {0.12f, nullptr, 0, nullptr, Direction::down},
+        {0.12f, nullptr, 0, nullptr, Direction::right},
+        {0.12f, nullptr, 0, nullptr, Direction::right},
+        {0.12f, nullptr, 0, nullptr, Direction::right},
+        {0.12f, nullptr, 0, nullptr, Direction::right},
+        {0.12f, nullptr, 0, nullptr, Direction::right},
+        {0.12f, nullptr, 0, nullptr, Direction::right},
+        {0.9f, nullptr, action_bit(Action::confirm), "06s04-search-searching"}, // m
+        {0.8f, [](Model &m) { answer_search(m); }, 0, "06s05-search-typing-results"},
+        {0.2f, nullptr, action_bit(Action::confirm), "06s06-search-dimmed"}, // "amm"
+        {0.8f, nullptr, action_bit(Action::west)},              // "am" again
+        {0.8f, [](Model &m) { answer_search(m); }, action_bit(Action::back), "06s07-search-results"},
+        {0.6f, nullptr, 0, "06s08-search-top", Direction::down},
+        {0.3f, nullptr, 0, nullptr, Direction::right},
+        {0.6f, nullptr, 0, "06s09-search-song", Direction::down},
+        {0.6f, nullptr, action_bit(Action::menu), "06s10-search-song-menu"},
+        {0.6f, nullptr, action_bit(Action::back)},
+        {0.3f, nullptr, 0, nullptr, Direction::left},           // the top result
+        {0.9f, nullptr, 0, "06s11-search-artists", Direction::down},
+        {0.3f, nullptr, 0, nullptr, Direction::right},
+        {0.3f, nullptr, 0, nullptr, Direction::down},
+        {0.9f, nullptr, 0, "06s12-search-albums", Direction::right},
+        {0.9f, nullptr, 0, "06s13-search-playlists", Direction::down},
+        {1.2f, nullptr, action_bit(Action::confirm), "06s14-search-opened"},
+        {1.0f, nullptr, action_bit(Action::back), "06s15-search-back"},
+        {0.8f, nullptr, action_bit(Action::back), "06s16-search-field"},
+        {0.6f, [](Model &m) { answer_search(m, false); }, 0, "06s17-search-nothing"},
+        {0.6f, [](Model &m) { answer_search(m, false, "Couldn't search. Try again in a moment."); }, 0,
+         "06s18-search-failed"},
+        {0.8f, nullptr, action_bit(Action::back), "06s19-home-again"},
         {0.3f, nullptr, action_bit(Action::north), "07-home-to-playing"},
         {0.4f, nullptr, 0, nullptr},
         {0.4f, nullptr, 0, "08a-cover-pending"},
@@ -589,6 +647,7 @@ int main(int argc, char **argv)
         g_rows[i].artists = samples[i][1];
     }
     load_library_fixture(g_fixture);
+    save::read_file(assets + "/../tests/search-reply.json", &g_reply);
     std::printf("library fixture: %zu items, artist %s\n", g_library ? g_library->items.size() : 0,
                 g_artist ? g_artist->card.title.c_str() : "none");
     std::printf("home fixture: %s\n", g_home ? "loaded" : "none (tests/home-fixture/home.pb)");
@@ -631,6 +690,11 @@ int main(int argc, char **argv)
                     page->loading = false;
                     model.page = page;
                 }
+            for (const screens::Request &request : context.requests)
+                if (request.kind == screens::Request::Kind::search)
+                    g_asked = request.query;
+                else if (request.kind == screens::Request::Kind::remember_search)
+                    service::library::remember_search(model.recent_searches, request.query);
             context.requests.clear();
             // Pretend the session follows: playback advances while playing.
             if (model.has_track && !model.paused && model.connection == Connection::ready)

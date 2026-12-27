@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 //   launch  --(ready, loader done)--> home                  iris
-//   home  <--(L1 / R1)--> library                             slide
-//   home, library <--(Cross on a card / Circle)--> page or artist (stacked:
+//   home  <--(L1 / R1)--> library <--(L1 / R1)--> search      slide
+//   home, library, search <--(Cross on a card / Circle)--> page or artist (stacked:
 //   artist -> album page -> Circle -> artist)                  slide
 //   any of those <--(Triangle / Circle)--> now playing          slide
 //   any    --(connection error)--> launch (shows the error)  through black
@@ -49,6 +49,7 @@ class Shell
         page,    // a playlist/album opened from Home, Library or an artist
         library, // the Library tab
         artist,  // an artist opened from Home or Library
+        search,  // the Search tab
     };
     enum class Move
     {
@@ -65,11 +66,11 @@ class Shell
     void draw_overlays(gfx::DrawList &list, const Model &model);
 
     Context &context_;
-    std::unique_ptr<Screen> launch_, home_, playing_, menu_, page_, library_, artist_;
+    std::unique_ptr<Screen> launch_, home_, playing_, menu_, page_, library_, artist_, search_;
     bool menu_open_ = false;
     SongMenu song_menu_; // Options on a song, over any screen
     bool playing_open_ = false; // Triangle on Home or a page opens Now Playing; Circle closes it
-    bool library_tab_ = false;  // L1 / R1 between Home and Library
+    int tab_ = 0;               // L1 / R1: Home, Library, Search
     std::vector<Id> stack_;     // pages opened over the tab (page / artist), newest last
     float back_held_ = -1.0f;   // seconds Circle has been down on a page; -1 when up or used
     Id current_ = Id::launch;
