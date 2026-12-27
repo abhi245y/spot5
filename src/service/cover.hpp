@@ -56,8 +56,8 @@ class CoverLoader
     CoverLoader(const CoverLoader &) = delete;
     CoverLoader &operator=(const CoverLoader &) = delete;
 
-    // Asks for this cover (no-op if it is already queued, being fetched, was
-    // the last asked, cannot be decoded, or failed to download moments ago).
+    // Asks for this cover (no-op if it is already queued, being fetched or
+    // waiting in take(), cannot be decoded, or failed to download moments ago).
     void request(const std::string &url);
     // A finished cover, once each; empty while nothing new is ready.
     std::optional<Cover> take();
@@ -96,7 +96,6 @@ class CoverLoader
     std::mutex lock_;
     std::condition_variable wake_;
     std::deque<std::string> wanted_;
-    std::string last_requested_;
     std::vector<std::string> in_flight_;
     std::vector<std::string> undecodable_; // never asked again
     std::map<std::string, std::int64_t> retry_at_ms_; // failed downloads wait a while

@@ -9,6 +9,7 @@
 #include <map>
 #include <set>
 
+#include "core/held_step.hpp"
 #include "core/tween.hpp"
 #include "screens/style.hpp"
 #include "ui/glyphs.hpp"
@@ -35,7 +36,7 @@ constexpr float kListTop = 560.0f;  // first row's top (scrolled)
 constexpr float kListBottom = 972.0f;
 constexpr float kRowH = 80.0f;
 constexpr float kThumb = 58.0f;
-constexpr int kPageJump = 5;      // L1 / R1 move this many rows
+constexpr int kPageJump = 5;      // L1 / R1 move this many rows; held, on and on
 constexpr int kDescribeAhead = 12; // rows below the view whose details are asked for early
 
 enum class Zone
@@ -123,7 +124,7 @@ class Playlist final : public Screen
             pill_.snap(focus_rect(*page));
         }
         const int rows = static_cast<int>(page->tracks.size());
-        navigate(input, feedback, rows);
+        navigate(input, dt, feedback, rows);
 
         if (input.is_pressed(Action::confirm))
         {
@@ -212,10 +213,10 @@ class Playlist final : public Screen
         return static_cast<int>((kListBottom - kListTop) / kRowH);
     }
 
-    void navigate(const InputFrame &input, ui::Feedback &feedback, int rows)
+    void navigate(const InputFrame &input, float dt, ui::Feedback &feedback, int rows)
     {
         const auto refuse = [&] {
-            if (!input.nav_repeat)
+            if (!input.nav_repeat && !pages_.repeating())
             {
                 feedback.play(audio::Cue::error, 1.0f, 0.0f, 0.6f);
                 feedback.rumble(0.2f, 0.05f);
@@ -249,15 +250,11 @@ class Playlist final : public Screen
                 refuse();
             return;
         }
-        int step = 0;
+        int step = pages_.step(input, dt) * kPageJump;
         if (input.nav == Direction::down)
             step = 1;
         else if (input.nav == Direction::up)
             step = -1;
-        else if (input.is_pressed(Action::page_next))
-            step = kPageJump;
-        else if (input.is_pressed(Action::page_prev))
-            step = -kPageJump;
         if (step == 0)
             return;
         if (row_ + step < 0)
@@ -541,6 +538,7 @@ class Playlist final : public Screen
     ui::SpringRect pill_;
     ui::SpringColor palette_[4];
     tween::Spring breath_;
+    HeldStep pages_{Action::page_prev, Action::page_next};
     std::set<std::string> asked_;
     bool follow_ = false; // move to the playing row once the asked-for song starts
     int follow_from_ = -1;

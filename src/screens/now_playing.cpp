@@ -47,6 +47,7 @@ constexpr float kArtAlone = 560.0f; // alone on the stage
 constexpr float kArtRadius = 28.0f;
 constexpr float kPausedScale = 0.95f;
 constexpr float kTextW = 700.0f; // the title and artist under the cover
+constexpr float kTextAloneW = 1400.0f; // the same with no side view
 
 constexpr float kScrubY = 818.0f;
 constexpr float kScrubW = gfx::kVirtualWidth - 2.0f * kMargin;
@@ -129,7 +130,11 @@ class NowPlaying final : public Screen
         ring_.snap(ring_target());
     }
 
-    void enter() override { age_ = 0.0f; }
+    void enter() override
+    {
+        age_ = 0.0f;
+        swap_.running = false; // the cover it was sliding out may be gone by now
+    }
 
     void update(const Model &model, const InputFrame &input, float dt, ui::Feedback &feedback,
                 std::vector<Command> &commands) override
@@ -143,7 +148,7 @@ class NowPlaying final : public Screen
         // ---- a new track: the old one slides out, the new one in ----
         if (model.track.id != track_id_)
         {
-            if (!track_id_.empty())
+            if (!track_id_.empty() && age_ > dt) // changed while this screen showed
             {
                 previous_ = current_;
                 swap_.start(reduced ? 0.14f : 0.6f);
@@ -788,13 +793,23 @@ class NowPlaying final : public Screen
         const float q = side_.value;
         const float y = art.y + art.h;
         list.push_opacity(alpha);
+        const float width = tween::lerp(kTextAloneW, kTextW, q);
         const auto line = [&](const ui::FontRef &font, const std::string &text, float baseline, float size, float ink) {
-            const std::string fitted = font.font->fit(text, size, kTextW);
+            const std::string fitted = font.font->fit(text, size, width);
             const float centred = style::kCentreX - font.measure(fitted, size) * 0.5f;
             ui::text(list, font, fitted, tween::lerp(centred, art.x, q) + dx, y + baseline, size, kWhite.with_alpha(ink));
         };
-        // A long title first drops a size, then takes an ellipsis.
-        line(fonts.semibold, track.title, 70, fonts.semibold.measure(track.title, 48) <= kTextW ? 48.0f : 38.0f, 1.0f);
+        // A long title first drops a size. Beside a side view it then takes a second line, for which
+        // there is room below the smaller cover; the last line ends in an ellipsis.
+        const bool small = fonts.semibold.measure(track.title, 48) > width;
+        if (small && q > 0.5f && fonts.semibold.measure(track.title, 38) > width)
+        {
+            ui::paragraph(list, fonts.semibold, track.title, art.x + dx, y + 60, 38, width, 44, kWhite, 2);
+            line(fonts.regular, track.artist, 146, 30, 0.75f);
+            list.pop_opacity();
+            return;
+        }
+        line(fonts.semibold, track.title, 70, small ? 38.0f : 48.0f, 1.0f);
         line(fonts.regular, track.artist, 116, 30, 0.75f);
         list.pop_opacity();
     }
