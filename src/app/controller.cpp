@@ -721,6 +721,7 @@ void Controller::step_browser()
 
     std::scoped_lock guard(lock_);
     status_.home_loading = browser.busy();
+    status_.library_loading = status_.library_loading && browser.busy();
 }
 
 void Controller::handle_request(const screens::Request &request)

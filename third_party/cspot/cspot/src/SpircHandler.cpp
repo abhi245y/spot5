@@ -237,13 +237,7 @@ void SpircHandler::handleFrame(std::vector<uint8_t>& data) {
       break;
     }
     case MessageType_kMessageTypeSeek: {
-      this->trackPlayer->seekMs(playbackState->remoteFrame.position);
-
-      playbackState->updatePositionMs(playbackState->remoteFrame.position);
-
-      notify();
-
-      sendEvent(EventType::SEEK, (int)playbackState->remoteFrame.position);
+      seekMs(playbackState->remoteFrame.position);
       break;
     }
     case MessageType_kMessageTypeVolume:

@@ -168,6 +168,7 @@ std::size_t Player::on_data(uint8_t *data, std::size_t bytes, const std::string 
     chunk.track = track;
     resampler_.process(reinterpret_cast<const int16_t *>(data), bytes / 4, chunk.pcm);
     buffered_ += chunk.pcm.size();
+    playlist_end_ = false; // songs were added after the last one was decoded
     chunks_.push_back(std::move(chunk));
     return bytes;
 }
