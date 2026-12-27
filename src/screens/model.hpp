@@ -229,6 +229,7 @@ struct Settings
     bool phone_volume = true;     // the phone's volume buttons control this console
     bool background = false;      // the music goes on in games and with the app closed (service/core_engine.hpp)
     bool card = true;             // with it: Spot5's card in the Control Center
+    bool share = false;           // the playing song as a note for other homebrew (service/now_note.hpp)
     std::string device_name = "PS5";
     bool reduced_motion = false;
     int resolution = 2;           // 0: 1080p, 1: 1440p, 2: 4K (the display opens at it on launch)

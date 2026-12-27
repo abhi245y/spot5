@@ -66,7 +66,7 @@ CSPOT_DIRS := third_party/cspot/cspot/src third_party/cspot/cspot/include $(BELL
 
 # Background play: the core payload, with the SceShellUI part (shell/) inside it.
 CORE_SOURCES := helper/core.cpp helper/shell_sink.cpp helper/core_system.cpp \
-	src/service/local_engine.cpp src/audio/player.cpp helper/kernel_1423_shim.c \
+	src/service/local_engine.cpp src/service/now_note.cpp src/audio/player.cpp helper/kernel_1423_shim.c \
 	src/platform/entropy_ps5.c build/generated/shell_elf.c build/generated/x509_bundle.c
 CORE_OBJECTS := $(patsubst %,build/core/%.o,$(CORE_SOURCES))
 core: build/spot5-core.elf

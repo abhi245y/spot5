@@ -337,6 +337,12 @@ class Core
             show_card(command.value("on", true));
             return true;
         }
+        if (name == "share")
+        {
+            if (engine_)
+                engine_->set_share(command.value("on", false));
+            return true;
+        }
         if (name == "volume")
         {
             volume_ = std::clamp(command.value("level", 10), 0, 10);
@@ -406,6 +412,7 @@ class Core
         config.quality = command.value("quality", 2);
         config.volume = std::clamp(command.value("volume", 10), 0, 10);
         config.hold_ms = command.value("hold_ms", 0u);
+        config.share = command.value("share", false);
         config.phone_volume = phone_volume_ = command.value("phone_volume", true);
         show_card(command.value("card", true));
         if (command.value("retry_sound", false))
@@ -419,6 +426,7 @@ class Core
         {
             hui::sys::log("[CORE] already signed in: going on");
             engine_->set_quality(config.quality);
+            engine_->set_share(config.share);
             // volume_ stays: the card may have changed it, and the app takes it from the state.
             engine_->set_volume(volume_, phone_volume_);
             if (config.hold_ms > 0)
@@ -429,7 +437,7 @@ class Core
         engine_.reset();
         error_.clear();
         std::string error;
-        engine_ = LocalEngine::start(config, blob, sink_, error, [this](Engine::Stage stage) {
+        engine_ = LocalEngine::start(config, blob, sink_, "/data/spot5/now-playing.json", error, [this](Engine::Stage stage) {
             stage_ = stage == Engine::Stage::connecting ? "connecting" : "starting";
             publish(); // the app shows the step while this thread is busy
         });

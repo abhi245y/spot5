@@ -331,6 +331,7 @@ void Controller::apply_settings()
     if (rezoned)
         session_->browser().set_timezone(timezone()); // the next Home refresh uses it
     session_->engine().set_card(settings_.card);
+    session_->engine().set_share(settings_.share);
     if (renamed || moved)
     {
         // The name is part of the Connect identity: reconnect under it. Background play

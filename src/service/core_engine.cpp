@@ -158,6 +158,7 @@ bool CoreEngine::login(const EngineConfig &config, const std::string &login, std
                     {"volume", config.volume},
                     {"phone_volume", config.phone_volume},
                     {"card", config.card},
+                    {"share", config.share},
                     {"retry_sound", config.retry_sound},
                     {"hold_ms", config.hold_ms}};
     std::string text = command.dump(-1, ' ', false, json::error_handler_t::replace);
@@ -318,6 +319,11 @@ void CoreEngine::set_volume(int level, bool follow_phone)
 void CoreEngine::set_card(bool on)
 {
     send(json{{"cmd", "card"}, {"on", on}}.dump());
+}
+
+void CoreEngine::set_share(bool on)
+{
+    send(json{{"cmd", "share"}, {"on", on}}.dump());
 }
 
 bool CoreEngine::play(const PlayList &list, std::size_t start)

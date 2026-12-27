@@ -37,6 +37,7 @@ std::unique_ptr<Session> Session::start(const app::Config &config, const screens
     engine_config.volume = settings.volume;
     engine_config.phone_volume = settings.phone_volume;
     engine_config.card = settings.card;
+    engine_config.share = settings.share;
     engine_config.retry_sound = retry_sound;
     engine_config.hold_ms = hold_ms;
 
@@ -69,7 +70,7 @@ std::unique_ptr<Session> Session::start(const app::Config &config, const screens
         if (!sink)
             return nullptr;
         std::unique_ptr<LocalEngine> engine =
-            LocalEngine::start(engine_config, std::move(login), std::move(sink), error, progress);
+            LocalEngine::start(engine_config, std::move(login), std::move(sink), app::paths::kNowNote, error, progress);
         if (!engine)
             return nullptr;
         // Spotify returns a fresh reusable credential at each login; save it now

@@ -4,6 +4,7 @@
 #include "service/engine.hpp"
 
 #include <algorithm>
+#include <ctime>
 #include <exception>
 
 #include "CSpotContext.h"
@@ -47,7 +48,8 @@ std::string base62(std::vector<std::uint8_t> number)
 
 std::unique_ptr<LocalEngine> LocalEngine::start(const EngineConfig &config,
                                                 std::shared_ptr<cspot::LoginBlob> login,
-                                                std::shared_ptr<AudioSink> sink, std::string &error,
+                                                std::shared_ptr<AudioSink> sink,
+                                                const std::string &note_path, std::string &error,
                                                 const Progress &progress)
 {
     std::unique_ptr<LocalEngine> engine(new LocalEngine());
@@ -86,6 +88,8 @@ std::unique_ptr<LocalEngine> LocalEngine::start(const EngineConfig &config,
         return nullptr;
     }
     engine->player_->set_volume(config.volume, config.phone_volume);
+    engine->note_.set_path(note_path);
+    engine->note_.set_on(config.share);
     if (config.hold_ms > 0)
         engine->hold_first_play(config.hold_ms); // before the first packet is read
     hui::sys::log("[APP] Spotify Connect running as \"%s\"", config.device_name.c_str());
@@ -110,6 +114,7 @@ std::string LocalEngine::credentials() const
 void LocalEngine::pump(int wait_ms)
 {
     ctx_->session->handlePacket(wait_ms);
+    note_.update(player_->now_playing(), hui::sys::monotonic_us(), std::time(nullptr));
 
     if (hold_until_us_ != 0)
     {

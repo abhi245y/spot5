@@ -88,6 +88,7 @@ enum class Field : std::uint8_t
     phone_volume,
     background,
     card,
+    share,
     device_name,
     account,
     forget,
@@ -151,6 +152,8 @@ constexpr Row kAccountRows[] = {
     {"Signed in as", "The Spotify account this console plays for.", Kind::info, Field::account},
     {"Forget this login", "Deletes the saved login from this console. You will need to sign in again.",
      Kind::action, Field::forget},
+    {"Song note for Dcord", "Keeps a small note of the current song on this console for Dcord. No Dcord version shows it yet.",
+     Kind::toggle, Field::share},
 };
 constexpr Row kDisplayRows[] = {
     {"Resolution", "How sharp everything is drawn. 4K matches a 4K TV. Applies the next time the app starts.",
@@ -176,7 +179,7 @@ constexpr int kQuit = 5;
 constexpr Category kCategories[] = {
     {"Playback", "Sound quality and how loud this console plays.", kPlaybackRows, 5},
     {"Device", "How this console shows up in Spotify, and its local time.", kDeviceRows, 2},
-    {"Account", "Who is signed in, and how to forget it.", kAccountRows, 2},
+    {"Account", "Who is signed in, and what other apps may see.", kAccountRows, 3},
     {"Display", "How sharp and how calm the interface is, and how menus open.", kDisplayRows, 3},
     {"About", "What this app is built from, its saved data, and the way back to its defaults.", kAboutRows, 2},
     {"Quit", "Close the app.", kQuitRows, 1},
@@ -438,6 +441,8 @@ class ControlRoom final : public Screen
             return s.background ? 1 : 0;
         case Field::card:
             return s.card ? 1 : 0;
+        case Field::share:
+            return s.share ? 1 : 0;
         case Field::reduce_motion:
             return s.reduced_motion ? 1 : 0;
         case Field::resolution:
@@ -482,6 +487,9 @@ class ControlRoom final : public Screen
             break;
         case Field::card:
             s.card = next != 0;
+            break;
+        case Field::share:
+            s.share = next != 0;
             break;
         case Field::reduce_motion:
             s.reduced_motion = next != 0;
