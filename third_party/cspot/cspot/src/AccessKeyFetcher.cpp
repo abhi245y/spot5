@@ -177,6 +177,11 @@ std::string AccessKeyFetcher::getAccessKey() {
     retryAt = std::chrono::steady_clock::now() + std::chrono::seconds(5);
   }
 
+  // spot5: Spotify refuses an old key, and the track would count as failed;
+  // without a key the queue waits
+  if (ctx->timeProvider->getSyncedTimestamp() > validUntil) {
+    return {};
+  }
   return accessKey;
 }
 
@@ -375,6 +380,7 @@ void AccessKeyFetcher::updateAccessKey() {
       // Refresh at half the lifetime
       expiresAt =
           ctx->timeProvider->getSyncedTimestamp() + expiresIn * 1000LL / 2;
+      validUntil = expiresAt + expiresIn * 1000LL / 2;
       CSPOT_LOG(info, "Access token sucessfully fetched");
       success = true;
     } else if (response.which_response == Login5Response_error_tag) {

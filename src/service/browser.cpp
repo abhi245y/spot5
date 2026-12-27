@@ -124,8 +124,10 @@ Reply pathfinder(cspot::AccessKeyFetcher &keys, const char *operation, const std
     try
     {
         const std::string token = keys.getAccessKey();
+        if (token.empty())
+            return reply;
         const std::string client = keys.getClientToken();
-        if (token.empty() || client.empty())
+        if (client.empty())
             return reply;
         bell::HTTPClient::Headers headers = {{"Authorization", "Bearer " + token},
                                              {"client-token", client},

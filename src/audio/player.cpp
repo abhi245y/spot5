@@ -31,7 +31,10 @@ Player::Player(std::shared_ptr<cspot::SpircHandler> handler, std::shared_ptr<Aud
         std::scoped_lock guard(lock_);
         stuck = paused_ || buffered_ != last ? 0 : stuck + 1;
         last = buffered_;
-        return buffered_ < kGrain * 2 || stuck > 40;
+        const bool done = buffered_ < kGrain * 2 || stuck > 40;
+        if (done)
+            stuck = 0;
+        return done;
     });
 
     handler_->setEventHandler([this](std::unique_ptr<cspot::SpircHandler::Event> event) {
@@ -57,6 +60,7 @@ Player::Player(std::shared_ptr<cspot::SpircHandler> handler, std::shared_ptr<Aud
             break;
         case Type::SEEK:
             clear_locked();
+            playlist_end_ = false; // the last song is decoded again from there
             base_ms_ = static_cast<std::uint32_t>(std::get<int>(event->data));
             played_frames_ = 0;
             break;

@@ -141,8 +141,8 @@ void SpircHandler::seekMs(uint32_t position) {
   // The Seek frame's steps (handleFrame), started here.
   this->trackPlayer->seekMs(position);
   playbackState->updatePositionMs(position);
-  notify();
   sendEvent(EventType::SEEK, (int)position);
+  notify();  // last: it waits while the connection is lost
 }
 
 bool SpircHandler::jumpTo(uint32_t index) {

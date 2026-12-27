@@ -104,7 +104,7 @@ void TrackPlayer::resetState(bool paused) {
 }
 
 void TrackPlayer::seekMs(size_t ms) {
-  if (inFuture) {
+  if (inFuture || decodedToEnd) {
     // We're in the middle of the next track, so we need to reset the player in order to seek
     resetState();
   }
@@ -202,6 +202,7 @@ void TrackPlayer::runTask() {
     track = newTrack;
 
     inFuture = trackOffset > 0;
+    decodedToEnd = false;
 
     if (track->state != QueuedTrack::State::READY) {
       // spot5: wait for a verdict (a slow network tries several addresses)
@@ -348,6 +349,7 @@ void TrackPlayer::runTask() {
     }
 
     if (eof) {
+      decodedToEnd = true;
       // spot5: by the decoded track; the one heard can still be another
       if (trackQueue->isLast(track)) {
         endOfQueueReached = true;

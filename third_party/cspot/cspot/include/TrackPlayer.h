@@ -96,6 +96,8 @@ class TrackPlayer : bell::Task {
   std::atomic<bool> isRunning = false;
   std::atomic<bool> pendingReset = false;
   std::atomic<bool> inFuture = false;
+  // spot5: the current track is decoded; its end may still be playing
+  std::atomic<bool> decodedToEnd = false;
   std::atomic<size_t> pendingSeekPositionMs = 0;
   std::atomic<bool> startPaused = false;
 

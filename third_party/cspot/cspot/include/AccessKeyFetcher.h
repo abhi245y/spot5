@@ -43,7 +43,8 @@ class AccessKeyFetcher {
 
   std::atomic<bool> keyPending = false;
   std::string accessKey;
-  long long int expiresAt;
+  long long int expiresAt;  // time to refresh, half the lifetime
+  long long int validUntil = 0;
   // spot5: no new try before this, after one that failed
   std::chrono::steady_clock::time_point retryAt{};
 
