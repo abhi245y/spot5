@@ -36,7 +36,7 @@ inline void draw_top_bar(gfx::DrawList &list, const Context &context, const Mode
     if (!model.username.empty())
     {
         list.circle(1800, 82, 24, kInk.with_alpha(0.16f));
-        ui::text(list, fonts.semibold, ui::upper(model.username.substr(0, 1)), 1800, 91, 24, kInk, gfx::Align::center);
+        ui::text(list, fonts.semibold, ui::initial(model.username), 1800, 91, 24, kInk, gfx::Align::center);
     }
     list.pop_opacity();
 }

@@ -119,7 +119,7 @@ Spot5 needs no configuration file. To override the Spotify client ID it uses, pl
 
 - Music stops when you start a game: the console suspends media apps while a game runs.
 - Spotify DJ can't be played from the console yet.
-- Names in scripts other than Latin, Greek, Cyrillic and Malayalam (for example Hindi, Tamil, Japanese or Arabic) show `?` in place of those letters for now.
+- Names can be shown in Latin, Greek, Cyrillic, Malayalam, Devanagari (Hindi, Marathi), Tamil, Telugu, Kannada, Bengali, Arabic and Hebrew, and, using the PS5's own fonts, Japanese, Chinese, Korean and Thai. Other scripts, and emoji, show `?`. Chinese titles can mix two letter styles.
 
 ## Roadmap
 
@@ -175,7 +175,7 @@ make deploy PS5_HOST=192.168.1.2       # copy to /data/homebrew/PPSA99061 over F
 
 The first `make` downloads the pinned [PS5 payload SDK](https://github.com/ps5-payload-dev/sdk) and the ps5-opengl SDK into `.deps/`, then builds mbedTLS, libwebp and the vendored cspot/bell libraries. The result is `dist/PPSA99061/` and `dist/PPSA99061.zip`.
 
-**Developing without a console:** `tools/preview.sh` renders every screen on the PC (Mesa, no GPU needed) to `build/preview/`. Host tests for the Home and Library parsers and for the pairing helper are described at the top of the files in `tests/`.
+**Developing without a console:** `tools/preview.sh` renders every screen on the PC (Mesa, no GPU needed) to `build/preview/`. Host tests for the Home and Library parsers, text layout and the pairing helper are described at the top of the files in `tests/`.
 
 ### Repository layout
 

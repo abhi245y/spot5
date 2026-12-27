@@ -512,7 +512,7 @@ class LibraryScreen final : public Screen
         else
         {
             list.rounded_rect(art, corner, kWhite.with_alpha(0.06f));
-            ui::text(list, fonts.semibold, ui::upper(item.card.title.substr(0, 1)), art.cx(), art.cy() + 22, 64,
+            ui::text(list, fonts.semibold, ui::initial(item.card.title), art.cx(), art.cy() + 22, 64,
                      kWhite.with_alpha(0.2f), gfx::Align::center);
         }
         const float text_x = r.x + kCoverInset + 2;

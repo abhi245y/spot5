@@ -388,8 +388,7 @@ class Home final : public Screen
         }
         // Loading: a soft tile with the title's first letter.
         list.rounded_rect(r, corner, kWhite.with_alpha(0.07f * alpha));
-        const std::string letter = card.title.substr(0, 1);
-        ui::text(list, context_.fonts.semibold, ui::upper(letter), r.cx(), r.cy() + r.h * 0.14f,
+        ui::text(list, context_.fonts.semibold, ui::initial(card.title), r.cx(), r.cy() + r.h * 0.14f,
                  r.h * 0.4f, kWhite.with_alpha(0.25f * alpha), gfx::Align::center);
     }
 

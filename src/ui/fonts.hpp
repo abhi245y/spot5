@@ -58,6 +58,15 @@ inline std::string upper(std::string_view value)
     return result;
 }
 
+// The first letter, upper case, for the tile that stands in for a picture.
+inline std::string initial(std::string_view value)
+{
+    std::size_t end = 0;
+    if (!value.empty())
+        gfx::next_cluster(value, &end);
+    return upper(value.substr(0, end));
+}
+
 // Draws word-wrapped text from its first baseline at y, at most max_lines
 // lines (the last one ends in an ellipsis if text remains). Returns the
 // baseline after the last line drawn.
