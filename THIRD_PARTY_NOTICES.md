@@ -51,6 +51,12 @@ SceShellUI part it carries.
 The archives are fetched into the ignored `.deps/` folder and checked against
 the pinned SHA-256 before use; they are not stored in this repository.
 
+## QR code generator (vendored, linked into the app)
+
+`src/third_party/qrcodegen/` is [QR Code generator](https://github.com/nayuki/QR-Code-generator)
+(C version), Copyright (c) Project Nayuki, MIT; the licence text is at the top of
+its files.
+
 ## UI kit, renderer and native foundation
 
 The UI kit, renderer, audio mixer and native app tooling come from

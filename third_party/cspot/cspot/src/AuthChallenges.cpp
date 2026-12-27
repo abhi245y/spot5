@@ -32,6 +32,8 @@ std::vector<uint8_t> AuthChallenges::prepareAuthPacket(
     std::vector<uint8_t>& authData, int authType, const std::string& deviceId,
     const std::string& username) {
   // prepare authentication request proto
+  // spot5: a token login has no username; librespot leaves the field out.
+  authRequest.login_credentials.has_username = !username.empty();
   pbPutString(username, authRequest.login_credentials.username);
 
   std::copy(authData.begin(), authData.end(),

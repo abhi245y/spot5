@@ -86,10 +86,21 @@ std::vector<uint8_t> Session::authenticate(std::shared_ptr<LoginBlob> blob) {
       APWelcome welcome;
       CSPOT_LOG(debug, "Authorization successful");
       pbDecode(welcome, APWelcome_fields, packet.data);
-      return std::vector<uint8_t>(welcome.reusable_auth_credentials.bytes,
-                                  welcome.reusable_auth_credentials.bytes +
-                                      welcome.reusable_auth_credentials.size);
-      break;
+      std::vector<uint8_t> reusable(
+          welcome.reusable_auth_credentials.bytes,
+          welcome.reusable_auth_credentials.bytes +
+              welcome.reusable_auth_credentials.size);
+      // spot5: an access token dies within the hour and names no user. Keep
+      // what Spotify gave for it instead, for reconnecting and for saving.
+      if (blob->authType == AuthenticationType_AUTHENTICATION_SPOTIFY_TOKEN) {
+        if (reusable.empty() || welcome.canonical_username[0] == '\0') {
+          return {};
+        }
+        blob->username = welcome.canonical_username;
+        blob->authType = welcome.reusable_auth_credentials_type;
+        blob->authData = reusable;
+      }
+      return reusable;
     }
     case AUTH_DECLINED_COMMAND: {
       CSPOT_LOG(error, "Authorization declined");

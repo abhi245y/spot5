@@ -5,6 +5,7 @@
 #include <algorithm>  // for transform
 #include <cassert>    // for assert
 #include <cctype>     // for tolower
+#include <cstdlib>    // for strtoul
 #include <ostream>    // for operator<<, basic_ostream
 #include <stdexcept>  // for runtime_error
 
@@ -225,6 +226,21 @@ void HTTPClient::Response::readRawBody() {
   if (contentSize > 0 && rawBody.size() == 0) {
     rawBody = std::vector<uint8_t>(contentSize);
     socketStream.read((char*)rawBody.data(), contentSize);
+  } else if (!hasContentSize && rawBody.empty() &&
+             header("transfer-encoding") == "chunked") {
+    // spot5: a chunked reply; without this its body read as empty.
+    std::string line;
+    while (std::getline(socketStream, line)) {
+      const size_t size = std::strtoul(line.c_str(), nullptr, 16);
+      if (size == 0 || size > (1 << 20) || rawBody.size() > (1 << 24)) {
+        std::getline(socketStream, line);  // the closing empty line
+        break;
+      }
+      const size_t at = rawBody.size();
+      rawBody.resize(at + size);
+      socketStream.read((char*)rawBody.data() + at, size);
+      std::getline(socketStream, line);  // the CRLF after the chunk
+    }
   }
 }
 

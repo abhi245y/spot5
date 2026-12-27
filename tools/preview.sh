@@ -22,7 +22,7 @@ sources=("$root/host/preview_main.cpp" "$root/host/platform_host.cpp" "$root/src
 while IFS= read -r -d '' source; do
     sources+=("$source")
 done < <(find "$root/src/gfx" "$root/src/ui" "$root/src/core" "$root/src/screens" \
-    "$root/src/audio" "$root/src/third_party/stb" -type f \( -name '*.cpp' -o -name '*.c' \) \
+    "$root/src/audio" "$root/src/third_party/stb" "$root/src/third_party/qrcodegen" -type f \( -name '*.cpp' -o -name '*.c' \) \
     ! -name player.cpp -print0 | sort -z)
 
 objects=()

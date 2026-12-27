@@ -62,6 +62,7 @@ std::unique_ptr<LocalEngine> LocalEngine::start(const EngineConfig &config,
         progress(Stage::connecting);
         ctx.session->connectWithRandomAp();
         ctx.config.authData = ctx.session->authenticate(login);
+        ctx.config.username = login->username; // a token login learns it here
         if (ctx.config.authData.empty())
         {
             error = "Spotify rejected the login";

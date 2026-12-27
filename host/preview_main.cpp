@@ -336,6 +336,24 @@ const std::vector<Beat> &script()
          },
          0, "03a-pairing-fading-in"},
         {2.0f, nullptr, 0, "03b-pairing"},
+        {0.5f,
+         [](Model &m) {
+             m.sign_in.code = "B0O1IL";
+             m.sign_in.page = "spotify.com/pair";
+             m.sign_in.link = "https://spotify.com/pair?code=B0O1IL";
+         },
+         0, "03b1-sign-in-both"},
+        {0.5f,
+         [](Model &m) {
+             m.sign_in = {};
+             m.sign_in.code_error = "Can't reach Spotify right now.";
+         },
+         0, "03b2-sign-in-no-code"},
+        {0.5f,
+         [](Model &m) {
+             m.sign_in = {"B0O1IL", "spotify.com/pair", "https://spotify.com/pair?code=B0O1IL", "", true};
+         },
+         0, "03b3-sign-in-no-phone"},
         {0.3f,
          [](Model &m) {
              m.connection = Connection::connecting;

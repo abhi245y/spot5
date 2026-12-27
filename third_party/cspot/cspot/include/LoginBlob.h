@@ -35,6 +35,9 @@ class LoginBlob {
                     const std::string& deviceId, const std::string& username);
   void loadUserPass(const std::string& username, const std::string& password);
   void loadJson(const std::string& json);
+  // spot5: an OAuth access token (sign-in with a code). No username: Session
+  // learns it from Spotify's welcome. Throws if the token cannot be sent.
+  void loadAccessToken(const std::string& token);
 
   std::string buildZeroconfInfo();
   std::string getDeviceId();
