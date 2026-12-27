@@ -1,0 +1,72 @@
+# Background music and the Control Center card
+
+The PS5 suspends Spot5 when a game starts, and mutes any ordinary app that is not in front.
+So with **Background play** on, neither the Spotify session nor the sound lives in the app:
+
+```
+Spot5 app (screens) ──127.0.0.1:7866──▶ core payload ──127.0.0.1:7867──▶ worker in SceShellUI ──▶ TV
+                     commands, state    (session, queue,   48 kHz sound,     (sound port and
+                                         decoder, volume)  card state         Control Center card)
+```
+
+- **Core** (`helper/core.cpp`, `spot5-core.elf`): started by the app through the ELF loader. A payload is not
+  suspended. It holds the same `service::LocalEngine` the app uses when Background play is off.
+- **Worker** (`shell/src/worker.cpp`, inside `spot5-shell.elf`): one thread in SceShellUI plays what the core
+  sends. That needs no function hook. The Control Center card hooks three functions; if that fails the
+  sound still works.
+- The sound goes this way all the time, also with Spot5 in front, so nothing changes hands when a game starts.
+- Dcord and nexHEN may be loaded too, before or after. Spot5 needs neither.
+
+## Living beside Dcord and others
+
+- Own names for everything: ports 7864 to 7867, `/data/spot5`, `[spot5]` log lines, `__spot5` globals,
+  process names `spot5-*.elf`. Spot5 never ends or restarts SceShellUI or another program's process.
+- Loading into SceShellUI takes turns through `/data/shellui-coord/pt.lock`, as Dcord does. Dcord's card
+  loader comes 15 s after a home screen start and gives up when the lock stays busy for 5 s, so Spot5
+  comes at 25 s, waits for whoever is there, and lets go at most 3 s after its own injection.
+- The hooks stack on those of others and pass on everything that is not Spot5's.
+- When someone restarts the home screen, the worker is loaded again (two unproven loads at most).
+
+If the ELF loader is missing or the worker cannot load, the app plays by itself as before and says so.
+
+## Link between core and worker (127.0.0.1:7867, the core listens)
+
+Frames: type u8, reserved u8 (0), payload length u16 little endian, payload (at most 4096 bytes).
+
+| From | Type | Payload |
+| --- | --- | --- |
+| worker | `H` | hello: protocol version u32. First frame. |
+| core | `P` | sound, 48 kHz S16LE stereo |
+| core | `F` | flush: drop what has not been played (seek, skip, pause) |
+| core | `S` | the card's state, JSON (below), sent on every change |
+| worker | `K` | u32: frames played or dropped since the last `K`; the core keeps at most 100 ms on its way |
+| worker | `C` | a command from the card, plain text (below) |
+
+## Card state (`S`)
+
+UTF-8 JSON, at most 2000 bytes; long names are cut by the core at a character boundary.
+
+```json
+{"v":1,"signed_in":true,"track":"spotify:track:id","title":"...","artist":"...","album":"...",
+ "cover":"/user/data/spot5/shell/cover-0123.jpg","duration":215000,"position":61000,"paused":false,
+ "volume":8,"device":"PS5"}
+```
+
+- `track` is `""` when nothing is loaded. `cover` is `""` until the picture is on the disk. `next` (title and
+  artist) may be added one day; the card shows it when it is there.
+- `position` is right when the line is sent; the card counts on from there while not paused.
+- `volume` is 0 to 10, Spot5's own level.
+
+The script asks with `console.log("[spot5] pull")`; before that call returns, the worker calls
+`__spot5Feed(text)` with the newest state, or `""` when no core is connected.
+
+## Commands (`C`)
+
+The script sends `console.log("[spot5] do <command>")`: `play`, `pause`, `next`, `previous`, `seek <ms>`,
+`volume <0-10>`, `quit` (stop the music and end the core).
+
+## Files
+
+`/data/spot5/shell/` (seen from SceShellUI as `/user/data/spot5/shell/`): `request.bin`, `status.bin`,
+`worker.lock` (held while a worker lives), `loads.bin` (loads that have not proven themselves), icons and covers.
+Logs: `/data/spot5/logs/`.

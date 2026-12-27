@@ -32,6 +32,7 @@
 #include "platform/ps5/system.hpp"
 #include "screens/shell.hpp"
 #include "screens/timezones.hpp"
+#include "service/core_engine.hpp"
 #include "service/cover.hpp"
 #include "service/home.hpp"
 #include "third_party/stb/stb_image.h"
@@ -104,6 +105,7 @@ bool init_certificates()
 {
     sys::log("[APP] quit requested");
     display.close();
+    service::CoreEngine::stop_running(); // "The music stops and the app closes"
     sys::quit();
 }
 
@@ -550,6 +552,13 @@ void App::run()
         if (context.settings_changed)
         {
             context.settings_changed = false;
+            controller.apply(settings);
+            save_at = now + 750000;
+        }
+        // Volume changed in the Control Center; not while it is being changed here.
+        if (const int volume = controller.status().volume; save_at == 0 && volume >= 0 && volume != settings.volume)
+        {
+            settings.volume = volume;
             controller.apply(settings);
             save_at = now + 750000;
         }

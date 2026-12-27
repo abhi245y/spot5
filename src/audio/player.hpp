@@ -1,4 +1,4 @@
-// spot5 - Connects cspot's spirc/TrackPlayer to sceAudioOut.
+// spot5 - Connects cspot's spirc/TrackPlayer to a sound output (audio/sink.hpp).
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // Same contract as cspot's targets/cli/CliPlayer: TrackPlayer pushes 44.1 kHz
@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "audio/resampler.hpp"
+#include "audio/sink.hpp"
 
 namespace cspot
 {
@@ -43,12 +44,12 @@ struct NowPlaying
 class Player
 {
   public:
-    explicit Player(std::shared_ptr<cspot::SpircHandler> handler);
+    Player(std::shared_ptr<cspot::SpircHandler> handler, std::shared_ptr<AudioSink> sink);
     ~Player();
     Player(const Player &) = delete;
     Player &operator=(const Player &) = delete;
 
-    bool ok() const { return handle_ >= 0; }
+    bool ok() const { return started_; }
     NowPlaying now_playing();
 
     // This console's own level (0..10, perceptual: -4 dB per step near the
@@ -76,7 +77,8 @@ class Player
     static void *output_entry(void *self);
 
     std::shared_ptr<cspot::SpircHandler> handler_;
-    int handle_ = -1;
+    std::shared_ptr<AudioSink> sink_;
+    bool started_ = false; // the output thread runs
     pthread_t thread_{};
     std::atomic<bool> running_{true};
 

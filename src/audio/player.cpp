@@ -1,4 +1,4 @@
-// spot5 - Connects cspot's spirc/TrackPlayer to sceAudioOut.
+// spot5 - Connects cspot's spirc/TrackPlayer to a sound output (audio/sink.hpp).
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "audio/player.hpp"
@@ -10,30 +10,17 @@
 #include "Logger.h"
 #include "SpircHandler.h"
 #include "TrackPlayer.h"
-
-extern "C"
-{
-    int sceAudioOutInit(void);
-    int sceAudioOutOpen(int user, int type, int index, unsigned int grain_frames,
-                        unsigned int frequency, unsigned int format);
-    int sceAudioOutOutput(int handle, const void *samples);
-    int sceAudioOutClose(int handle);
-    int sceKernelUsleep(unsigned int microseconds);
-}
+#include "platform/ps5/system.hpp"
 
 namespace
 {
-constexpr int kGrain = 256;                      // frames per sceAudioOutOutput
+constexpr int kGrain = AudioSink::kGrain;
 constexpr std::size_t kCapacity = 4 * 48000 * 2; // 4 s of 48 kHz stereo samples
 } // namespace
 
-Player::Player(std::shared_ptr<cspot::SpircHandler> handler) : handler_(std::move(handler))
+Player::Player(std::shared_ptr<cspot::SpircHandler> handler, std::shared_ptr<AudioSink> sink)
+    : handler_(std::move(handler)), sink_(std::move(sink))
 {
-    sceAudioOutInit();
-    // The console only opens 48 kHz (44.1 kHz is refused), hence the resampler.
-    handle_ = sceAudioOutOpen(0xff, 0, 0, kGrain, 48000, 1 /* S16 stereo */);
-    CSPOT_LOG(info, "sceAudioOutOpen=0x%08x", static_cast<unsigned>(handle_));
-
     handler_->getTrackPlayer()->setDataCallback(
         [this](uint8_t *data, size_t bytes, std::string_view track) {
             return on_data(data, bytes, std::string(track));
@@ -92,28 +79,20 @@ Player::Player(std::shared_ptr<cspot::SpircHandler> handler) : handler_(std::mov
         }
     });
 
-    if (handle_ < 0)
-        return;
     pthread_attr_t attr;
     pthread_attr_init(&attr);
     pthread_attr_setstacksize(&attr, 256 * 1024);
-    if (pthread_create(&thread_, &attr, &Player::output_entry, this) != 0)
-    {
+    started_ = pthread_create(&thread_, &attr, &Player::output_entry, this) == 0;
+    if (!started_)
         CSPOT_LOG(error, "audio output thread failed");
-        sceAudioOutClose(handle_);
-        handle_ = -1;
-    }
     pthread_attr_destroy(&attr);
 }
 
 Player::~Player()
 {
     running_ = false;
-    if (handle_ >= 0)
-    {
+    if (started_)
         pthread_join(thread_, nullptr);
-        sceAudioOutClose(handle_);
-    }
 }
 
 void Player::set_volume(int level, bool follow_phone)
@@ -174,6 +153,7 @@ void Player::clear_locked()
     chunks_.clear();
     buffered_ = 0;
     resampler_ = Resampler(44100, 48000);
+    sink_->flush();
 }
 
 void *Player::output_entry(void *self)
@@ -230,7 +210,7 @@ void Player::output_loop()
             handler_->notifyAudioEnded();
         if (!have)
         {
-            sceKernelUsleep(10000);
+            hui::sys::sleep_us(10000);
             continue;
         }
         // Software volume: the phone's (spirc, 0..65535) unless ignored,
@@ -240,7 +220,6 @@ void Player::output_loop()
         if (gain < 0.9999f)
             for (auto &s : grain)
                 s = static_cast<int16_t>(static_cast<float>(s) * gain);
-        sceAudioOutOutput(handle_, grain);
+        while (running_ && !sink_->write(grain)) {}
     }
-    sceAudioOutOutput(handle_, nullptr);
 }

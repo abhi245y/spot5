@@ -141,10 +141,10 @@ std::string MercurySession::getCountryCode() {
   return this->countryCode;
 }
 
-void MercurySession::handlePacket() {
+void MercurySession::handlePacket(int waitMs) {
   Packet packet = {};
 
-  this->packetQueue.wtpop(packet, 200);
+  this->packetQueue.wtpop(packet, waitMs);
 
   if (executeEstabilishedCallback && this->connectionReadyCallback != nullptr) {
     executeEstabilishedCallback = false;

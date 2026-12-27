@@ -60,6 +60,7 @@ struct Status
     std::string message; // why we are in Error/Reconnecting
     std::string username; // the signed-in account, once connected
     NowPlaying now_playing;
+    int volume = -1; // changed in the Control Center (Background play); -1: unknown
     std::shared_ptr<const screens::HomePage> home; // kept across reconnects
     std::shared_ptr<const screens::PlaylistPage> page;
     std::shared_ptr<const screens::Queue> queue;
@@ -108,6 +109,7 @@ class Controller
     void start_pairing();
     void step_pairing();
     void start_session(std::shared_ptr<cspot::LoginBlob> login);
+    bool check_engine();
     void step_ready();
     void step_reconnecting();
     void set_state(State next, const std::string &message = {});
@@ -135,15 +137,12 @@ class Controller
     std::unique_ptr<service::Session> session_;
     std::unique_ptr<service::Pairing> pairing_; // only in Pairing (and the login after it)
     std::int64_t reconnect_started_ms_ = 0;
-    std::int64_t hold_play_until_ms_ = 0; // after a pairing login: the phone's first play lands paused
+    int core_failures_ = 0;    // Background play: how often the core let us down
+    bool retry_sound_ = false; // Background play was just turned on by hand
     std::int64_t home_asked_ms_ = 0; // last refresh request, to keep calls rare
     std::int64_t artwork_since_ms_ = 0; // launch: when Step::artwork began
     std::int64_t library_asked_ms_ = 0; // last library request, to keep calls rare
     std::string artist_uri_;            // the artist page asked for last
-    // A long context started from Home: tracks not queued yet, added a
-    // window at a time as the queue runs low (dropped if the phone takes over).
-    std::vector<std::string> rest_;
-    std::string rest_context_;
     // Pages and queue (controller thread): track details by URI, and the
     // URIs already asked for (so a row on screen is asked once).
     std::map<std::string, screens::TrackRow> details_;

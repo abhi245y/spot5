@@ -1,0 +1,79 @@
+// spot5 - The engine in the core payload, as the app sees it.
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Passes commands on to helper/core.cpp and keeps the state it last sent. All calls come
+// from the controller's thread. Destroying this leaves the core running: the music goes
+// on, and the next start finds it.
+
+#pragma once
+
+#include <string>
+
+#include "service/engine.hpp"
+
+namespace service
+{
+
+class CoreEngine : public Engine
+{
+  public:
+    // Finds the running core or starts one. nullptr and `error` when there can be none
+    // (no ELF loader, for one).
+    static std::unique_ptr<CoreEngine> open(std::string &error);
+    // Ends a running core, if there is one, and with it the music. Any thread.
+    static void stop_running();
+    ~CoreEngine() override;
+
+    // Signs in, or goes on with the music if the core already is. `login` is a
+    // LoginBlob's JSON. False and `error` (a message for the user) on failure.
+    bool login(const EngineConfig &config, const std::string &login, std::string &error,
+               const Progress &progress);
+
+    void pump(int wait_ms) override;
+    bool connected() const override { return fd_ >= 0 && state_.connected; }
+    Health health() const override;
+    std::string username() const override { return state_.username; }
+    std::string country() const override { return state_.country; }
+    NowPlaying now_playing() override;
+    std::vector<std::string> queue(int &index) const override;
+    int volume() const override { return state_.volume; }
+
+    void set_quality(int quality) override;
+    void set_volume(int level, bool follow_phone) override;
+    void set_card(bool on) override;
+    bool play(const PlayList &list, std::size_t start) override;
+    void seek(std::uint32_t ms) override;
+    bool jump(int index) override;
+    void set_paused(bool paused) override;
+    void next() override;
+    void previous() override;
+    void hold_first_play(std::uint32_t ms) override;
+
+  private:
+    struct State
+    {
+        std::string stage, error, sound, username, country;
+        bool connected = false;
+        int volume = -1;
+        std::vector<std::string> queue;
+        int index = -1;
+        NowPlaying now;
+    };
+
+    CoreEngine() = default;
+    bool greet(); // waits for the core's first message; false if it is not this build's
+    void send(const std::string &command);
+    bool call(std::string command, int timeout_ms); // `command` without its closing brace
+    void handle(const std::string &message);
+    void drop();
+
+    int fd_ = -1;
+    std::string in_, build_;
+    State state_;
+    std::int64_t position_at_us_ = 0; // when state_.now.position_ms was true
+    int next_id_ = 1, reply_id_ = 0;
+    bool reply_ok_ = false;
+    const Progress *progress_ = nullptr; // during login()
+};
+
+} // namespace service

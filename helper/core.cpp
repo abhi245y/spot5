@@ -1,0 +1,544 @@
+// spot5 - Core payload: the music goes on here when a game suspends Spot5.
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Holds the engine (service/engine.hpp), its sound output in SceShellUI (shell_sink.hpp)
+// and the Control Center card's state. Spot5 connects over loopback, sends commands and
+// shows the state this sends back (service/core_protocol.hpp). See shell/README.md.
+//
+// One thread runs everything that touches the engine. A suspended Spot5 keeps its
+// connection but reads nothing: at most one state waits for it, newer ones replace it.
+
+#include <arpa/inet.h>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <signal.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <cerrno>
+#include <cstdio>
+#include <cstdlib>
+#include <deque>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <thread>
+
+#include "BellLogger.h"
+#include "HTTPClient.h"
+#include "LoginBlob.h"
+#include "X509Bundle.h"
+#include "build_id.h"
+#include "nlohmann/json.hpp"
+#include "platform/ps5/system.hpp"
+#include "service/card_state.hpp"
+#include "service/core_protocol.hpp"
+#include "service/engine.hpp"
+#include "shell_sink.hpp"
+
+extern "C"
+{
+    extern const unsigned char spot5_x509_bundle[];
+    extern const unsigned int spot5_x509_bundle_size;
+    int sceKernelSetProcessName(const char *name);
+}
+
+using nlohmann::json;
+using service::Engine;
+using service::LocalEngine;
+
+namespace
+{
+
+constexpr std::int64_t kSecond = 1000000;
+// Ends this long after the last music when Spot5 is not open.
+constexpr std::int64_t kIdleLimit = 600 * kSecond;
+constexpr const char *kShellDir = "/data/spot5/shell"; // SceShellUI sees it under /user
+
+// ---- The connection to Spot5 ----
+
+class AppLink
+{
+  public:
+    bool listen()
+    {
+        server_ = socket(AF_INET, SOCK_STREAM, 0);
+        const int yes = 1;
+        setsockopt(server_, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof yes);
+        sockaddr_in address{};
+        address.sin_len = sizeof address;
+        address.sin_family = AF_INET;
+        address.sin_port = htons(core::kPort);
+        address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        return server_ >= 0 && bind(server_, reinterpret_cast<sockaddr *>(&address), sizeof address) == 0 &&
+               ::listen(server_, 2) == 0;
+    }
+
+    bool connected() const { return fd_ >= 0; }
+
+    // A new connection replaces the old one (Spot5 was started again). True: there is one.
+    bool accept_new()
+    {
+        pollfd entry{server_, POLLIN, 0};
+        if (poll(&entry, 1, 0) <= 0)
+            return false;
+        const int fd = accept(server_, nullptr, nullptr);
+        if (fd < 0)
+            return false;
+        drop();
+        const int on = 1;
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on);
+        fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
+        fd_ = fd;
+        return true;
+    }
+
+    // The next whole command, if one has arrived.
+    bool receive(std::string &message)
+    {
+        while (fd_ >= 0)
+        {
+            bool broken = false;
+            if (core::take_message(in_, message, broken))
+                return true;
+            char bytes[16384];
+            const ssize_t got = broken ? 0 : recv(fd_, bytes, sizeof bytes, 0);
+            if (got > 0)
+                in_.append(bytes, static_cast<std::size_t>(got));
+            else if (got < 0 && (errno == EAGAIN || errno == EINTR))
+                return false;
+            else
+                drop();
+        }
+        return false;
+    }
+
+    void send(const json &message)
+    {
+        if (fd_ < 0)
+            return;
+        // Titles come from outside: a broken character must not end the core.
+        out_ += core::frame(message.dump(-1, ' ', false, json::error_handler_t::replace));
+        write();
+    }
+
+    // Sends what still waits. True: nothing does, so a new state may be sent.
+    bool write()
+    {
+        while (fd_ >= 0 && !out_.empty())
+        {
+            const ssize_t sent = ::send(fd_, out_.data(), out_.size(), 0);
+            if (sent > 0)
+                out_.erase(0, static_cast<std::size_t>(sent));
+            else if (sent < 0 && (errno == EAGAIN || errno == EINTR))
+                return false;
+            else
+                drop();
+        }
+        return fd_ >= 0;
+    }
+
+  private:
+    void drop()
+    {
+        if (fd_ >= 0)
+            close(fd_);
+        fd_ = -1;
+        in_.clear();
+        out_.clear();
+    }
+
+    int server_ = -1, fd_ = -1;
+    std::string in_, out_;
+};
+
+// ---- The card's cover ----
+
+// Downloads covers for the Control Center on its own thread, newest wish first.
+class Covers
+{
+  public:
+    Covers()
+    {
+        std::thread([this] { run(); }).detach(); // ends with the process (_exit)
+    }
+
+    // The picture's path as SceShellUI sees it, or "" until it is there.
+    std::string path(const std::string &url)
+    {
+        std::scoped_lock guard(lock_);
+        if (url != wanted_)
+        {
+            wanted_ = url;
+            tries_ = 0;
+        }
+        return url == ready_url_ ? "/user" + ready_file_ : std::string();
+    }
+
+  private:
+    void run()
+    {
+        std::deque<std::string> kept;
+        for (;; usleep(300 * 1000))
+        {
+            std::string url;
+            {
+                std::scoped_lock guard(lock_);
+                if (wanted_.empty() || wanted_ == ready_url_ || tries_ >= 3)
+                    continue;
+                url = wanted_;
+                ++tries_;
+            }
+            const std::string file = std::string(kShellDir) + "/cover-" +
+                                     std::to_string(std::hash<std::string>{}(url)) + ".jpg";
+            if (!save(url, file))
+                continue;
+            if (std::find(kept.begin(), kept.end(), file) == kept.end())
+                kept.push_back(file);
+            if (kept.size() > 4) // the card may still show the one before
+            {
+                unlink(kept.front().c_str());
+                kept.pop_front();
+            }
+            std::scoped_lock guard(lock_);
+            ready_url_ = url;
+            ready_file_ = file;
+        }
+    }
+
+    static bool save(const std::string &url, const std::string &file)
+    {
+        try
+        {
+            const auto response = bell::HTTPClient::get(url);
+            const auto bytes = response->bytes();
+            if (bytes.size() < 100 || bytes.size() > 4 * 1024 * 1024)
+                return false;
+            const std::string temporary = file + ".tmp";
+            FILE *out = std::fopen(temporary.c_str(), "wb");
+            if (!out)
+                return false;
+            const bool written = std::fwrite(bytes.data(), 1, bytes.size(), out) == bytes.size();
+            return std::fclose(out) == 0 && written && std::rename(temporary.c_str(), file.c_str()) == 0;
+        }
+        catch (const std::exception &e)
+        {
+            hui::sys::log("[CORE] cover: %s", e.what());
+            return false;
+        }
+    }
+
+    std::mutex lock_;
+    std::string wanted_, ready_url_, ready_file_;
+    int tries_ = 0;
+};
+
+// ---- The core ----
+
+class Core
+{
+  public:
+    bool open()
+    {
+        return app_.listen() && sink_->listen();
+    }
+
+    // Until asked to quit, or nobody needs it any more.
+    void run()
+    {
+        std::int64_t busy_us = hui::sys::monotonic_us();
+        while (!quit_)
+        {
+            if (app_.accept_new())
+            {
+                app_.send({{"build", SPOT5_BUILD_ID}});
+                last_state_.clear();
+                hui::sys::log("[CORE] Spot5 connected");
+            }
+            bool asked = false;
+            std::string text;
+            while (!quit_ && app_.receive(text))
+            {
+                asked = true;
+                const json command = json::parse(text, nullptr, false);
+                if (!command.is_object())
+                    continue;
+                bool ok = false;
+                try
+                {
+                    ok = run_command(command);
+                }
+                catch (const std::exception &e) // a field of the wrong type, or cspot's own
+                {
+                    hui::sys::log("[CORE] command failed: %s", e.what());
+                }
+                if (command.contains("id"))
+                    app_.send({{"reply", command["id"]}, {"ok", ok}});
+            }
+            while (sink_->take_command(text))
+            {
+                asked = true;
+                run_card_command(text);
+            }
+
+            if (engine_)
+                engine_->pump(20);
+            else
+                usleep(20 * 1000);
+
+            const std::int64_t now = hui::sys::monotonic_us();
+            if (asked || now - published_us_ > kSecond / 10)
+                publish();
+            if (app_.connected() || (engine_ && !engine_->now_playing().paused))
+                busy_us = now;
+            else if (now - busy_us > kIdleLimit)
+            {
+                hui::sys::log("[CORE] nothing played for ten minutes: ending");
+                break;
+            }
+        }
+        engine_.reset();
+        hui::sys::log("[CORE] end");
+    }
+
+  private:
+    bool run_command(const json &command)
+    {
+        const std::string name = command.value("cmd", std::string());
+        if (name == "login")
+            return login(command);
+        if (name == "quit")
+        {
+            quit_ = true;
+            return true;
+        }
+        if (name == "card")
+        {
+            show_card(command.value("on", true));
+            return true;
+        }
+        if (name == "volume")
+        {
+            volume_ = std::clamp(command.value("level", 10), 0, 10);
+            phone_volume_ = command.value("phone", true);
+            if (engine_)
+                engine_->set_volume(volume_, phone_volume_);
+            return true;
+        }
+        if (!engine_)
+            return false;
+        if (name == "play")
+        {
+            service::PlayList list;
+            list.context_uri = command.value("context", std::string());
+            list.tracks = command.value("tracks", std::vector<std::string>());
+            list.shuffle = command.value("shuffle", false);
+            return engine_->play(list, command.value("index", std::size_t{0}));
+        }
+        if (name == "jump")
+            return engine_->jump(command.value("index", -1));
+        if (name == "seek")
+            engine_->seek(command.value("ms", 0u));
+        else if (name == "pause")
+            engine_->set_paused(command.value("paused", true));
+        else if (name == "next")
+            engine_->next();
+        else if (name == "previous")
+            engine_->previous();
+        else if (name == "quality")
+            engine_->set_quality(command.value("quality", 2));
+        else if (name == "hold")
+            engine_->hold_first_play(command.value("ms", 0u));
+        else
+            return false;
+        return true;
+    }
+
+    // What the Control Center card asks for (shell/README.md).
+    void run_card_command(const std::string &command)
+    {
+        hui::sys::log("[CORE] card: %s", command.c_str());
+        const std::size_t space = command.find(' ');
+        const std::string name = command.substr(0, space);
+        const int value = space == std::string::npos ? 0 : std::atoi(command.c_str() + space);
+        if (name == "quit")
+            quit_ = true;
+        if (!engine_)
+            return;
+        if (name == "play" || name == "pause")
+            engine_->set_paused(name == "pause");
+        else if (name == "next")
+            engine_->next();
+        else if (name == "previous")
+            engine_->previous();
+        else if (name == "seek")
+            engine_->seek(static_cast<std::uint32_t>(std::max(0, value)));
+        else if (name == "volume")
+        {
+            volume_ = std::clamp(value, 0, 10);
+            engine_->set_volume(volume_, phone_volume_);
+        }
+    }
+
+    bool login(const json &command)
+    {
+        service::EngineConfig config;
+        config.client_id = command.value("client_id", std::string());
+        config.device_name = command.value("device_name", std::string("PS5"));
+        config.quality = command.value("quality", 2);
+        config.volume = volume_ = std::clamp(command.value("volume", 10), 0, 10);
+        config.phone_volume = phone_volume_ = command.value("phone_volume", true);
+        show_card(command.value("card", true));
+        if (command.value("retry_sound", false))
+            sink_->reload();
+        auto blob = std::make_shared<cspot::LoginBlob>(config.device_name);
+        blob->loadJson(command.value("login", std::string()));
+
+        // Spot5 was opened again: the music goes on as it is.
+        if (engine_ && engine_->connected() && engine_->username() == blob->username &&
+            config.device_name == device_name_)
+        {
+            hui::sys::log("[CORE] already signed in: going on");
+            engine_->set_quality(config.quality);
+            engine_->set_volume(volume_, phone_volume_);
+            return true;
+        }
+        engine_.reset();
+        error_.clear();
+        std::string error;
+        engine_ = LocalEngine::start(config, blob, sink_, error, [this](Engine::Stage stage) {
+            stage_ = stage == Engine::Stage::connecting ? "connecting" : "starting";
+            publish(); // the app shows the step while this thread is busy
+        });
+        stage_ = engine_ ? "ready" : "error";
+        error_ = error;
+        if (!engine_)
+        {
+            hui::sys::log("[CORE] sign-in failed: %s", error.c_str());
+            publish();
+            return false;
+        }
+        device_name_ = config.device_name;
+        app_.send({{"credentials", engine_->credentials()}});
+        // The app needs the country for Home; it comes in a packet soon after the login.
+        for (const std::int64_t until = hui::sys::monotonic_us() + 5 * kSecond;
+             engine_->country().empty() && hui::sys::monotonic_us() < until;)
+            engine_->pump(100);
+        publish();
+        return true;
+    }
+
+    // The worker looks for this file.
+    static void show_card(bool on)
+    {
+        const std::string off = std::string(kShellDir) + "/off";
+        if (on)
+            unlink(off.c_str());
+        else if (FILE *file = std::fopen(off.c_str(), "w"))
+            std::fclose(file);
+    }
+
+    static const char *name_of(ShellSink::State state)
+    {
+        switch (state)
+        {
+        case ShellSink::State::ready:
+            return "ready";
+        case ShellSink::State::failed:
+            return "failed";
+        case ShellSink::State::outdated:
+            return "outdated";
+        case ShellSink::State::loading:
+            break;
+        }
+        return "loading";
+    }
+
+    // Tells the app and the card what is new.
+    void publish()
+    {
+        const NowPlaying now = engine_ ? engine_->now_playing() : NowPlaying{};
+        const std::int64_t time = hui::sys::monotonic_us();
+        published_us_ = time;
+
+        json state = {{"stage", stage_}, {"error", error_}, {"sound", name_of(sink_->state())}, {"volume", volume_}};
+        if (engine_)
+        {
+            int index = -1;
+            std::vector<std::string> queue = engine_->queue(index);
+            state["username"] = engine_->username();
+            state["country"] = engine_->country();
+            state["connected"] = engine_->connected();
+            state["index"] = index;
+            state["queue"] = std::move(queue);
+            state["now"] = {{"track_id", now.track_id}, {"title", now.title},         {"artist", now.artist},
+                            {"album", now.album},       {"image_url", now.image_url}, {"duration", now.duration_ms},
+                            {"paused", now.paused}};
+        }
+        if (app_.write()) // else Spot5 is suspended or slow: the newest state goes out later
+        {
+            std::string text = state.dump(-1, ' ', false, json::error_handler_t::replace);
+            if (text != last_state_)
+            {
+                last_state_ = std::move(text);
+                app_.send({{"state", std::move(state)}, {"position", now.position_ms}});
+                position_sent_us_ = time;
+            }
+            else if (!now.paused && time - position_sent_us_ > kSecond)
+            {
+                app_.send({{"position", now.position_ms}});
+                position_sent_us_ = time;
+            }
+        }
+
+        service::CardState card;
+        card.signed_in = engine_ != nullptr;
+        card.track = now.track_id;
+        card.title = now.title;
+        card.artist = now.artist;
+        card.album = now.album;
+        card.cover = now.image_url.empty() ? std::string() : covers_.path(now.image_url);
+        card.duration_ms = now.duration_ms;
+        card.position_ms = now.position_ms;
+        card.paused = now.paused;
+        card.volume = volume_;
+        card.device = device_name_;
+        if (card_.changed(card, time))
+            sink_->set_card(service::to_json(card));
+    }
+
+    AppLink app_;
+    std::shared_ptr<ShellSink> sink_ = std::make_shared<ShellSink>();
+    std::unique_ptr<LocalEngine> engine_;
+    Covers covers_;
+    service::CardWatch card_;
+
+    bool quit_ = false;
+    std::string stage_ = "idle", error_, device_name_;
+    int volume_ = 10;
+    bool phone_volume_ = true;
+    std::string last_state_;
+    std::int64_t published_us_ = 0, position_sent_us_ = 0;
+};
+
+} // namespace
+
+int main()
+{
+    sceKernelSetProcessName("spot5-core.elf");
+    signal(SIGPIPE, SIG_IGN);
+    mkdir("/data/spot5", 0755);
+    mkdir(kShellDir, 0755);
+    static Core spotify;
+    // Before the log is opened: a second copy must not take the first one's log away.
+    if (!spotify.open())
+        _exit(1);
+    hui::sys::log("[CORE] start, build %s", SPOT5_BUILD_ID);
+    bell::setDefaultLogger();
+    bell::X509Bundle::init(spot5_x509_bundle, spot5_x509_bundle_size);
+    spotify.run();
+    _exit(0); // detached threads (cspot's, the covers') must not meet destructors
+}

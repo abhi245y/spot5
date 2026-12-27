@@ -34,12 +34,14 @@ namespace
 constexpr const char *kHelper = "/app0/assets/mdns-helper.elf";
 constexpr int kElfLoaderPort = 9021;
 
-bool send_helper(std::string &error)
+} // namespace
+
+bool send_payload(const char *path, std::string &error)
 {
-    const std::string elf = app::read_file(kHelper);
+    const std::string elf = app::read_file(path);
     if (elf.empty())
     {
-        error = std::string("Missing ") + kHelper;
+        error = std::string("Missing ") + path;
         return false;
     }
     const int fd = socket(AF_INET, SOCK_STREAM, 0);
@@ -71,6 +73,9 @@ bool send_helper(std::string &error)
     }
     return true;
 }
+
+namespace
+{
 
 constexpr int kControlPort = 7865; // the helper's lock port
 // A real login is about 1 KB; the helper refuses anything far larger.
@@ -126,7 +131,7 @@ std::unique_ptr<Pairing> Pairing::start(const std::string &device_name, std::str
         error = std::string("Pairing could not start (") + e.what() + ")";
         return nullptr;
     }
-    if (!send_helper(error))
+    if (!send_payload(kHelper, error))
         return nullptr;
     pairing->control_ = open_control();
     const std::string hello = "INFO " + std::to_string(pairing->info_json_.size()) + "\n" + pairing->info_json_;
