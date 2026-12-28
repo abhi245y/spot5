@@ -468,12 +468,16 @@ const std::vector<Beat> &script()
         {0.6f, [](Model &) { g_settings->song_menu = 0; }, action_bit(Action::back)},
         // The same page when it could not be loaded.
         {0.6f, [](Model &m) {
+             if (!m.page)
+                 return; // no fixture
              auto failed = std::make_shared<screens::PlaylistPage>(*m.page);
              failed->tracks.clear();
              failed->error = "Couldn't load it. Try again in a moment.";
              m.page = failed;
          }, 0, "06e3-page-failed"},
         {0.6f, [](Model &m) {
+             if (!m.page || g_rows.empty())
+                 return;
              auto single = std::make_shared<screens::PlaylistPage>(*m.page);
              single->card.title = "Hi Nanna (Original Motion Picture Soundtrack), Side A and Side B";
              single->card.subtitle = "Album \xC2\xB7 Hesham Abdul Wahab and a Name That Goes On, Another Name That Goes On";
@@ -495,6 +499,8 @@ const std::vector<Beat> &script()
         {1.3f, nullptr, action_bit(Action::confirm), "06a1-artist"},
         {0.6f, [](Model &m) {
              g_shown_artist = m.artist;
+             if (!m.artist)
+                 return;
              auto failed = std::make_shared<screens::ArtistPage>();
              failed->card = m.artist->card;
              failed->loading = false;
@@ -730,6 +736,7 @@ int main(int argc, char **argv)
     if (!save::read_file(assets + "/../tests/clip.mp4", &clip))
         return 1;
     g_clip = std::make_shared<const std::string>(std::move(clip));
+    clips.prepare();
     if (!check_clip(clips))
         return 1;
     context.clip = [&clips](const std::shared_ptr<const std::string> &file, bool playing) {

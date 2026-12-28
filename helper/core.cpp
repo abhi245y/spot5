@@ -337,7 +337,8 @@ class Core
         }
         if (name == "card")
         {
-            show_card(command.value("on", true));
+            if (show_card(command.value("on", true)))
+                sink_->allow_load(); // if sign-in could not
             return true;
         }
         if (name == "share")
@@ -472,7 +473,7 @@ class Core
     }
 
     // The loader and the worker look for this file; without it there is no card. False: it could
-    // not be taken away.
+    // not be made or taken away.
     static bool show_card(bool on)
     {
         const std::string name = std::string(kShellDir) + "/card-on";
@@ -480,9 +481,10 @@ class Core
             return unlink(name.c_str()) == 0 || errno == ENOENT;
         mkdir("/data/spot5", 0755);
         mkdir(kShellDir, 0755);
-        if (FILE *file = std::fopen(name.c_str(), "w"))
+        FILE *file = std::fopen(name.c_str(), "w");
+        if (file)
             std::fclose(file);
-        return true;
+        return file != nullptr || access(name.c_str(), F_OK) == 0;
     }
 
     static const char *name_of(ShellSink::State state)

@@ -671,7 +671,9 @@ void Controller::step_browser()
         if (artist->card.uri == artist_uri_)
         {
             std::scoped_lock guard(lock_);
-            const bool waiting = status_.artist && status_.artist->loading; // a second answer changes nothing
+            // A second answer changes nothing, unless it is a page after a failure (opened again).
+            const bool waiting = status_.artist && (status_.artist->loading ||
+                                                    (!status_.artist->error.empty() && artist->error.empty()));
             if (waiting && !artist->error.empty())
             {
                 auto named = std::make_shared<screens::ArtistPage>(*artist);
@@ -699,11 +701,14 @@ void Controller::step_browser()
     // A page's track list, then details as they arrive.
     if (std::optional<service::Resolved> opened = browser.take_opened())
     {
-        if (opened->context_uri == page_.card.uri && page_.loading) // else: another page's, or a second answer
+        // Else: another page's, or a second answer. Tracks after a failure count (opened again).
+        if (opened->context_uri == page_.card.uri &&
+            (page_.loading || (!page_.error.empty() && !opened->tracks.empty())))
         {
             // A song radio's page becomes Spotify's radio playlist (keeping
             // the song's cover and name until the playlist has its own).
-            if (opened->card)
+            // Not when it failed: a retry needs the song.
+            if (opened->card && (radio_seed_.empty() || !opened->tracks.empty()))
             {
                 screens::Card card = *opened->card;
                 if (card.title.empty())
@@ -726,7 +731,8 @@ void Controller::step_browser()
                 else
                     set_notice("Couldn't start playback");
             }
-            radio_seed_.clear();
+            if (!page_uris_.empty()) // else: a second answer may still bring the radio
+                radio_seed_.clear();
         }
     }
     if (std::vector<screens::TrackRow> rows = browser.take_described(); !rows.empty())
@@ -891,6 +897,7 @@ void Controller::handle_request(const screens::Request &request)
     case Kind::home:
         stop_waiting_for_page();
         visits_.clear();
+        radio_seed_.clear();
         break;
     case Kind::lyrics:
         if (settings_.lyrics && !request.uris.empty())

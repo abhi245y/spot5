@@ -797,12 +797,13 @@ void Browser::fetch_library()
 
 void Browser::fetch_lyrics(const service::lyrics::Song &song)
 {
-    static std::atomic<std::int64_t> quiet_until{0}; // a service asked for less (HTTP 429)
+    static std::atomic<std::int64_t> quiet_lrclib{0}, quiet_lastwave{0}; // one asked for less (HTTP 429)
     auto found = std::make_shared<screens::Lyrics>();
     found->uri = song.uri;
     found->loading = false;
     // 200 and 404 are answers; anything else leaves the question open.
     const auto ask = [&](const std::string &url, auto read) {
+        auto &quiet_until = url.find("//lrclib.net/") != std::string::npos ? quiet_lrclib : quiet_lastwave;
         if (!lyrics_allowed_ || now_ms() < quiet_until)
         {
             found->failed = true;

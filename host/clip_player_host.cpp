@@ -70,10 +70,10 @@ extern "C"
         return 0;
     }
     int sceVideodec2ReleaseComputeQueue(void *) { return 0; }
-    int sceVideodec2QueryDecoderMemoryInfo(const ConfigInfo *, MemoryInfo *m)
+    int sceVideodec2QueryDecoderMemoryInfo(const ConfigInfo *c, MemoryInfo *m)
     {
         m->cpu_size = m->gpu_size = m->cpu_gpu_size = 1 << 16;
-        m->max_frame_size = 128 * 128 * 3 / 2;
+        m->max_frame_size = std::max(128 * 128, c->max_width * c->max_height) * 3 / 2;
         return 0;
     }
     int sceVideodec2CreateDecoder(const ConfigInfo *, const MemoryInfo *, void **decoder)

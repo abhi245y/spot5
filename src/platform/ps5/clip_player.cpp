@@ -398,7 +398,7 @@ struct ClipPlayer::State
         file = broken;
     }
 
-    // Once: about 60 ms.
+    // Once.
     void prepare()
     {
         if (module == -1)
@@ -508,7 +508,21 @@ ClipPlayer::~ClipPlayer() = default; // the app ends with it
 
 void ClipPlayer::prepare()
 {
-    s_->prepare();
+    State &s = *s_;
+    s.prepare();
+    if (s.unusable || s.playable)
+        return;
+    // The first decoder and the first picture take longer than all later ones: a black one, never shown.
+    const std::int64_t began = sys::monotonic_us();
+    constexpr std::uint32_t w = 720, h = 1280;
+    if (s.decoder.open({w, h, w, h}, w, h, 1 << 20) && s.target.create(w, h, 1))
+    {
+        std::memset(s.decoder.frames.at, 0, std::size_t(w) * h * 3 / 2);
+        s.ready = {static_cast<const std::uint8_t *>(s.decoder.frames.at), w, h};
+        s.draw();
+    }
+    s.close();
+    sys::log("[CLIP] ready after %lld ms", static_cast<long long>((sys::monotonic_us() - began) / 1000));
 }
 
 ClipPlayer::Shown ClipPlayer::show(const std::shared_ptr<const std::string> &file, bool playing)
