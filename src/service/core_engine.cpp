@@ -224,6 +224,7 @@ void CoreEngine::handle(const std::string &text)
             next.volume = from.value("volume", -1);
             next.phone_volume = from.value("phone_volume", 65535);
             next.queue = from.value("queue", std::vector<std::string>());
+            next.context = from.value("context", std::string());
             next.index = from.value("index", -1);
             const json now = from.value("now", json::object());
             next.now.track_id = now.value("track_id", std::string());

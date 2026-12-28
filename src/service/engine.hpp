@@ -94,6 +94,8 @@ class Engine
     virtual int phone_volume() const = 0; // 0..65535
     // The queued track URIs and the playing position (-1: none).
     virtual std::vector<std::string> queue(int &index) const = 0;
+    // The playlist, album, artist... they come from (a URI; can be empty).
+    virtual std::string queue_context() const = 0;
 
     // Quality applies from the next track, volume at once.
     virtual void set_quality(int quality) = 0;
@@ -139,6 +141,7 @@ class LocalEngine : public Engine
     std::optional<cspot::TrackFailure> take_failure() override { return player_->take_failure(); }
     int phone_volume() const override { return player_->phone_volume(); }
     std::vector<std::string> queue(int &index) const override;
+    std::string queue_context() const override;
     void set_quality(int quality) override;
     void set_volume(int level, bool follow_phone) override;
     void set_share(bool on) override { note_.set_on(on); }

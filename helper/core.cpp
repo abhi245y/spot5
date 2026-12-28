@@ -505,6 +505,7 @@ class Core
             state["connected"] = engine_->connected();
             state["index"] = index;
             state["queue"] = std::move(queue);
+            state["context"] = engine_->queue_context();
             state["now"] = {{"track_id", now.track_id}, {"title", now.title},         {"artist", now.artist},
                             {"album", now.album},       {"image_url", now.image_url}, {"duration", now.duration_ms},
                             {"paused", now.paused}};

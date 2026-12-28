@@ -596,6 +596,7 @@ void Controller::step_browser()
     {
         std::scoped_lock guard(lock_);
         status_.home = std::move(page);
+        queue_dirty_ = true; // it can name the list that plays
     }
     if (std::optional<service::Resolved> resolved = browser.take_resolved())
     {
@@ -618,6 +619,7 @@ void Controller::step_browser()
     {
         std::scoped_lock guard(lock_);
         status_.library = std::move(library);
+        queue_dirty_ = true; // as above
         status_.library_loading = false;
         status_.library_failed = false;
     }
@@ -929,13 +931,19 @@ void Controller::publish_page()
 }
 
 // Now Playing's queue: a window around the playing track, rebuilt when the
-// queue moves or details arrive.
+// queue moves, or details or list names arrive.
 void Controller::step_queue()
 {
     int index = -1;
     std::vector<std::string> uris = session_->engine().queue(index);
-    if (index == queue_index_ && uris == queue_uris_ && !queue_dirty_)
+    std::string context = session_->engine().queue_context();
+    if (index == queue_index_ && uris == queue_uris_ && context == queue_context_ && !queue_dirty_)
         return;
+    if (context != queue_context_)
+        queue_from_.clear();
+    queue_context_ = std::move(context);
+    if (queue_from_.empty()) // kept: the page it was started from may be gone later
+        queue_from_ = title_of(queue_context_);
     queue_index_ = index;
     queue_uris_ = std::move(uris);
     queue_dirty_ = false;
@@ -952,6 +960,7 @@ void Controller::step_queue()
             queue->tracks.push_back(found != details_.end() ? found->second : screens::TrackRow{uri});
         }
         queue->playing = index - queue->first;
+        queue->from = queue_from_;
     }
     std::scoped_lock guard(lock_);
     status_.queue = queue->tracks.empty() ? nullptr : std::move(queue);
@@ -1015,14 +1024,29 @@ void Controller::step_busy()
 // A card's title from the open page or Home (for the busy pill).
 std::string Controller::title_of(const std::string &uri)
 {
-    if (uri == page_.card.uri)
+    if (uri.empty())
+        return {};
+    // Liked Songs has a URI of its own on Home, in the Library and when it plays.
+    const std::string user = session_ ? session_->engine().username() : std::string();
+    const auto playable = [&user](const std::string &from) {
+        return service::library::playable_uri(service::home::playable_uri(from, user), user);
+    };
+    const std::string wanted = playable(uri);
+    const auto is = [&](const screens::Card &card) { return playable(card.uri) == wanted; };
+    if (is(page_.card))
         return page_.card.title;
-    const std::shared_ptr<const screens::HomePage> home = status().home;
-    if (home)
-        for (const screens::Shelf &shelf : home->shelves)
+    const auto known = status();
+    if (known.artist && is(known.artist->card))
+        return known.artist->card.title;
+    if (known.home)
+        for (const screens::Shelf &shelf : known.home->shelves)
             for (const screens::Card &card : shelf.cards)
-                if (card.uri == uri)
+                if (is(card))
                     return card.title;
+    if (known.library)
+        for (const screens::LibraryItem &item : known.library->items)
+            if (is(item.card))
+                return item.card.title;
     return {};
 }
 
