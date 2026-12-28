@@ -102,6 +102,24 @@ int bell::X509Bundle::crtVerifyCallback(void* buf, mbedtls_x509_crt* crt,
 
   BELL_LOG(debug, TAG, "%d certificates in bundle", s_crt_bundle.num_certs);
 
+  // spot5: some servers send a trusted root itself, signed once more by an
+  // older root that is no longer in the bundle (GTS Root R4 by GlobalSign Root
+  // CA). The same name with the same key is that root: the chain ends here.
+  // Never for the server's own certificate (depth 0).
+  for (int i = 0; depth > 0 && i < s_crt_bundle.num_certs; i++) {
+    const uint8_t* root = s_crt_bundle.crts[i];
+    const size_t root_name_len = root[0] << 8 | root[1];
+    const size_t root_key_len = root[2] << 8 | root[3];
+    if (child->subject_raw.len == root_name_len &&
+        child->pk_raw.len == root_key_len &&
+        memcmp(child->subject_raw.p, root + CRT_HEADER_OFFSET, root_name_len) == 0 &&
+        memcmp(child->pk_raw.p, root + CRT_HEADER_OFFSET + root_name_len, root_key_len) == 0) {
+      BELL_LOG(info, TAG, "A trusted root, signed by another one");
+      *flags = 0;
+      return 0;
+    }
+  }
+
   size_t name_len = 0;
   const uint8_t* crt_name;
 
