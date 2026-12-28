@@ -425,7 +425,8 @@ class NowPlaying final : public Screen
             {
                 // The queue's row has the album and artist links; the track alone has none.
                 TrackRow song;
-                if (playing >= 0 && playing < rows)
+                // Its details may still be on their way; the track's own title is there.
+                if (playing >= 0 && playing < rows && !queue_ptr_->tracks[static_cast<std::size_t>(playing)].title.empty())
                     song = queue_ptr_->tracks[static_cast<std::size_t>(playing)];
                 else
                 {
