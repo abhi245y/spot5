@@ -279,7 +279,7 @@ void answer_pull() {
     std::size_t n;
     {
         MailLock lock;
-        n = g_state_size;
+        n = g_off.load() ? 0 : g_state_size; // off without a reload: a menu that is still there goes idle
         std::memcpy(line, g_state, n);
     }
     // EvalScript cuts scripts with multi-byte characters short, so send bytes as \xNN.
@@ -301,7 +301,10 @@ void console_log_detour(void* message, int level, void* error, void* userarg) {
         char buf[512]{};
         if (read_mono_string(message, buf, sizeof buf)) {
             if (std::strcmp(buf, "[spot5] pull") == 0) return answer_pull();
-            if (std::strncmp(buf, "[spot5] do ", 11) == 0) return queue_command(buf + 11);
+            if (std::strncmp(buf, "[spot5] do ", 11) == 0) {
+                if (!g_off.load()) queue_command(buf + 11);
+                return;
+            }
             if (std::strncmp(buf, "[spot5]", 7) == 0) {
                 log_line("JS: %s", buf);
                 if (std::strncmp(buf, "[spot5] panel active", 20) == 0) publish_status(State::Reloaded); // panel.js's last line
@@ -626,7 +629,7 @@ extern "C" void* elf_main(void*) {
     std::uint64_t looked = 0;
     for (;;) {
         // The card turned off or on in Settings: the Control Center alone starts again.
-        if (can_switch && g_req.card && now_ms() - looked > 2000) {
+        if (can_switch && g_req.card && g_status.state != State::Failed && now_ms() - looked > 2000) {
             looked = now_ms();
             const bool off = access(on_path, F_OK) != 0;
             if (g_off.exchange(off) != off) {

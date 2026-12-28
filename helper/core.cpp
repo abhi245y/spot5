@@ -228,6 +228,8 @@ class Covers
         try
         {
             const auto response = bell::HTTPClient::get(url);
+            if (response->contentLength() > 4 * 1024 * 1024) // bytes() would allocate it all first
+                return false;
             const auto bytes = response->bytes();
             if (bytes.size() < 100 || bytes.size() > 4 * 1024 * 1024)
                 return false;

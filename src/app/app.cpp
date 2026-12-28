@@ -512,6 +512,8 @@ void App::run()
     screens::Context context{fonts, settings};
     context.art = [&card_art](const std::string &url) { return card_art.get(url); };
     ps5::ClipPlayer clips;
+    if (settings.canvas)
+        clips.prepare();
     context.clip = [&clips](const std::shared_ptr<const std::string> &file, bool playing) {
         const ps5::ClipPlayer::Shown now = clips.show(file, playing);
         return screens::Clip{now.texture, static_cast<float>(now.w), static_cast<float>(now.h)};

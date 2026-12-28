@@ -20,6 +20,7 @@
 #include "LoginBlob.h"
 #include "app/config.hpp"
 #include "platform/ps5/system.hpp"
+#include "service/elf_loader.hpp"
 
 namespace service
 {
@@ -32,7 +33,6 @@ namespace
 // which advertises us and answers the phone, and talks to us over the
 // control link below.
 constexpr const char *kHelper = "/app0/assets/mdns-helper.elf";
-constexpr int kElfLoaderPort = 9021;
 
 } // namespace
 
@@ -44,35 +44,17 @@ bool send_payload(const char *path, std::string &error)
         error = std::string("Missing ") + path;
         return false;
     }
-    const int fd = socket(AF_INET, SOCK_STREAM, 0);
-    sockaddr_in loader{};
-    loader.sin_len = sizeof(loader);
-    loader.sin_family = AF_INET;
-    loader.sin_port = htons(kElfLoaderPort);
-    loader.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    if (fd < 0 || connect(fd, reinterpret_cast<sockaddr *>(&loader), sizeof(loader)) != 0)
+    bool listens = false;
+    if (send_to_loader(elf.data(), elf.size(), listens))
+        return true;
+    if (!listens)
     {
-        if (fd >= 0)
-            close(fd);
-        hui::sys::log("[APP] pairing: nothing listens on port %d (error %d)", kElfLoaderPort, errno);
-        error = "Pairing needs the ELF loader. Load it again, then try again.";
-        return false;
+        hui::sys::log("[APP] nothing listens on port 9021 (error %d)", errno);
+        error = "Spot5 needs the ELF loader. Load it again, then try again.";
     }
-    size_t sent = 0;
-    while (sent < elf.size())
-    {
-        const ssize_t now = send(fd, elf.data() + sent, elf.size() - sent, 0);
-        if (now <= 0)
-            break;
-        sent += static_cast<size_t>(now);
-    }
-    close(fd); // end of file: elfldr starts the helper
-    if (sent != elf.size())
-    {
-        error = "Could not hand the pairing helper to the ELF loader";
-        return false;
-    }
-    return true;
+    else
+        error = "Could not hand a helper to the ELF loader";
+    return false;
 }
 
 namespace

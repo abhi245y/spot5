@@ -1,7 +1,8 @@
-// spot5 - Checks what the core payload says to the app and to the worker in SceShellUI.
+// spot5 - Checks what the core payload says to the app and to the worker in SceShellUI,
+// and that the app reads its settings.
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// c++ -std=c++20 -Isrc -Ishell/src -I<bell>/external/nlohmann_json/include tests/shell_link_test.cpp
+// c++ -std=c++20 -Isrc -Ishell/src -I<bell>/external/nlohmann_json/include tests/shell_link_test.cpp src/app/config.cpp
 
 #undef NDEBUG
 #include <cassert>
@@ -9,6 +10,7 @@
 #include <string>
 #include <vector>
 
+#include "app/config.hpp"
 #include "link.hpp"
 #include "service/card_state.hpp"
 #include "service/core_protocol.hpp"
@@ -107,6 +109,10 @@ void card_lines()
     card.artist = card.album = card.device = card.title;
     card.cover = "/user/data/spot5/shell/cover-18446744073709551615.jpg";
     assert(service::to_json(card).size() <= shell_link::kMaxState);
+    card.title = card.artist = card.album = card.device = std::string(1000, '\x01');
+    assert(service::to_json(card).size() <= shell_link::kMaxState);
+    card.artist = card.album = card.device = std::string(1000, '\xff'); // not UTF-8
+    assert(service::to_json(card).size() <= shell_link::kMaxState);
     card.title.clear();
     for (int i = 0; i < 200; ++i)
         card.title += "\xE3\x81\x82"; // a three-byte letter: never cut in two
@@ -126,6 +132,16 @@ void card_lines()
     assert(!watch.changed(card, 900000000)); // paused: time stands still
 }
 
+void settings_of_a_wrong_type()
+{
+    const std::string path = "build/tests/settings.json";
+    assert(app::write_file(path, R"({"background":null,"card":"false","volume":false,"song_menu":0.9,"timezone":7,"quality":1})"));
+    const screens::Settings read = app::load_settings(path), usual;
+    assert(read.background == usual.background && read.card == usual.card && read.volume == usual.volume);
+    assert(read.song_menu == usual.song_menu && read.timezone == usual.timezone);
+    assert(read.quality == 1); // the good ones still count
+}
+
 } // namespace
 
 int main()
@@ -134,5 +150,6 @@ int main()
     ring_keeps_every_frame();
     messages_split_and_join();
     card_lines();
+    settings_of_a_wrong_type();
     std::puts("shell_link_test: ok");
 }

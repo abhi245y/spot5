@@ -17,6 +17,7 @@
 
 #include "../shell/src/link.hpp"
 #include "platform/ps5/system.hpp"
+#include "service/elf_loader.hpp"
 
 extern "C"
 {
@@ -27,7 +28,6 @@ extern "C"
 namespace
 {
 
-constexpr int kElfLoaderPort = 9021;
 // Loads that have not proven themselves, counted by the loader before each one and
 // cleared here once a worker stayed: a load that takes the home screen down is tried
 // twice, not for ever, also across restarts of the core.
@@ -106,13 +106,12 @@ void ShellSink::reload()
 // Sends the loader to elfldr, which starts it.
 void ShellSink::load_worker()
 {
-    const int fd = socket(AF_INET, SOCK_STREAM, 0);
-    const sockaddr_in address = loopback(kElfLoaderPort);
-    const bool sent = fd >= 0 && connect(fd, reinterpret_cast<const sockaddr *>(&address), sizeof address) == 0 &&
-                      send_all(fd, spot5_shell_elf, spot5_shell_elf_size);
-    if (fd >= 0)
-        close(fd); // end of file: elfldr starts it
-    hui::sys::log("[SHELL] loader %s (try %d, unproven %d)", sent ? "sent" : "not sent: no ELF loader on 9021",
+    bool listens = false;
+    const bool sent = service::send_to_loader(spot5_shell_elf, spot5_shell_elf_size, listens);
+    hui::sys::log("[SHELL] loader %s (try %d, unproven %d)",
+                  sent      ? "sent"
+                  : listens ? "not sent: the ELF loader stopped reading"
+                            : "not sent: no ELF loader on 9021",
                   tries_, unproven_loads());
 }
 

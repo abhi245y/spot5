@@ -17,6 +17,7 @@ for name in "$@"; do
     library | search) sources+=(src/service/library.cpp) ;;
     home) sources+=(src/service/home.cpp) ;;
     lyrics) sources+=(src/service/lyrics.cpp) ;;
+    shell_link) sources+=(src/app/config.cpp) ;;
     now_note)
         sources+=(src/service/now_note.cpp)
         flags+=(-Ithird_party/cspot/cspot/include)

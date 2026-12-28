@@ -133,6 +133,9 @@ void Controller::apply(const screens::Settings &settings)
 {
     std::scoped_lock guard(lock_);
     pending_settings_ = settings;
+    // The app must not take the old level back while this waits for a busy controller.
+    if (status_.volume >= 0)
+        status_.volume = settings.volume;
 }
 
 void Controller::request(const screens::Request &request)
@@ -1175,7 +1178,7 @@ void Controller::publish_now_playing()
         hui::sys::log("[APP] %s: %s - %s", now.paused ? "paused" : "playing", now.artist.c_str(),
                       now.title.c_str());
     status_.now_playing = now;
-    status_.volume = session_->engine().volume();
+    status_.volume = pending_settings_ ? pending_settings_->volume : session_->engine().volume();
     // A notice that stays is about playback having stopped.
     if (status_.notice_stays && !now.paused)
     {

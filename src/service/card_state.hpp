@@ -31,22 +31,24 @@ inline std::string cut(const std::string &text, std::size_t limit)
 }
 
 // At most 2000 bytes (shell_link::kMaxState): JSON can double a text of quotes, hence the
-// low limits for the names. Paths and ids are ours and short.
-inline std::string to_json(const CardState &card)
+// low limits for the names. Paths and ids are ours and short. Control characters grow six
+// times and broken UTF-8 three: then the names get half as long until the line fits.
+inline std::string to_json(const CardState &card, std::size_t share = 1)
 {
     const nlohmann::json line = {{"v", 1},
                                  {"signed_in", card.signed_in},
                                  {"track", card.track},
-                                 {"title", cut(card.title, 240)},
-                                 {"artist", cut(card.artist, 200)},
-                                 {"album", cut(card.album, 200)},
+                                 {"title", cut(card.title, 240 / share)},
+                                 {"artist", cut(card.artist, 200 / share)},
+                                 {"album", cut(card.album, 200 / share)},
                                  {"cover", card.cover},
                                  {"duration", card.duration_ms},
                                  {"position", card.position_ms},
                                  {"paused", card.paused},
                                  {"volume", card.volume},
-                                 {"device", cut(card.device, 60)}};
-    return line.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+                                 {"device", cut(card.device, 60 / share)}};
+    std::string text = line.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+    return text.size() <= 2000 || share > 240 ? text : to_json(card, share * 2);
 }
 
 // Says when the card needs a new line: something changed, or a second of music went by (a

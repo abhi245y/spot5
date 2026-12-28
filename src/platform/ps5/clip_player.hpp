@@ -22,6 +22,8 @@ class ClipPlayer
 
     ClipPlayer();
     ~ClipPlayer();
+    // Loads what the first clip needs, so that it starts without a hitch. Optional.
+    void prepare();
     // Every frame while the clip is to be seen: goes on with it, or starts it if it is another file.
     // Null ends it.
     Shown show(const std::shared_ptr<const std::string> &file, bool playing);

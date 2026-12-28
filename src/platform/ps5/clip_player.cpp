@@ -398,9 +398,9 @@ struct ClipPlayer::State
         file = broken;
     }
 
-    bool open()
+    // Once: about 60 ms.
+    void prepare()
     {
-        const std::int64_t began = sys::monotonic_us();
         if (module == -1)
         {
             module = sceSysmoduleLoadModule(0xCF); // libSceVideodec2
@@ -414,6 +414,12 @@ struct ClipPlayer::State
                 unusable = true;
             sys::log("[CLIP] video library: 0x%08x", static_cast<unsigned>(module));
         }
+    }
+
+    bool open()
+    {
+        const std::int64_t began = sys::monotonic_us();
+        prepare();
         if (unusable)
             return false;
         if (!service::mp4::read(*file, clip))
@@ -499,6 +505,11 @@ struct ClipPlayer::State
 
 ClipPlayer::ClipPlayer() : s_(std::make_unique<State>()) {}
 ClipPlayer::~ClipPlayer() = default; // the app ends with it
+
+void ClipPlayer::prepare()
+{
+    s_->prepare();
+}
 
 ClipPlayer::Shown ClipPlayer::show(const std::shared_ptr<const std::string> &file, bool playing)
 {
