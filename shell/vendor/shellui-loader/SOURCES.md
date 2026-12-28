@@ -21,7 +21,7 @@ call on the stopped thread's LWP id, clears TF/DF/NT/RF/AC in RFLAGS for the sta
 attempts both the FP and the general-register restore, and reports through
 `registers_restored` whether SceShellUI may be resumed; `pt.c`/`pt.h` track whether
 registers are still dirty; `stable_shellui_injector.cpp` and `stable_elfldr_bridge.c` keep
-the target stopped when restoration is not confirmed.
+the target stopped when restoration is not confirmed (since 2026-12-28 they end it instead).
 
 Local changes for release review R8-4 / R8-5 (2026-12-01): `pt.c`/`pt.h` and
 `remote_call.cpp` enforce a single 20 s wall-clock budget per remote call/syscall, poll
@@ -49,3 +49,17 @@ map an optional RWX trampoline page and publish it before the renderer thread st
 function entry. The instruction decoder can also describe relative branches and RIP-relative operands
 for `hook.hpp` to move; without that argument it still rejects them. It also reads the SSE moves and
 `xorps`/`xorpd` that some entries hold.
+
+Local changes after a frozen home screen (2026-12-28): a signal for any thread of SceShellUI stops
+the whole process while it is traced. `pt.c`/`pt.h` took such a stop for a failed step and waited
+for another one that never came. `pt_wait_trap` now passes signals for other threads on at once and
+keeps one for the borrowed thread until its registers are back (`pt_take_kept`); a crash of the
+borrowed thread counts as a failure of our call. `pt_confirm_stop` recognises a target that is
+stopped already. When the state cannot be proven, `stable_shellui_injector.cpp` ends SceShellUI, and
+the system starts a new one. `pt_trouble` gives the loaders' logs the signals and the failed step.
+`pt.c` asks once which thread it borrows and sends every register request and step to that thread: a
+request to the process reaches whichever thread stopped last. It marks `rbx` for a system call and
+tries again when the thread went on with its own registers. Should a firmware refuse PT_SETSTEP, it
+steps with PT_STEP as before, and the log says `step=old`.
+`stable_elfldr_bridge.c` keeps SceShellUI stopped while it prepares the image, about 0.3 s for the
+whole load, in place of letting it run on and stopping it a second time.

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # spot5 - Builds and runs the sign-in host tests (code_login_test.cpp,
-# token_login_test.cpp). Needs `make deps` once (for the mbedTLS sources).
+# token_login_test.cpp, tls_trust_test.cpp). Needs `make deps` once (for the mbedTLS sources).
 # SPDX-License-Identifier: GPL-3.0-or-later
 set -euo pipefail
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
@@ -56,7 +56,7 @@ done
 ar rcs "$out/libunder-test.a" "${objects[@]}"
 
 # -UNDEBUG: the checks are asserts.
-for test in code_login_test token_login_test; do
+for test in tls_trust_test code_login_test token_login_test; do
     "$cxx" -std=c++20 -O1 -Wall -Wextra -UNDEBUG "${defines[@]}" "${includes[@]}" "$root/tests/$test.cpp" \
         "$out/libunder-test.a" "$out/libmbedtls-threads.a" -lpthread -o "$out/$test"
     timeout 120 "$out/$test"

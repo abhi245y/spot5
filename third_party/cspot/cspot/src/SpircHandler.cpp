@@ -170,6 +170,11 @@ void SpircHandler::appendToContext(const std::vector<std::string>& trackUris) {
   this->notify();
 }
 
+void SpircHandler::cutContext(size_t end) {
+  trackQueue->cutTracks(end);
+  this->notify();
+}
+
 void SpircHandler::notifyAudioEnded() {
   playbackState->updatePositionMs(0);
   notify();

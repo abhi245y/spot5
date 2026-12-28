@@ -33,7 +33,7 @@ APP_INCLUDE_PATHS := src build/generated $(OPENGL_SDK)/include \
 	.deps/src/libwebp-1.4.0/src .deps/src/harfbuzz-11.2.1/src
 APP_STATIC_ARCHIVES := build/deps/libbell.a build/deps/libmbedtls.a build/deps/libwebpdec.a build/deps/libharfbuzz.a \
 	.deps/ps5-opengl/libps5opengl-group.a
-APP_IMPORT_STUBS := $(OPENGL_SDK)/lib/libSceAgc.so $(OPENGL_SDK)/lib/libSceAgcDriver.so
+APP_IMPORT_STUBS := $(OPENGL_SDK)/lib/libSceAgc.so $(OPENGL_SDK)/lib/libSceAgcDriver.so build/stubs/libSceVideodec2.so
 
 export PS5_CLANG USE_CCACHE PS5_HOST FTP_PORT PS5_FTP_USER PS5_FTP_PASSWORD DEPLOY_DRY_RUN
 export APP_DEFINITIONS APP_INCLUDE_PATHS APP_STATIC_ARCHIVES APP_IMPORT_STUBS
@@ -43,7 +43,14 @@ export APP_DEFINITIONS APP_INCLUDE_PATHS APP_STATIC_ARCHIVES APP_IMPORT_STUBS
 SDK_READY := .deps/native/ps5-payload-sdk/bin/prospero-clang
 $(SDK_READY):
 	@bash tools/setup-native-dependencies.sh
-app: build/deps/libbell.a opengl helper core
+# The SDK has no stub for the video decoder: one empty function for each call we make, under the module's name.
+# Only these: a name the firmware lacks would keep the app from loading.
+build/stubs/libSceVideodec2.so: Makefile | $(SDK_READY)
+	@mkdir -p $(@D)
+	@for call in QueryComputeMemoryInfo AllocateComputeQueue ReleaseComputeQueue QueryDecoderMemoryInfo \
+		CreateDecoder DeleteDecoder Reset Decode Flush; do echo "void sceVideodec2$$call(void) {}"; done > $(@:.so=.c)
+	@$(SDK_READY) -shared -nostdlib -nodefaultlibs -fPIC -Wl,-soname,libSceVideodec2.sprx -o $@ $(@:.so=.c)
+app: build/deps/libbell.a opengl helper core build/stubs/libSceVideodec2.so
 	@bash tools/build.sh
 # The mDNS helper payload (sent to elfldr while pairing): payload SDK, plain C.
 MDNSSVC := $(BELL)/external/mdnssvc
@@ -75,7 +82,7 @@ shell: | $(PAYLOAD_SDK_READY)
 # The app and the core tell by this whether they are of the same build.
 build/generated/build_id.h: FORCE
 	@mkdir -p $(@D)
-	@echo "#define SPOT5_BUILD_ID \"$$(find $(CSPOT_DIRS) src helper shell/src shell/scripts shell/assets -type f | LC_ALL=C sort | xargs cat | sha256sum | cut -c1-12)\"" > $@.new
+	@echo "#define SPOT5_BUILD_ID \"$$(find $(CSPOT_DIRS) src helper shell/src shell/scripts shell/assets shell/vendor $(wildcard shell/tools/*.py) shell/Makefile Makefile assets/x509_bundle.bin -type f | LC_ALL=C sort | xargs cat | sha256sum | cut -c1-12)\"" > $@.new
 	@cmp -s $@.new $@ || cp $@.new $@
 build/generated/shell_elf.c: shell
 	@mkdir -p $(@D)

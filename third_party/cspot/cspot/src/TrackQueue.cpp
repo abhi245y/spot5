@@ -342,7 +342,9 @@ void QueuedTrack::stepLoadCDNUrl(const std::string& accessKey) {
       throw std::runtime_error("The reply is not JSON");
     }
     for (auto& url : jsonResult["cdnurl"]) {
-      cdnUrls.push_back(url.get<std::string>());
+      if (url.is_string() && cdnUrls.size() < 8) {  // one try each
+        cdnUrls.push_back(url.get<std::string>());
+      }
     }
 #endif
 
@@ -508,6 +510,7 @@ std::shared_ptr<QueuedTrack> TrackQueue::consumeTrack(
   if (prevTrack == nullptr) {
     offset = 0;
 
+    consumed = preloadedTracks[0];
     return preloadedTracks[0];
   }
 
@@ -534,6 +537,7 @@ std::shared_ptr<QueuedTrack> TrackQueue::consumeTrack(
   }
 
   // Return the current track
+  consumed = preloadedTracks[offset];
   return preloadedTracks[offset];
 }
 
@@ -725,6 +729,56 @@ TrackQueue::Reached TrackQueue::notifyTrackReached(
 void TrackQueue::appendTracks(const std::vector<TrackReference>& tracks) {
   std::scoped_lock lock(tracksMutex);
   currentTracks.insert(currentTracks.end(), tracks.begin(), tracks.end());
+  // spot5: only a track that becomes READY queues the next. One that was the
+  // last may be READY already.
+  if (!preloadedTracks.empty() && preloadedTracks.size() < MAX_TRACKS_PRELOAD &&
+      preloadedTracks.back()->state == QueuedTrack::State::READY) {
+    queueNextTrack(preloadedTracks.size());
+  }
+}
+
+void TrackQueue::cutTracks(size_t end) {
+  std::scoped_lock lock(tracksMutex);
+  if (currentTracksIndex < 0) {
+    return;
+  }
+  size_t kept = 1;
+  const auto taken = std::find(preloadedTracks.begin(), preloadedTracks.end(),
+                               consumed.lock());
+  if (taken != preloadedTracks.end()) {
+    kept = taken - preloadedTracks.begin() + 1;
+  }
+  end = std::max(end, currentTracksIndex + kept);
+  while (preloadedTracks.size() > 1 &&
+         currentTracksIndex + preloadedTracks.size() > end) {
+    preloadedTracks.pop_back();
+  }
+  if (currentTracks.size() > end) {
+    currentTracks.resize(end);
+  }
+}
+
+size_t TrackQueue::trimPlayed(size_t history) {
+  std::scoped_lock lock(tracksMutex);
+  if (currentTracksIndex < 0 || currentTracksIndex >= currentTracks.size() ||
+      static_cast<size_t>(currentTracksIndex) <= 2 * history) {
+    return 0;
+  }
+  const size_t gone = currentTracksIndex - history;
+  currentTracks.erase(currentTracks.begin(), currentTracks.begin() + gone);
+  currentTracksIndex -= gone;
+  if (haltedIndex >= 0) {
+    haltedIndex = std::max(0, haltedIndex - static_cast<int>(gone));
+  }
+  playbackState->innerFrame.state.playing_track_index = currentTracksIndex;
+  return gone;
+}
+
+unsigned TrackQueue::loads(size_t& size, int& index) {
+  std::scoped_lock lock(tracksMutex);
+  size = currentTracks.size();
+  index = currentTracksIndex;
+  return loadCount;
 }
 
 size_t TrackQueue::tracksRemaining() {
@@ -788,6 +842,7 @@ bool TrackQueue::updateTracks(uint32_t requestedPosition, bool initial) {
   std::scoped_lock lock(tracksMutex);
   bool cleared = true;
   haltedIndex = -1;
+  ++loadCount;
 
   // Copy requested track list
   currentTracks = playbackState->remoteTracks;

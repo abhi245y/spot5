@@ -24,6 +24,7 @@ namespace
 // rest follow as the queue runs low.
 constexpr std::size_t kQueueWindow = 100;
 constexpr std::size_t kQueueLowWater = 10;
+constexpr std::size_t kQueueHistory = 50; // songs that were played stay for Previous and the phone
 
 // A 16-byte Spotify id as its base62 URI part (phones may send ids only).
 std::string base62(std::vector<std::uint8_t> number)
@@ -88,6 +89,7 @@ std::unique_ptr<LocalEngine> LocalEngine::start(const EngineConfig &config,
         return nullptr;
     }
     engine->player_->set_volume(config.volume, config.phone_volume);
+    engine->repeat_ = config.repeat;
     engine->note_.set_path(note_path);
     engine->note_.set_on(config.share);
     if (config.hold_ms > 0)
@@ -130,6 +132,42 @@ void LocalEngine::pump(int wait_ms)
             hold_until_us_ = 0;
         }
     }
+
+    // Repeat (service/list_loop.hpp).
+    const auto tracks = handler_->getTrackQueue();
+    ListLoop::Queue state;
+    state.load = tracks->loads(state.size, state.index);
+    if (!loop_.knows(state)) // before anything is trimmed
+    {
+        int index = 0;
+        std::vector<std::string> uris = queue(index);
+        std::erase(uris, "");
+        loop_.started(std::move(uris), state.load);
+    }
+    if (again_load_ != 0 && again_load_ != state.load)
+    {
+        rest_.clear(); // a phone changed the queue: its songs count now
+        again_load_ = 0;
+    }
+    if (tracks->tracksRemaining() <= kQueueLowWater)
+    {
+        loop_.trimmed(tracks->trimPlayed(kQueueHistory));
+        tracks->loads(state.size, state.index);
+    }
+    if (repeat_ && rest_.empty() && loop_.due(state))
+    {
+        rest_ = loop_.tracks();
+        again_load_ = state.load;
+        rest_context_ = handler_->contextUri();
+        hui::sys::log("[APP] repeat: the list comes again");
+    }
+    if (!repeat_ && repeating_)
+        if (const std::size_t end = loop_.cut(state); end > 0)
+        {
+            rest_.clear();
+            handler_->cutContext(end);
+        }
+    repeating_ = repeat_;
 
     // Queue more of a long list before it runs dry.
     if (rest_.empty() || handler_->getTrackQueue()->tracksRemaining() > kQueueLowWater)
@@ -181,8 +219,12 @@ bool LocalEngine::play(const PlayList &list, std::size_t start)
     const auto end = begin + std::min<std::ptrdiff_t>(kQueueWindow, list.tracks.end() - begin);
     rest_.assign(end, list.tracks.end());
     rest_context_ = list.context_uri;
-    return handler_->loadContext(list.context_uri, {begin, end}, static_cast<std::uint32_t>(std::min<std::size_t>(start, 20)),
-                                 list.shuffle);
+    again_load_ = 0;
+    const bool loaded = handler_->loadContext(list.context_uri, {begin, end},
+                                              static_cast<std::uint32_t>(std::min<std::size_t>(start, 20)), list.shuffle);
+    ListLoop::Queue state;
+    loop_.started(list.tracks, handler_->getTrackQueue()->loads(state.size, state.index));
+    return loaded;
 }
 
 void LocalEngine::seek(std::uint32_t ms)

@@ -1,6 +1,6 @@
 # The song note
 
-With **Settings › Account › Song note for Dcord** on, Spot5 keeps the playing song in a small
+With **Settings › Account › Song note** on, Spot5 keeps the playing song in a small
 JSON file for other homebrew on the same console. It is off by default. Reading is all others
 can do: Spot5 takes no commands from the file.
 

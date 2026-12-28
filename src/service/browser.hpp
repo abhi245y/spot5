@@ -87,6 +87,11 @@ class Browser
     void artist(const std::string &uri);
     // A track's lyrics (take_lyrics()).
     void lyrics(lyrics::Song song);
+    // Off: no new request to the lyrics services; one on its way at that moment still ends.
+    // For every session and from any thread: it counts at once, however busy the controller is.
+    static void allow_lyrics(bool on);
+    // A track's Canvas (take_canvas()).
+    void canvas(const std::string &uri);
     // Search (take_search()). It goes ahead of everything queued, and
     // replaces a search still waiting.
     void search(const std::string &query);
@@ -104,6 +109,7 @@ class Browser
     std::string take_notice();
     std::shared_ptr<const screens::ArtistPage> take_artist();
     std::shared_ptr<const screens::Lyrics> take_lyrics();
+    std::shared_ptr<const screens::Canvas> take_canvas();
     std::shared_ptr<const screens::SearchPage> take_search();
     long long library_fetched_ms();
     // A fetch is running or waiting (searches not counted).
@@ -114,10 +120,10 @@ class Browser
   private:
     struct Job
     {
-        enum class Kind { refresh, resolve, open, describe, library, artist, lyrics, search } kind = Kind::refresh;
+        enum class Kind { refresh, resolve, open, describe, library, artist, lyrics, canvas, search } kind = Kind::refresh;
         bool forget = false;                // refresh
         screens::PlayRequest play;          // resolve
-        std::string uri;                    // open (a track's URI for radio), artist; search: the words
+        std::string uri;                    // open (a track's URI for radio), artist, canvas; search: the words
         service::lyrics::Song song;         // lyrics
         bool radio = false;                 // open: the song radio of `uri`
         std::vector<std::string> uris;      // describe
@@ -152,6 +158,7 @@ class Browser
     void fetch_library();
     void fetch_artist(const std::string &uri);
     void fetch_lyrics(const service::lyrics::Song &song);
+    void fetch_canvas(const std::string &uri);
     void fetch_search(const std::string &query);
 
     std::shared_ptr<cspot::Context> ctx_;
@@ -177,9 +184,12 @@ class Browser
     std::vector<screens::TrackRow> described_;
     std::shared_ptr<const screens::Library> library_;
     std::shared_ptr<const screens::ArtistPage> artist_;
+    static inline std::atomic<bool> lyrics_allowed_{false};
     std::shared_ptr<const screens::Lyrics> lyrics_;
+    std::shared_ptr<const screens::Canvas> canvas_;
     std::shared_ptr<const screens::SearchPage> search_;
     long long library_fetched_ms_ = 0;
+    std::size_t library_shown_ = 0; // worker thread only: items of a first load that show already
     screens::Library library_kept_; // worker thread only: the last library, for its wide art
     std::string notice_;            // under lock_ (take_notice)
     // Worker thread only: operation ids from web-player-ids.json (saved, so

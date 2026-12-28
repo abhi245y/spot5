@@ -159,6 +159,7 @@ bool CoreEngine::login(const EngineConfig &config, const std::string &login, std
                     {"phone_volume", config.phone_volume},
                     {"card", config.card},
                     {"share", config.share},
+                    {"repeat", config.repeat},
                     {"retry_sound", config.retry_sound},
                     {"hold_ms", config.hold_ms}};
     std::string text = command.dump(-1, ' ', false, json::error_handler_t::replace);
@@ -234,6 +235,8 @@ void CoreEngine::handle(const std::string &text)
             next.now.image_url = now.value("image_url", std::string());
             next.now.duration_ms = now.value("duration", 0u);
             next.now.paused = now.value("paused", true);
+            if (next.volume == asked_volume_)
+                asked_volume_ = -1;
             const bool new_stage = next.stage != state_.stage;
             state_ = std::move(next);
             if (progress_ && new_stage && (state_.stage == "connecting" || state_.stage == "starting"))
@@ -311,9 +314,16 @@ void CoreEngine::set_quality(int quality)
     send(json{{"cmd", "quality"}, {"quality", quality}}.dump());
 }
 
+// A state from before the user's change must not bring the old level back.
+int CoreEngine::volume() const
+{
+    return asked_volume_ >= 0 && hui::sys::monotonic_us() < asked_until_us_ ? asked_volume_ : state_.volume;
+}
+
 void CoreEngine::set_volume(int level, bool follow_phone)
 {
-    state_.volume = level; // until the core says so itself
+    asked_volume_ = level;
+    asked_until_us_ = hui::sys::monotonic_us() + 6 * 1000000; // a playback call can hold the core for five seconds
     send(json{{"cmd", "volume"}, {"level", level}, {"phone", follow_phone}}.dump());
 }
 
@@ -325,6 +335,11 @@ void CoreEngine::set_card(bool on)
 void CoreEngine::set_share(bool on)
 {
     send(json{{"cmd", "share"}, {"on", on}}.dump());
+}
+
+void CoreEngine::set_repeat(bool on)
+{
+    send(json{{"cmd", "repeat"}, {"on", on}}.dump());
 }
 
 bool CoreEngine::play(const PlayList &list, std::size_t start)

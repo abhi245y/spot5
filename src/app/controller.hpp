@@ -68,6 +68,7 @@ struct Status
     std::shared_ptr<const screens::PlaylistPage> page;
     std::shared_ptr<const screens::Queue> queue;
     std::shared_ptr<const screens::Lyrics> lyrics;
+    std::shared_ptr<const screens::Canvas> canvas;
     std::shared_ptr<const screens::Library> library; // kept across reconnects
     bool library_loading = false;
     bool library_failed = false; // the last try brought nothing
@@ -166,6 +167,7 @@ class Controller
     std::string artist_uri_;            // the artist page asked for last
     std::string search_query_;          // the search asked for last
     // Recent searches, changed and saved (controller thread).
+    int row_now(int index, const std::string &uri);
     void set_recent_searches(std::vector<std::string> recent);
     // Pages and queue (controller thread): track details by URI, and the
     // URIs already asked for (so a row on screen is asked once).

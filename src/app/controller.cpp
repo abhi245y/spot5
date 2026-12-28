@@ -131,8 +131,12 @@ void Controller::send(Command command)
 
 void Controller::apply(const screens::Settings &settings)
 {
+    service::Browser::allow_lyrics(settings.lyrics);
     std::scoped_lock guard(lock_);
     pending_settings_ = settings;
+    // The app must not take the old level back while this waits for a busy controller.
+    if (status_.volume >= 0)
+        status_.volume = settings.volume;
 }
 
 void Controller::request(const screens::Request &request)
@@ -241,8 +245,13 @@ void Controller::handle_commands()
             std::remove(paths::kLibrary.c_str());
             set_recent_searches({});
             search_query_.clear();
+            page_ = {};
+            page_uris_.clear();
+            visits_.clear();
             {
                 std::scoped_lock guard(lock_);
+                requests_.clear(); // asked for with that account
+                status_.page = nullptr;
                 status_.search = nullptr;
                 status_.home = nullptr;
                 status_.library = nullptr;
@@ -283,6 +292,7 @@ void Controller::handle_commands()
                 session_->browser().forget_library();
             {
                 std::scoped_lock guard(lock_);
+                std::erase_if(requests_, [](const screens::Request &request) { return request.kind == screens::Request::Kind::remember_search; });
                 status_.library = nullptr;
                 status_.artist = nullptr;
             }
@@ -314,6 +324,16 @@ void Controller::apply_settings()
     const bool rezoned = next->timezone != settings_.timezone;
     const bool moved = !first && next->background != settings_.background;
     settings_ = *next;
+    if (!settings_.lyrics)
+    {
+        std::scoped_lock guard(lock_);
+        status_.lyrics = nullptr;
+    }
+    if (!settings_.canvas)
+    {
+        std::scoped_lock guard(lock_);
+        status_.canvas = nullptr;
+    }
     if (moved) // chosen by hand: try again, whatever happened before
     {
         core_failures_ = 0;
@@ -334,6 +354,7 @@ void Controller::apply_settings()
         session_->browser().set_timezone(timezone()); // the next Home refresh uses it
     session_->engine().set_card(settings_.card);
     session_->engine().set_share(settings_.share);
+    session_->engine().set_repeat(settings_.repeat);
     if (renamed || moved)
     {
         // The name is part of the Connect identity: reconnect under it. Background play
@@ -474,6 +495,11 @@ void Controller::start_session(std::shared_ptr<cspot::LoginBlob> login, std::uin
     for (int attempt = 1;; ++attempt)
     {
         error.clear();
+        {
+            std::scoped_lock guard(lock_);
+            if (status_.lyrics && status_.lyrics->loading)
+                status_.lyrics = nullptr; // the old session took that request with it
+        }
         session_ = service::Session::start(config, settings_, timezone(), login, background, retry_sound_, hold_ms, error,
                                            [this](service::Engine::Stage stage) {
                                                set_step(stage == service::Engine::Stage::connecting
@@ -618,9 +644,9 @@ void Controller::step_browser()
     if (auto library = browser.take_library())
     {
         std::scoped_lock guard(lock_);
+        status_.library_loading = library->partial;
         status_.library = std::move(library);
         queue_dirty_ = true; // as above
-        status_.library_loading = false;
         status_.library_failed = false;
     }
     if (auto lyrics = browser.take_lyrics())
@@ -628,6 +654,12 @@ void Controller::step_browser()
         std::scoped_lock guard(lock_);
         if (status_.lyrics && status_.lyrics->uri == lyrics->uri) // else the song has changed
             status_.lyrics = std::move(lyrics);
+    }
+    if (auto canvas = browser.take_canvas())
+    {
+        std::scoped_lock guard(lock_);
+        if (settings_.canvas) // else: switched off meanwhile
+            status_.canvas = std::move(canvas);
     }
     if (auto found = browser.take_search(); found && found->query == search_query_) // else: older words
     {
@@ -639,7 +671,9 @@ void Controller::step_browser()
         if (artist->card.uri == artist_uri_)
         {
             std::scoped_lock guard(lock_);
-            const bool waiting = status_.artist && status_.artist->loading; // a second answer changes nothing
+            // A second answer changes nothing, unless it is a page after a failure (opened again).
+            const bool waiting = status_.artist && (status_.artist->loading ||
+                                                    (!status_.artist->error.empty() && artist->error.empty()));
             if (waiting && !artist->error.empty())
             {
                 auto named = std::make_shared<screens::ArtistPage>(*artist);
@@ -667,11 +701,14 @@ void Controller::step_browser()
     // A page's track list, then details as they arrive.
     if (std::optional<service::Resolved> opened = browser.take_opened())
     {
-        if (opened->context_uri == page_.card.uri && page_.loading) // else: another page's, or a second answer
+        // Else: another page's, or a second answer. Tracks after a failure count (opened again).
+        if (opened->context_uri == page_.card.uri &&
+            (page_.loading || (!page_.error.empty() && !opened->tracks.empty())))
         {
             // A song radio's page becomes Spotify's radio playlist (keeping
             // the song's cover and name until the playlist has its own).
-            if (opened->card)
+            // Not when it failed: a retry needs the song.
+            if (opened->card && (radio_seed_.empty() || !opened->tracks.empty()))
             {
                 screens::Card card = *opened->card;
                 if (card.title.empty())
@@ -694,7 +731,8 @@ void Controller::step_browser()
                 else
                     set_notice("Couldn't start playback");
             }
-            radio_seed_.clear();
+            if (!page_uris_.empty()) // else: a second answer may still bring the radio
+                radio_seed_.clear();
         }
     }
     if (std::vector<screens::TrackRow> rows = browser.take_described(); !rows.empty())
@@ -859,9 +897,10 @@ void Controller::handle_request(const screens::Request &request)
     case Kind::home:
         stop_waiting_for_page();
         visits_.clear();
+        radio_seed_.clear();
         break;
     case Kind::lyrics:
-        if (!request.uris.empty())
+        if (settings_.lyrics && !request.uris.empty())
         {
             auto waiting = std::make_shared<screens::Lyrics>();
             waiting->uri = request.uris.front();
@@ -878,6 +917,10 @@ void Controller::handle_request(const screens::Request &request)
                         found->second.duration_ms};
             browser.lyrics(std::move(song));
         }
+        break;
+    case Kind::canvas:
+        if (settings_.canvas && !request.uris.empty())
+            browser.canvas(request.uris.front());
         break;
     case Kind::search:
         search_query_ = request.query;
@@ -907,18 +950,30 @@ void Controller::handle_request(const screens::Request &request)
         session_->engine().seek(request.ms);
         break;
     case Kind::jump:
-        if (request.index >= 0 && request.index < static_cast<int>(queue_uris_.size()))
+        if (request.uris.empty())
+            break;
         {
-            const auto found = details_.find(queue_uris_[static_cast<std::size_t>(request.index)]);
+            const auto found = details_.find(request.uris.front());
             set_busy(found != details_.end() ? "Jumping to " + found->second.title : std::string("Jumping"),
                      Until::track_change);
         }
-        if (!session_->engine().jump(request.index))
+        if (!session_->engine().jump(row_now(request.index, request.uris.front())))
             set_notice("That track is no longer in the queue");
         else if (not_premium())
             set_notice(kPremiumNeeded);
         break;
     }
+}
+
+// Where the row shown at `index` is in the queue now: played songs leave it at the front. -1: gone.
+int Controller::row_now(int index, const std::string &uri)
+{
+    int playing = 0;
+    const std::vector<std::string> now = session_->engine().queue(playing);
+    for (int row = std::min(index, static_cast<int>(now.size()) - 1); row >= 0; --row)
+        if (now[static_cast<std::size_t>(row)] == uri)
+            return row;
+    return -1;
 }
 
 void Controller::set_recent_searches(std::vector<std::string> recent)
@@ -1135,7 +1190,7 @@ void Controller::publish_now_playing()
         hui::sys::log("[APP] %s: %s - %s", now.paused ? "paused" : "playing", now.artist.c_str(),
                       now.title.c_str());
     status_.now_playing = now;
-    status_.volume = session_->engine().volume();
+    status_.volume = pending_settings_ ? pending_settings_->volume : session_->engine().volume();
     // A notice that stays is about playback having stopped.
     if (status_.notice_stays && !now.paused)
     {

@@ -39,6 +39,7 @@ std::unique_ptr<Session> Session::start(const app::Config &config, const screens
     engine_config.phone_volume = settings.phone_volume;
     engine_config.card = settings.card;
     engine_config.share = settings.share;
+    engine_config.repeat = settings.repeat;
     engine_config.retry_sound = retry_sound;
     engine_config.hold_ms = hold_ms;
 

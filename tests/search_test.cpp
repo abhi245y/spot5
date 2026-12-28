@@ -10,6 +10,7 @@
 #include <sstream>
 
 #include "service/library.hpp"
+#include "service/reply_json.hpp"
 
 using namespace service;
 
@@ -18,6 +19,12 @@ int main()
     std::ifstream file("tests/search-reply.json");
     std::stringstream text;
     text << file.rdbuf();
+
+    // Nested without end: must not use up the stack.
+    screens::SearchPage deep;
+    assert(!library::parse_search(R"({"data":{"searchV2":{"extra":)" + std::string(200000, '[') + std::string(200000, ']') + "}}}", deep));
+    // Brackets inside a text do not count, also behind an escaped quote.
+    assert(service::parse_reply(R"(["\\\"[[", ")" + std::string(100, '{') + "\"]").size() == 2);
 
     screens::SearchPage page;
     assert(library::parse_search(text.str(), page));

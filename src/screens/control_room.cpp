@@ -89,6 +89,7 @@ enum class Field : std::uint8_t
     background,
     card,
     lyrics,
+    canvas,
     share,
     device_name,
     account,
@@ -138,11 +139,11 @@ constexpr Row kPlaybackRows[] = {
      Field::volume},
     {"Phone controls volume", "The volume buttons on your phone also turn this console up and down.",
      Kind::toggle, Field::phone_volume},
-    {"Background play", "Keeps the music playing in games and after you close Spot5. Needs the ELF loader. Spot5 reconnects when you change this.",
+    {"Background play", "Music goes on in games and after you close Spot5. Needs an ELF loader. A change stops the song.",
      Kind::toggle, Field::background},
-    {"Control Center card", "With Background play on, press the PS button once to see and control the music.",
+    {"Control Center card", "With Background play on, press PS for music controls. Not there? Restart the PS5.",
      Kind::toggle, Field::card},
-    {"Lyrics", "Shows the words beside the cover. Sends the song's title, artist, album and length to LRCLIB and Lastwave Lyrics, two free services.",
+    {"Lyrics", "Sends title, artist, length and album to LRCLIB; Lastwave Lyrics may get all but album.",
      Kind::toggle, Field::lyrics},
 };
 constexpr Row kDeviceRows[] = {
@@ -155,7 +156,7 @@ constexpr Row kAccountRows[] = {
     {"Signed in as", "The Spotify account this console plays for.", Kind::info, Field::account},
     {"Forget this login", "Deletes the saved login from this console. You will need to sign in again.",
      Kind::action, Field::forget},
-    {"Song note for Dcord", "Keeps a small note of the current song on this console for Dcord. No Dcord version shows it yet.",
+    {"Song note", "Keeps a small note of the current song on this console, for other apps to show.",
      Kind::toggle, Field::share},
 };
 constexpr Row kDisplayRows[] = {
@@ -163,6 +164,8 @@ constexpr Row kDisplayRows[] = {
      Kind::stepper, Field::resolution},
     {"Reduce motion", "Replaces slides, zooms and overshoot with short fades.", Kind::toggle,
      Field::reduce_motion},
+    {"Canvas", "Plays the short Spotify video some songs have as their cover. Off while Reduce motion is on.",
+     Kind::toggle, Field::canvas},
     {"Song menu", "How Options on a song opens its menu: a panel from the right edge, or a pop-up at the song.",
      Kind::stepper, Field::song_menu},
 };
@@ -173,7 +176,7 @@ constexpr Row kAboutRows[] = {
      Kind::action, Field::reset},
 };
 constexpr Row kQuitRows[] = {
-    {"Quit Spot5", "The music stops and the app closes. The PS button can also close it.",
+    {"Quit Spot5", "The music stops and the app closes.",
      Kind::action, Field::quit},
 };
 
@@ -183,7 +186,7 @@ constexpr Category kCategories[] = {
     {"Playback", "Sound quality and how loud this console plays.", kPlaybackRows, 6},
     {"Device", "How this console shows up in Spotify, and its local time.", kDeviceRows, 2},
     {"Account", "Who is signed in, and what other apps may see.", kAccountRows, 3},
-    {"Display", "How sharp and how calm the interface is, and how menus open.", kDisplayRows, 3},
+    {"Display", "How sharp and how calm the interface is, and how menus open.", kDisplayRows, 4},
     {"About", "What this app is built from, its saved data, and the way back to its defaults.", kAboutRows, 2},
     {"Quit", "Close the app.", kQuitRows, 1},
 };
@@ -446,6 +449,8 @@ class ControlRoom final : public Screen
             return s.card ? 1 : 0;
         case Field::lyrics:
             return s.lyrics ? 1 : 0;
+        case Field::canvas:
+            return s.canvas ? 1 : 0;
         case Field::share:
             return s.share ? 1 : 0;
         case Field::reduce_motion:
@@ -495,6 +500,9 @@ class ControlRoom final : public Screen
             break;
         case Field::lyrics:
             s.lyrics = next != 0;
+            break;
+        case Field::canvas:
+            s.canvas = next != 0;
             break;
         case Field::share:
             s.share = next != 0;
@@ -979,7 +987,7 @@ class ControlRoom final : public Screen
         const float note_in = tween::stagger(age_, 8, 0.07f, 0.5f);
         list.push_opacity(note_in);
         list.circle(kMargin + 6, 866, 4, kAccent);
-        ui::paragraph(list, context_.fonts.regular, "Changes apply at once and are saved for you.",
+        ui::paragraph(list, context_.fonts.regular, "Settings are saved. A few apply later, as noted.",
                       kMargin + 24, 874, 22, kRailW - 40, 32, kInk.with_alpha(0.55f), 2);
         list.pop_opacity();
     }
@@ -1345,11 +1353,11 @@ class ControlRoom final : public Screen
     {
         const Rect card = draw_card(list, 3, dy, "WITH REDUCE MOTION ON");
         const float on = tween::clamp01(control(Field::reduce_motion).level.value);
-        // Two columns: the card is short under Display's three rows.
+        // Two columns: the card is short under Display's four rows.
         for (int i = 0; i < 4; ++i)
         {
             const float x = card.x + kRowPad + as_float(i % 2) * card.w * 0.5f;
-            const float y = card.y + 100 + as_float(i / 2) * 48;
+            const float y = card.y + 80 + as_float(i / 2) * 38;
             list.circle(x + 6, y - 9, 5, gfx::mix(kInk.with_alpha(0.3f), kAccent, on));
             ui::text(list, context_.fonts.regular, kMotionNotes[i], x + 30, y, 25,
                      kInk.with_alpha(0.68f + 0.26f * on));
@@ -1564,8 +1572,7 @@ class ControlRoom final : public Screen
             : shown == Ask::reset
                 ? "Every option on these pages goes back to how it was when the app first started, "
                   "time zone included."
-                : "The music stops and the app closes. You can also close it any time with the PS "
-                  "button.";
+                : "The music stops and the app closes.";
         const char *yes = shown == Ask::forget  ? "Forget"
                           : shown == Ask::clear ? "Clear"
                           : shown == Ask::reset ? "Reset"

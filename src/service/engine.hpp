@@ -18,6 +18,7 @@
 
 #include "TrackFailure.h"
 #include "audio/player.hpp"
+#include "service/list_loop.hpp"
 #include "service/now_note.hpp"
 
 namespace cspot
@@ -47,6 +48,7 @@ struct EngineConfig
     bool phone_volume = true;  // Settings::phone_volume
     bool card = true;          // Settings::card (Background play only)
     bool share = false;        // Settings::share
+    bool repeat = false;       // Settings::repeat
     bool retry_sound = false;  // load the sound output again even if that failed before
     // After pairing: picking this console on the phone also moves the phone's music here,
     // playing. For this long the first such play arrives paused instead (Play continues it).
@@ -106,6 +108,8 @@ class Engine
     virtual void set_card(bool) {}
     // The note about the playing song for other homebrew (service/now_note.hpp), on or off.
     virtual void set_share(bool on) = 0;
+    // A list that ends starts again.
+    virtual void set_repeat(bool on) = 0;
 
     // Starts a track list on this console, as a phone would.
     virtual bool play(const PlayList &list, std::size_t start) = 0;
@@ -145,6 +149,7 @@ class LocalEngine : public Engine
     void set_quality(int quality) override;
     void set_volume(int level, bool follow_phone) override;
     void set_share(bool on) override { note_.set_on(on); }
+    void set_repeat(bool on) override { repeat_ = on; } // pump() does it
     bool play(const PlayList &list, std::size_t start) override;
     void seek(std::uint32_t ms) override;
     bool jump(int index) override;
@@ -163,6 +168,9 @@ class LocalEngine : public Engine
     // Tracks of the playing list that are not queued yet, and the list they belong to.
     std::vector<std::string> rest_;
     std::string rest_context_;
+    ListLoop loop_;
+    bool repeat_ = false, repeating_ = false;
+    unsigned again_load_ = 0; // the queue that rest_ repeats; 0: rest_ is a list's first time
     std::int64_t hold_until_us_ = 0;
 };
 

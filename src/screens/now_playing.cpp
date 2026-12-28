@@ -93,9 +93,10 @@ enum Control
     kPrevious,
     kPlay,
     kNext,
+    kRepeat,
     kControls,
 };
-constexpr float kControlOffset[kControls] = {-114.0f, 0.0f, 114.0f};
+constexpr float kControlOffset[kControls] = {-114.0f, 0.0f, 114.0f, 214.0f};
 
 
 // A triangle pointing left (dir -1) or right (dir 1): three thick lines, so
@@ -134,6 +135,9 @@ class NowPlaying final : public Screen
     {
         age_ = 0.0f;
         swap_.running = false; // the cover it was sliding out may be gone by now
+        clip_ = {};            // and so may the picture of the clip
+        lyrics_asked_.clear(); // a failed search for them is tried again
+        canvas_in_.snap(0.0f);
     }
 
     void update(const Model &model, const InputFrame &input, float dt, ui::Feedback &feedback,
@@ -162,6 +166,7 @@ class NowPlaying final : public Screen
             // The cover may already be here (the track started while another
             // screen was showing): then it is simply visible.
             art_in_.snap(model.track.art ? 1.0f : 0.0f);
+            canvas_in_.snap(0.0f); // the still cover slides out
             travel_ = next_travel_;
             next_travel_ = 1.0f;
         }
@@ -181,6 +186,7 @@ class NowPlaying final : public Screen
         playing_ = !model.paused;
         queue_ptr_ = model.queue.get();
         update_lyrics(model, dt);
+        update_canvas(model, dt);
         // While a seek is on its way, show where it goes, not where the
         // session still is.
         const float session = static_cast<float>(model.position_ms) / 1000.0f;
@@ -385,6 +391,11 @@ class NowPlaying final : public Screen
             next_travel_ = 1.0f;
             commands.push_back(Command::next);
             break;
+        case kRepeat:
+            context_.settings.repeat = !context_.settings.repeat;
+            context_.settings_changed = true;
+            feedback.play(audio::Cue::toggle, context_.settings.repeat ? 1.0f : 0.9f, pan);
+            break;
         default:
             break;
         }
@@ -419,7 +430,8 @@ class NowPlaying final : public Screen
             {
                 // The queue's row has the album and artist links; the track alone has none.
                 TrackRow song;
-                if (playing >= 0 && playing < rows)
+                // Its details may still be on their way; the track's own title is there.
+                if (playing >= 0 && playing < rows && !queue_ptr_->tracks[static_cast<std::size_t>(playing)].title.empty())
                     song = queue_ptr_->tracks[static_cast<std::size_t>(playing)];
                 else
                 {
@@ -558,6 +570,7 @@ class NowPlaying final : public Screen
             Request request;
             request.kind = Request::Kind::jump;
             request.index = queue_ptr_->first + queue_row_index_;
+            request.uris.push_back(queue_ptr_->tracks[static_cast<std::size_t>(queue_row_index_)].uri);
             context_.requests.push_back(request);
             next_travel_ = queue_row_index_ >= playing_row() ? 1.0f : -1.0f;
             feedback.play(audio::Cue::select, 1.0f, 0.4f);
@@ -593,10 +606,11 @@ class NowPlaying final : public Screen
     // Queue rows on screen without details yet: ask once.
     void ask_for_details()
     {
-        if (side() != Side::queue)
+        if (side() == Side::none || !queue_ptr_)
             return;
-        const int first = std::max(0, static_cast<int>(queue_scroll_.offset() / kQueueRow) - 1);
-        const int last = std::min(static_cast<int>(queue_ptr_->tracks.size()), first + 16);
+        const bool words = side() == Side::lyrics; // then only the playing song counts
+        const int first = std::max(0, words ? playing_row() : static_cast<int>(queue_scroll_.offset() / kQueueRow) - 1);
+        const int last = std::min(static_cast<int>(queue_ptr_->tracks.size()), first + (words ? 1 : 16));
         Request request;
         request.kind = Request::Kind::describe;
         for (int i = first; i < last; ++i)
@@ -625,15 +639,26 @@ class NowPlaying final : public Screen
         const std::string uri = playing >= 0 && playing < static_cast<int>(queue_ptr_->tracks.size())
                                     ? queue_ptr_->tracks[static_cast<std::size_t>(playing)].uri
                                     : std::string();
-        if (side() == Side::lyrics && context_.settings.lyrics && !uri.empty() && uri != lyrics_asked_)
+        lyrics_age_ = uri == lyrics_uri_ ? lyrics_age_ + dt : 0.0f;
+        lyrics_uri_ = uri;
+        // They are asked for by title: wait until the row has it, but not forever. Once more if
+        // nobody took the request (a new session, or the setting was off in between).
+        const bool titled = !uri.empty() && !queue_ptr_->tracks[static_cast<std::size_t>(playing)].title.empty();
+        const bool ready = uri != lyrics_asked_ ? titled || (!uri.empty() && lyrics_age_ > 12.0f)
+                                                : (titled && lyrics_untitled_ && model.lyrics && !model.lyrics->loading) ||
+                                                      (!uri.empty() && !model.lyrics && lyrics_age_ > 1.0f);
+        if (side() == Side::lyrics && context_.settings.lyrics && ready)
         {
             lyrics_asked_ = uri;
+            lyrics_untitled_ = !titled; // its title can still come
+            lyrics_age_ = 0.0f;
             Request request;
             request.kind = Request::Kind::lyrics;
             request.uris.push_back(uri);
             context_.requests.push_back(request);
         }
-        const std::shared_ptr<const Lyrics> lyrics = model.lyrics && model.lyrics->uri == uri ? model.lyrics : nullptr;
+        const std::shared_ptr<const Lyrics> lyrics =
+            context_.settings.lyrics && model.lyrics && model.lyrics->uri == uri ? model.lyrics : nullptr;
         if (lyrics != lyrics_)
         {
             lyrics_ = lyrics;
@@ -666,6 +691,33 @@ class NowPlaying final : public Screen
             lyric_scroll_.target = std::max(0.0f, line.y + line.h * 0.5f - kSideH * kLyricAnchor);
         }
         lyric_scroll_.update(dt, context_.settings.reduced_motion ? 40.0f : 7.0f);
+    }
+
+    // The song's Canvas, once it has played for a second (not for those only skipped over).
+    void update_canvas(const Model &model, float dt)
+    {
+        const bool on = context_.settings.canvas && !context_.settings.reduced_motion && context_.clip;
+        canvas_age_ = on && lyrics_uri_ == canvas_uri_ ? canvas_age_ + dt : 0.0f;
+        canvas_uri_ = lyrics_uri_;
+        const bool here = model.canvas && model.canvas->uri == canvas_uri_;
+        if (canvas_age_ > (canvas_asked_ == canvas_uri_ ? 30.0f : 1.0f) && !here && canvas_uri_.rfind("spotify:track:", 0) == 0)
+        {
+            canvas_asked_ = canvas_uri_;
+            canvas_age_ = 0.0f; // once more if no answer comes (a new session)
+            Request request;
+            request.kind = Request::Kind::canvas;
+            request.uris.push_back(canvas_uri_);
+            context_.requests.push_back(request);
+        }
+        if (!on)
+            canvas_asked_.clear(); // switched on again: ask again
+        const Clip now = context_.clip ? context_.clip(on && here ? model.canvas->file : nullptr, playing_) : Clip{};
+        if (now.texture)
+            clip_ = now;
+        canvas_in_.target = now.texture ? 1.0f : 0.0f;
+        canvas_in_.update(dt, 6.0f);
+        if (!now.texture && canvas_in_.value < 0.01f)
+            clip_ = {};
     }
 
     void update_lyrics_focus(const InputFrame &input, ui::Feedback &feedback)
@@ -754,6 +806,21 @@ class NowPlaying final : public Screen
         list.pop_opacity();
     }
 
+    // As high as the cover and upright: in the middle, or over the title's left edge beside a side view.
+    void draw_canvas(gfx::DrawList &list, const Rect &art, float alpha, float live) const
+    {
+        if (alpha <= 0.01f || !clip_.texture)
+            return;
+        const float scale = std::min(art.w / clip_.w, art.h / clip_.h);
+        const float w = clip_.w * scale, h = clip_.h * scale;
+        const Rect r{art.x + (art.w - w) * 0.5f * (1.0f - side_.value), art.cy() - h * 0.5f, w, h};
+        list.push_opacity(alpha);
+        list.shadow({r.x, r.y + 28, r.w, r.h}, kArtRadius, 50, Color::rgb(0x000000, 0.5f));
+        list.image(clip_.texture, r, gfx::kFullUv, gfx::mix(Color::rgb(0xb9bcc8), kWhite, live), kArtRadius);
+        list.bordered_rect(r, kArtRadius, kClear, 2, kWhite.with_alpha(0.16f));
+        list.pop_opacity();
+    }
+
     void draw_artwork(gfx::DrawList &list) const
     {
         const bool reduced = context_.settings.reduced_motion;
@@ -777,7 +844,8 @@ class NowPlaying final : public Screen
         }
         else
         {
-            draw_cover(list, art, current_, 1.0f, 0.0f, live);
+            draw_cover(list, art, current_, 1.0f - canvas_in_.value, 0.0f, live);
+            draw_canvas(list, art, canvas_in_.value, live);
         }
         list.pop_transform();
         list.pop_opacity();
@@ -887,6 +955,26 @@ class NowPlaying final : public Screen
         list.line(cx + dir * 12.0f, cy - 9, cx + dir * 12.0f, cy + 9, 4.5f, c);
     }
 
+    // Two arrows round a list. On: a dot under it, and in the song's colour unless it is in focus.
+    void draw_repeat_icon(gfx::DrawList &list, float cx, float cy, Color c) const
+    {
+        const bool on = context_.settings.repeat;
+        if (on)
+        {
+            if (button_ != kRepeat)
+                c = gfx::mix(accent_.value(), kWhite, 0.3f);
+            list.circle(cx, cy + 21, 2.5f, c);
+        }
+        for (const float d : {-1.0f, 1.0f}) // above to the right, below to the left
+        {
+            const float y = cy + d * 7.0f;
+            list.line(cx + d * 12, y, cx - d * 10, y, 3.5f, c);
+            list.line(cx + d * 12, y, cx + d * 12, cy + d * 1.5f, 3.5f, c);
+            list.line(cx - d * 11, y, cx - d * 6, y - 5, 3.5f, c);
+            list.line(cx - d * 11, y, cx - d * 6, y + 5, 3.5f, c);
+        }
+    }
+
     void draw_transport(gfx::DrawList &list) const
     {
         const float in = appear(5);
@@ -924,7 +1012,10 @@ class NowPlaying final : public Screen
                 list.circle(cx, y, kButtonRadius, kWhite.with_alpha(focused ? 0.18f : 0.08f));
                 list.ring(cx, y, kButtonRadius, 1.5f, kWhite.with_alpha(0.16f));
                 const Color c = focused ? kWhite : Color::rgb(0xd4d7e2);
-                draw_skip_icon(list, cx, y, i == kNext ? 1.0f : -1.0f, c);
+                if (i == kRepeat)
+                    draw_repeat_icon(list, cx, y, c);
+                else
+                    draw_skip_icon(list, cx, y, i == kNext ? 1.0f : -1.0f, c);
             }
             list.pop_transform();
         }
@@ -1047,7 +1138,7 @@ class NowPlaying final : public Screen
             if (fade <= 0.01f || y > kSideY + kSideH)
                 continue;
             const int index = static_cast<int>(i);
-            const float ink = !lyrics_->synced ? 0.9f : index == sung_ ? 1.0f : index < sung_ ? 0.34f : 0.5f;
+            const float ink = !lyrics_->synced ? (zone_ == Zone::side && index != lyric_index_ ? 0.6f : 0.9f) : index == sung_ ? 1.0f : index < sung_ ? 0.34f : 0.5f;
             if (choosing && index == lyric_index_)
                 style::focus_plate(list, {x - 20, y - 8, kSideW + 20, line.h + 12}, 16, queue_focus_.value * fade);
             for (std::size_t row = 0; row < line.rows.size(); ++row)
@@ -1123,7 +1214,8 @@ class NowPlaying final : public Screen
             return;
         const ui::Fonts &fonts = context_.fonts;
         const ui::GlyphStyle glyphs = style::hint_style();
-        constexpr const char *kLabels[kControls] = {"Previous", "Play", "Next"};
+        constexpr const char *kLabels[kControls] = {"Previous", "Play", "Next", nullptr};
+        const char *repeat = context_.settings.repeat ? "Turn repeat off" : "Repeat this list";
         const char *play = playing_ ? "Pause" : "Play";
         const Side after = next_side();
         const char *square = after == Side::queue ? "Up next" : after == Side::lyrics ? "Lyrics" : "Cover only";
@@ -1138,7 +1230,9 @@ class NowPlaying final : public Screen
             hints[count++] = {ui::Button::circle, "Back"};
             break;
         case Zone::transport:
-            hints[count++] = {ui::Button::cross, button_ == kPlay ? play : kLabels[button_]};
+            hints[count++] = {ui::Button::cross, button_ == kPlay     ? play
+                                                         : button_ == kRepeat ? repeat
+                                                                              : kLabels[button_]};
             hints[count++] = {ui::Button::l2, "Seek 15 s", ui::Button::r2};
             hints[count++] = {ui::Button::circle, "Back"};
             break;
@@ -1188,12 +1282,20 @@ class NowPlaying final : public Screen
         float y = 0.0f, h = 0.0f;      // from the first line's top
     };
     std::shared_ptr<const Lyrics> lyrics_; // the playing song's, if they are here
-    std::string lyrics_asked_;
+    std::string lyrics_asked_, lyrics_uri_;
+    bool lyrics_untitled_ = false;
+    float lyrics_age_ = 0.0f; // since lyrics_uri_ plays, or was asked for
     std::vector<LaidOut> lines_;
     int sung_ = -1;       // the line being sung
     int lyric_index_ = 0; // the line with the focus
     tween::Spring lyric_scroll_;
     tween::Spring lyrics_in_; // 0: Up next shows, 1: the lyrics
+
+    // ---- Canvas ----
+    std::string canvas_uri_, canvas_asked_;
+    float canvas_age_ = 0.0f;
+    Clip clip_;               // its picture now
+    tween::Spring canvas_in_; // 0: the cover shows, 1: the clip
 
     // ---- animation ----
     float age_ = 0.0f;

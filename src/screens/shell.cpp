@@ -294,6 +294,7 @@ void Shell::update(const Model &model, const InputFrame &input, float dt, ui::Fe
             if (command == Command::forget_login)
             {
                 search_ = make_search(context_);
+                stack_.clear();
                 tab_ = 0;
             }
     }

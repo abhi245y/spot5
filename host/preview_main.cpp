@@ -15,9 +15,11 @@
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wmissing-field-initializers"
+#include "platform/ps5/clip_player.hpp"
 #include "../third_party/stb/stb_image_write.h"
 #pragma clang diagnostic pop
 
+#include <cmath>
 #include <cstdio>
 #include <functional>
 #include <string>
@@ -132,6 +134,51 @@ void playing(Model &m, const char *id, const char *title, const char *artist, co
     m.queue = fixture_queue();
 }
 
+std::shared_ptr<const std::string> g_clip; // tests/clip.mp4
+
+// Two rounds of the clip through the real player (over the stand-in decoder): every picture once, in order, the
+// first again after the last, top up, in the right colours.
+bool check_clip(hui::ps5::ClipPlayer &player)
+{
+    std::vector<int> seen;
+    GLuint reader = 0;
+    glGenFramebuffers(1, &reader);
+    const std::int64_t began = ::hui::sys::g_preview_us;
+    bool colours = true;
+    while (::hui::sys::g_preview_us - began < 2300000)
+    {
+        const hui::ps5::ClipPlayer::Shown now = player.show(g_clip, true);
+        if (now.texture)
+        {
+            std::uint8_t top[4], low[4];
+            glBindFramebuffer(GL_FRAMEBUFFER, reader);
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, now.texture, 0);
+            glReadPixels(36, 5, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, top); // the first rows hold the picture's top
+            glReadPixels(36, 100, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, low);
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            colours = colours && now.w == 72 && now.h == 128 && top[0] > top[2] + 60 && low[2] > low[0] + 60;
+            // Back from green to the brightness the stand-in painted: 80 + 6 n.
+            const float green = (0.1873f * (90 - 128) + 0.4681f * (220 - 128)) / 224.0f;
+            const int n = static_cast<int>(std::lround(((top[1] / 255.0f + green) * 219.0f + 16.0f - 80.0f) / 6.0f));
+            if (seen.empty() || seen.back() != n)
+                seen.push_back(n);
+        }
+        ::hui::sys::g_preview_us += 16667;
+    }
+    glDeleteFramebuffers(1, &reader);
+    bool order = seen.size() > 48 && seen.size() < 60;
+    for (std::size_t i = 0; i < seen.size(); ++i)
+        order = order && seen[i] == static_cast<int>(i % 24);
+    if (!order || !colours)
+    {
+        std::fprintf(stderr, "clip player: order %d, colours %d, %zu pictures:", order, colours, seen.size());
+        for (const int n : seen)
+            std::fprintf(stderr, " %d", n);
+        std::fprintf(stderr, "\n");
+    }
+    return order && colours;
+}
+
 // Words of our own: real lyrics belong to their writers.
 std::shared_ptr<const screens::Lyrics> fixture_lyrics(const Model &m, bool some)
 {
@@ -141,6 +188,8 @@ std::shared_ptr<const screens::Lyrics> fixture_lyrics(const Model &m, bool some)
     lyrics->uri = m.queue->tracks[static_cast<std::size_t>(m.queue->playing)].uri;
     lyrics->loading = false;
     lyrics->synced = true;
+    if (some)
+        lyrics->source = "LRCLIB \xC2\xB7 lrclib.net";
     static const char *kLines[] = {"The evening train is late again", "I count the lights along the shore", "",
                                    "And every window that goes by has someone else's kitchen in it", "Leave a lamp on for me",
                                    "Leave a lamp on", "I am nearly there", "The river keeps the city's time",
@@ -273,7 +322,7 @@ std::shared_ptr<const screens::Queue> fixture_queue()
         return nullptr;
     auto queue = std::make_shared<screens::Queue>();
     queue->tracks.assign(g_rows.begin(), g_rows.begin() + std::min<std::size_t>(g_rows.size(), 40));
-    queue->playing = 2;
+    queue->playing = std::min(2, static_cast<int>(queue->tracks.size()) - 1);
     queue->first = 0;
     queue->from = "Liked Songs";
     return queue;
@@ -354,7 +403,7 @@ const std::vector<Beat> &script()
         {0.5f,
          [](Model &m) {
              m.sign_in = {"B0O1IL", "spotify.com/pair", "https://spotify.com/pair?code=B0O1IL", "",
-                         "Pairing needs the ELF loader. Load it again, then try again."};
+                         "Spot5 needs the ELF loader. Load it again, then try again."};
          },
          0, "03b3-sign-in-no-phone"},
         {0.3f,
@@ -419,12 +468,16 @@ const std::vector<Beat> &script()
         {0.6f, [](Model &) { g_settings->song_menu = 0; }, action_bit(Action::back)},
         // The same page when it could not be loaded.
         {0.6f, [](Model &m) {
+             if (!m.page)
+                 return; // no fixture
              auto failed = std::make_shared<screens::PlaylistPage>(*m.page);
              failed->tracks.clear();
              failed->error = "Couldn't load it. Try again in a moment.";
              m.page = failed;
          }, 0, "06e3-page-failed"},
         {0.6f, [](Model &m) {
+             if (!m.page || g_rows.empty())
+                 return;
              auto single = std::make_shared<screens::PlaylistPage>(*m.page);
              single->card.title = "Hi Nanna (Original Motion Picture Soundtrack), Side A and Side B";
              single->card.subtitle = "Album \xC2\xB7 Hesham Abdul Wahab and a Name That Goes On, Another Name That Goes On";
@@ -446,6 +499,8 @@ const std::vector<Beat> &script()
         {1.3f, nullptr, action_bit(Action::confirm), "06a1-artist"},
         {0.6f, [](Model &m) {
              g_shown_artist = m.artist;
+             if (!m.artist)
+                 return;
              auto failed = std::make_shared<screens::ArtistPage>();
              failed->card = m.artist->card;
              failed->loading = false;
@@ -527,7 +582,8 @@ const std::vector<Beat> &script()
         {0.6f, nullptr, action_bit(Action::menu), "08c2-queue-song-menu"},
         {0.6f, nullptr, action_bit(Action::back)},
         {0.4f, nullptr, action_bit(Action::back)},              // back to the transport
-        {0.8f, nullptr, action_bit(Action::west), "08d1-lyrics-loading"},
+        {0.8f, nullptr, action_bit(Action::west), "08d0-lyrics-off"},
+        {0.4f, [](Model &) { g_settings->lyrics = true; }, 0, "08d1-lyrics-loading"},
         {1.5f, [](Model &m) { m.lyrics = fixture_lyrics(m, true); }, 0, "08d2-lyrics"},
         {0.3f, nullptr, 0, nullptr, Direction::up},             // scrubber
         {0.3f, nullptr, 0, nullptr, Direction::up},             // lyrics
@@ -535,6 +591,17 @@ const std::vector<Beat> &script()
         {0.4f, nullptr, action_bit(Action::back)},
         {0.6f, [](Model &m) { m.lyrics = fixture_lyrics(m, false); }, 0, "08d4-lyrics-none"},
         {0.9f, nullptr, action_bit(Action::west), "08d5-cover-only"},
+        {2.0f, [](Model &m) {
+             g_settings->canvas = true;
+             auto canvas = std::make_shared<screens::Canvas>();
+             canvas->uri = m.queue->tracks[static_cast<std::size_t>(m.queue->playing)].uri;
+             canvas->file = g_clip;
+             m.canvas = std::move(canvas);
+         }, 0, "08d6-canvas"},
+        {0.9f, nullptr, action_bit(Action::west), "08d7-canvas-queue"},
+        {0.9f, [](Model &) { g_settings->canvas = false; }},
+        {0.9f, nullptr, action_bit(Action::west)},
+        {0.9f, nullptr, action_bit(Action::west), "08d8-canvas-off"},
         {0.6f, nullptr, action_bit(Action::west)},
         {1.2f, [](Model &m) { m.paused = true; }, 0, "09-paused"},
         {0.6f, [](Model &m) { m.paused = false; }},
@@ -548,6 +615,11 @@ const std::vector<Beat> &script()
         {2.0f, nullptr, 0, nullptr},
         {0.2f, [](Model &m) { m.track.id = "long"; m.track.title = "The Pink Panther Theme - From \"The Pink Panther\", Remastered, with the Whole Orchestra and a Choir"; }, 0, nullptr},
         {1.5f, nullptr, 0, "11-playing-long-title"},
+        {0.3f, nullptr, 0, nullptr, Direction::right},
+        {0.4f, nullptr, 0, "11b-repeat-focus", Direction::right},
+        {0.6f, nullptr, action_bit(Action::confirm), "11c-repeat-on"},
+        {0.3f, nullptr, 0, nullptr, Direction::left},
+        {0.6f, nullptr, 0, "11d-repeat-on-play", Direction::left},
         {1.5f, [](Model &m) { m.connection = Connection::reconnecting; }, 0, "12-reconnecting"},
         {0.5f, [](Model &m) { m.connection = Connection::ready; }},
         // Control Room: Options opens it over Now Playing.
@@ -659,6 +731,18 @@ int main(int argc, char **argv)
     g_settings = &settings;
     screens::Context context{fonts, settings};
     context.art = preview_art;
+    hui::ps5::ClipPlayer clips;
+    std::string clip;
+    if (!save::read_file(assets + "/../tests/clip.mp4", &clip))
+        return 1;
+    g_clip = std::make_shared<const std::string>(std::move(clip));
+    clips.prepare();
+    if (!check_clip(clips))
+        return 1;
+    context.clip = [&clips](const std::shared_ptr<const std::string> &file, bool playing) {
+        const hui::ps5::ClipPlayer::Shown now = clips.show(file, playing);
+        return screens::Clip{now.texture, static_cast<float>(now.w), static_cast<float>(now.h)};
+    };
     context.console_utc_minutes = 330; // a console set to India
     for (int i = 0; i < 4; ++i)
     {

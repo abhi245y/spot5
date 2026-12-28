@@ -22,6 +22,8 @@
 #include "app/config.hpp"
 #include "nlohmann/json.hpp"
 #include "service/library.hpp"
+#include "service/protobuf.hpp"
+#include "service/reply_json.hpp"
 #include "platform/ps5/system.hpp"
 
 namespace service
@@ -40,8 +42,7 @@ std::int64_t now_ms()
     return duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
 }
 
-// One authorised spclient call. Status 0 means it never got an answer. `web`: a service
-// that answers only Spotify's own players, so it is asked as the web player.
+// One authorised spclient call. Status 0 means it never got an answer.
 Reply call(cspot::AccessKeyFetcher &keys, const std::string &path, const char *accept,
            const std::string *post_body = nullptr)
 {
@@ -78,6 +79,7 @@ Reply call(cspot::AccessKeyFetcher &keys, const std::string &path, const char *a
 }
 
 // Both lyrics services ask apps to say who they are, with a link.
+constexpr std::size_t kMaxReply = 2 << 20;
 constexpr const char *kAgent = "Spot5 (https://github.com/abhi245y/spot5)";
 
 // web-player-ids.json, kept current by the web-player-ids workflow.
@@ -271,8 +273,25 @@ void Browser::lyrics(service::lyrics::Song song)
     job.uri = song.uri;
     job.song = std::move(song);
     std::scoped_lock guard(lock_);
+    std::erase_if(jobs_, [](const Job &queued) { return queued.kind == Job::Kind::lyrics; });
     jobs_.push_front(std::move(job)); // somebody is waiting to sing
     wake_.notify_all();
+}
+
+void Browser::canvas(const std::string &uri)
+{
+    Job job;
+    job.kind = Job::Kind::canvas;
+    job.uri = uri;
+    std::scoped_lock guard(lock_);
+    std::erase_if(jobs_, [](const Job &queued) { return queued.kind == Job::Kind::canvas; });
+    jobs_.push_back(std::move(job));
+    wake_.notify_all();
+}
+
+void Browser::allow_lyrics(bool on)
+{
+    lyrics_allowed_ = on;
 }
 
 void Browser::search(const std::string &query)
@@ -419,6 +438,12 @@ std::shared_ptr<const screens::Lyrics> Browser::take_lyrics()
     return std::exchange(lyrics_, nullptr);
 }
 
+std::shared_ptr<const screens::Canvas> Browser::take_canvas()
+{
+    std::scoped_lock guard(lock_);
+    return std::exchange(canvas_, nullptr);
+}
+
 std::shared_ptr<const screens::SearchPage> Browser::take_search()
 {
     std::scoped_lock guard(lock_);
@@ -556,6 +581,9 @@ void Browser::work(Job job)
             break;
         case Job::Kind::lyrics:
             fetch_lyrics(job.song);
+            break;
+        case Job::Kind::canvas:
+            fetch_canvas(job.uri);
             break;
         case Job::Kind::search:
             fetch_search(job.uri);
@@ -697,16 +725,25 @@ void Browser::fetch_library()
                 std::scoped_lock guard(lock_);
                 notice_ = outdated("update Your Library");
             }
+            else if (library_shown_ > 0 && library_kept_.items.empty())
+            {
+                std::scoped_lock guard(lock_);
+                notice_ = "Part of your library is missing. Press R3 to load it again.";
+            }
             return; // keep what we have; never cache a partial error
         }
         for (std::size_t i = before; i < fresh.items.size(); ++i)
             fresh.items[i].recent = static_cast<int>(i);
-        if (library_kept_.items.empty()) // the very first time: show each page as it comes
+        // The very first time each page shows as it comes; a second try waits until it has more.
+        if (library_kept_.items.empty() && fresh.items.size() > library_shown_)
         {
+            library_shown_ = fresh.items.size();
+            auto part = std::make_shared<screens::Library>(fresh);
+            part->partial = true;
             std::scoped_lock guard(lock_);
-            library_ = std::make_shared<screens::Library>(fresh);
+            library_ = std::move(part);
         }
-        if (offset + library::kPageSize >= total || fresh.items.size() == before)
+        if (offset + library::kPageSize >= total) // a page can be all podcasts, which are not shown
             break;
     }
 
@@ -754,13 +791,14 @@ void Browser::fetch_library()
 
 void Browser::fetch_lyrics(const service::lyrics::Song &song)
 {
-    static std::atomic<std::int64_t> quiet_until{0}; // a service asked for less (HTTP 429)
+    static std::atomic<std::int64_t> quiet_lrclib{0}, quiet_lastwave{0}; // one asked for less (HTTP 429)
     auto found = std::make_shared<screens::Lyrics>();
     found->uri = song.uri;
     found->loading = false;
     // 200 and 404 are answers; anything else leaves the question open.
     const auto ask = [&](const std::string &url, auto read) {
-        if (now_ms() < quiet_until)
+        auto &quiet_until = url.find("//lrclib.net/") != std::string::npos ? quiet_lrclib : quiet_lastwave;
+        if (!lyrics_allowed_ || now_ms() < quiet_until)
         {
             found->failed = true;
             return;
@@ -773,8 +811,11 @@ void Browser::fetch_lyrics(const service::lyrics::Song &song)
             if (status == 429)
             {
                 const std::string wait(response->header("retry-after"));
-                quiet_until = now_ms() + 1000 * std::clamp(std::atol(wait.c_str()), 60L, 3600L);
+                const long seconds = std::atol(wait.c_str()); // 0: a date, or nothing; then an hour
+                quiet_until = now_ms() + 1000 * (seconds > 0 ? std::clamp(seconds, 60L, 7L * 86400L) : 3600L);
             }
+            if (status == 200 && (response->contentLength() > kMaxReply || response->body().size() > kMaxReply))
+                status = 0;
             if (status == 200)
                 read(std::string(response->body()), song, *found);
         }
@@ -797,13 +838,45 @@ void Browser::fetch_lyrics(const service::lyrics::Song &song)
             ask(service::lyrics::lastwave_get(song), service::lyrics::read_lastwave);
     }
     else if (song.title.empty())
-        found->failed = true; // its row is still empty: asked again with the next look
+        found->failed = true; // its details never came
     if (!found->lines.empty())
         found->failed = false;
     hui::sys::log("[HOME] lyrics: %zu lines%s%s%s", found->lines.size(), found->synced ? ", timed" : "",
                   found->source.empty() ? "" : ", from ", found->source.c_str());
     std::scoped_lock guard(lock_);
     lyrics_ = std::move(found);
+}
+
+// ponytail: the clip (about 2 MB) loads on this thread, so a page opened in that second waits for it.
+// A thread of its own if that is felt.
+void Browser::fetch_canvas(const std::string &uri)
+{
+    constexpr std::size_t kMaxClip = 16 << 20; // the largest of three seen had 7 MB
+    auto canvas = std::make_shared<screens::Canvas>();
+    canvas->uri = uri;
+    std::string song, request;
+    pb::put_bytes_field(song, 1, uri);
+    pb::put_bytes_field(request, 1, song);
+    const Reply reply = call(*keys_, "canvaz-cache/v0/canvases", "application/protobuf", &request);
+    if (reply.status != 200 && reply.status != 404)
+        return; // no answer: the screen asks again after a while
+    std::string url;
+    pb::Reader reader(reply.status == 200 ? std::string_view(reply.body) : std::string_view());
+    for (pb::Field field; url.empty() && reader.next(field);)
+        if (field.number == 1 && field.wire == 2)
+            url = pb::first(field.bytes, 2);
+    if (url.rfind("https://", 0) == 0) // some are still pictures: those the clip reader refuses
+    {
+        const auto file = bell::HTTPClient::get(url, {});
+        const std::string clip(file->statusCode() == 200 ? std::string(file->body()) : std::string()); // may come without a length
+        hui::sys::log("[HOME] canvas: HTTP %d, %zu bytes", file->statusCode(), clip.size());
+        if (clip.empty())
+            return;
+        if (clip.size() <= kMaxClip)
+            canvas->file = std::make_shared<const std::string>(clip);
+    }
+    std::scoped_lock guard(lock_);
+    canvas_ = std::move(canvas);
 }
 
 void Browser::fetch_search(const std::string &query)
@@ -894,7 +967,7 @@ Resolved Browser::fetch_radio(const std::string &track_uri)
     // generated playlist, shown as a page and played from there.
     const Reply reply =
         call(*keys_, "inspiredby-mix/v2/seed_to_playlist/" + track_uri + "?response-format=json", "application/json");
-    const auto json = nlohmann::json::parse(reply.body, nullptr, false);
+    const auto json = parse_reply(reply.body);
     std::string mix;
     if (reply.status == 200 && json.is_object() && json.contains("mediaItems"))
         for (const auto &item : json["mediaItems"])
@@ -937,7 +1010,7 @@ Resolved Browser::fetch_tracks(const screens::PlayRequest &request)
     resolved.shuffle = request.shuffle;
     // Artists and similar resolve to their top tracks / radio on the server.
     const Reply reply = call(*keys_, "context-resolve/v1/" + resolved.context_uri, nullptr);
-    const auto json = nlohmann::json::parse(reply.body, nullptr, false);
+    const auto json = parse_reply(reply.body);
     if (reply.status == 200 && json.is_object() && json.contains("pages"))
     {
         for (const auto &page : json["pages"])

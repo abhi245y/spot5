@@ -228,6 +228,8 @@ class Covers
         try
         {
             const auto response = bell::HTTPClient::get(url);
+            if (response->contentLength() > 4 * 1024 * 1024) // bytes() would allocate it all first
+                return false;
             const auto bytes = response->bytes();
             if (bytes.size() < 100 || bytes.size() > 4 * 1024 * 1024)
                 return false;
@@ -335,13 +337,20 @@ class Core
         }
         if (name == "card")
         {
-            show_card(command.value("on", true));
+            if (const bool on = command.value("on", true); show_card(on) || on)
+                sink_->allow_load(); // if sign-in could not
             return true;
         }
         if (name == "share")
         {
             if (engine_)
                 engine_->set_share(command.value("on", false));
+            return true;
+        }
+        if (name == "repeat")
+        {
+            if (engine_)
+                engine_->set_repeat(command.value("on", false));
             return true;
         }
         if (name == "volume")
@@ -414,8 +423,10 @@ class Core
         config.volume = std::clamp(command.value("volume", 10), 0, 10);
         config.hold_ms = command.value("hold_ms", 0u);
         config.share = command.value("share", false);
+        config.repeat = command.value("repeat", false);
         config.phone_volume = phone_volume_ = command.value("phone_volume", true);
-        if (show_card(command.value("card", true)))
+        // Wanted but its file cannot be made: the sound without a card, better than neither.
+        if (const bool card = command.value("card", true); show_card(card) || card)
             sink_->allow_load();
         if (command.value("retry_sound", false))
             sink_->reload();
@@ -429,6 +440,7 @@ class Core
             hui::sys::log("[CORE] already signed in: going on");
             engine_->set_quality(config.quality);
             engine_->set_share(config.share);
+            engine_->set_repeat(config.repeat);
             // volume_ stays: the card may have changed it, and the app takes it from the state.
             engine_->set_volume(volume_, phone_volume_);
             if (config.hold_ms > 0)
@@ -462,7 +474,7 @@ class Core
     }
 
     // The loader and the worker look for this file; without it there is no card. False: it could
-    // not be taken away.
+    // not be made or taken away.
     static bool show_card(bool on)
     {
         const std::string name = std::string(kShellDir) + "/card-on";
@@ -470,9 +482,10 @@ class Core
             return unlink(name.c_str()) == 0 || errno == ENOENT;
         mkdir("/data/spot5", 0755);
         mkdir(kShellDir, 0755);
-        if (FILE *file = std::fopen(name.c_str(), "w"))
+        FILE *file = std::fopen(name.c_str(), "w");
+        if (file)
             std::fclose(file);
-        return true;
+        return file != nullptr || access(name.c_str(), F_OK) == 0;
     }
 
     static const char *name_of(ShellSink::State state)
@@ -494,6 +507,10 @@ class Core
     // Tells the app and the card what is new.
     void publish()
     {
+        // Before the state: the player pauses first and then reports, so the pause is in it.
+        if (engine_)
+            if (auto failure = engine_->take_failure())
+                failure_ = std::move(failure);
         const NowPlaying now = engine_ ? engine_->now_playing() : NowPlaying{};
         const std::int64_t time = hui::sys::monotonic_us();
         published_us_ = time;
@@ -515,9 +532,6 @@ class Core
                             {"album", now.album},       {"image_url", now.image_url}, {"duration", now.duration_ms},
                             {"paused", now.paused}};
         }
-        if (engine_)
-            if (auto failure = engine_->take_failure())
-                failure_ = std::move(failure);
         if (app_.write()) // else Spot5 is suspended or slow: the newest state goes out later
         {
             std::string text = state.dump(-1, ' ', false, json::error_handler_t::replace);

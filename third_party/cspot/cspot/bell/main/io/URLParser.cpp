@@ -5,13 +5,13 @@ namespace bell {
 #ifdef BELL_DISABLE_REGEX
 void URLParser::parse(const char* url, std::vector<std::string>& match) {
   match[0] = url;
-  char scratch[512];
+  char scratch[513];  // spot5: 512 and the closing zero
 
   /* Parsing the following (http|https://[host][/path][?query]#hash] as in regex 
      * below. This needs to be changed if you update that regex */
 
   // get the schema
-  if (sscanf(url, "%[^:]:/", scratch) > 0)
+  if (sscanf(url, "%512[^:]:/", scratch) > 0)
     match[1] = scratch;
 
   // get the host

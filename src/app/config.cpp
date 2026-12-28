@@ -4,6 +4,7 @@
 #include "app/config.hpp"
 
 #include <algorithm>
+#include <cstdint>
 #include <cstdio>
 #include <fstream>
 #include <sstream>
@@ -44,28 +45,47 @@ bool load_config(Config &config, std::string &error)
     return true;
 }
 
-screens::Settings load_settings()
+screens::Settings load_settings(const std::string &path)
 {
     screens::Settings settings;
-    auto json = nlohmann::json::parse(read_file(paths::kSettings), nullptr, false);
+    auto json = nlohmann::json::parse(read_file(path), nullptr, false);
     if (json.is_discarded() || !json.is_object())
         return settings;
-    settings.quality = std::clamp(json.value("quality", settings.quality), 0, 2);
-    settings.volume = std::clamp(json.value("volume", settings.volume), 0, 10);
-    settings.phone_volume = json.value("phone_volume", settings.phone_volume);
-    settings.background = json.value("background", settings.background);
-    settings.card = json.value("card", settings.card);
-    settings.lyrics = json.value("lyrics", settings.lyrics);
-    settings.share = json.value("share", settings.share);
-    settings.device_name = json.value("device_name", settings.device_name);
+    // A member of the wrong type keeps its default.
+    const auto read = [&json](const char *key, auto &value) {
+        using Value = std::remove_reference_t<decltype(value)>;
+        const auto found = json.find(key);
+        if (found == json.end())
+            return;
+        if constexpr (std::is_same_v<Value, bool>)
+            value = found->is_boolean() ? found->template get<bool>() : value;
+        else if constexpr (std::is_same_v<Value, int>)
+            value = found->is_number_integer() ? static_cast<int>(std::clamp<std::int64_t>(found->template get<std::int64_t>(), -1, 99)) : value;
+        else
+            value = found->is_string() ? found->template get<std::string>() : value;
+    };
+    read("quality", settings.quality);
+    read("volume", settings.volume);
+    read("phone_volume", settings.phone_volume);
+    read("background", settings.background);
+    read("card", settings.card);
+    read("lyrics", settings.lyrics);
+    read("canvas", settings.canvas);
+    read("share", settings.share);
+    read("repeat", settings.repeat);
+    read("device_name", settings.device_name);
+    read("reduced_motion", settings.reduced_motion);
+    read("resolution", settings.resolution);
+    read("timezone", settings.timezone);
+    read("song_menu", settings.song_menu);
+    settings.quality = std::clamp(settings.quality, 0, 2);
+    settings.volume = std::clamp(settings.volume, 0, 10);
     if (settings.device_name.empty() || settings.device_name.size() > 64)
         settings.device_name = "PS5";
-    settings.reduced_motion = json.value("reduced_motion", settings.reduced_motion);
-    settings.resolution = std::clamp(json.value("resolution", settings.resolution), 0, 2);
-    settings.timezone = json.value("timezone", settings.timezone);
+    settings.resolution = std::clamp(settings.resolution, 0, 2);
     if (settings.timezone.size() > 64)
         settings.timezone.clear(); // not a zone name: back to Automatic
-    settings.song_menu = std::clamp(json.value("song_menu", settings.song_menu), 0, 1);
+    settings.song_menu = std::clamp(settings.song_menu, 0, 1);
     return settings;
 }
 
@@ -77,7 +97,9 @@ bool save_settings(const screens::Settings &settings)
                                  {"background", settings.background},
                                  {"card", settings.card},
                                  {"lyrics", settings.lyrics},
+                                 {"canvas", settings.canvas},
                                  {"share", settings.share},
+                                 {"repeat", settings.repeat},
                                  {"device_name", settings.device_name},
                                  {"reduced_motion", settings.reduced_motion},
                                  {"resolution", settings.resolution},
