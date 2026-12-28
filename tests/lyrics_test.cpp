@@ -69,6 +69,13 @@ int main()
     assert(same("Tea (Live 1986) - 2011 Remaster", "Tea - Live 1986"));
     assert(!same("Tea (Live at Wembley 1986) - Remastered 2011", "Tea (Live at Wembley 1988)"));
     assert(!same("Tea (Live\xE2\x80\x94Wembley)", "Tea"));
+    assert(same("Tea - Live at Wembley 1986 Remastered", "Tea - Live at Wembley 1986"));
+    assert(same("Tea (Live at Wembley) (feat. Oliver & Bob)", "Tea (Live at Wembley)") && same("Tea [ft. Live Band]", "Tea"));
+    assert(!same("Tea (Feather Remix)", "Tea"));
+    assert(lastwave_get({"", "Tea (Live) (feat. Bob)", "A Band", "", 199000}).find("title=Tea%20live&") != std::string::npos);
+    assert(lastwave_get({"", "Tea (Live) - REMASTERED", "A Band", "", 199000}).find("title=Tea%20live&") != std::string::npos);
+    assert(lrclib_search({"spotify:track:z", "Tea (Live at Wembley) - Remastered 2011", "A Band", "", 199000}) ==
+           "https://lrclib.net/api/search?track_name=Tea%20live%20at%20wembley&artist_name=A%20Band");
     assert(same("Tea - Remastered 2011", "Tea") && same("Tea - 2011 Remaster", "Tea"));
     // A reply made to fill the memory, and impossible times.
     std::string stamps;

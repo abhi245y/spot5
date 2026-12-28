@@ -99,11 +99,31 @@ std::string key(const std::string &text)
     return out;
 }
 
-// What makes it another recording, from the part that plain_title() leaves out: "(Live at X)" is
-// "liveatx". Nothing for "Remastered" or a guest.
-std::string version(const std::string &title)
+std::string lower(std::string text)
 {
-    const std::string rest = title.substr(plain_title(title).size());
+    for (char &c : text)
+        if (c >= 'A' && c <= 'Z')
+            c = static_cast<char>(c + 32);
+    return text;
+}
+
+constexpr const char *kGuests[] = {"(feat.", "(feat ", "(featuring ", "(ft.", "(ft ",
+                                   "[feat.", "[feat ", "[featuring ", "[ft.", "[ft "};
+
+// What makes it another recording, from the part that plain_title() leaves out: "(Live at X)" is
+// "live at x". Nothing for "Remastered" or a guest.
+std::string version_words(const std::string &title)
+{
+    std::string rest = title.substr(plain_title(title).size());
+    std::string small = lower(rest);
+    for (const char *guest : kGuests)
+        if (const std::size_t from = small.find(guest); from != std::string::npos)
+        {
+            const std::size_t end = small.find(guest[0] == '(' ? ')' : ']', from);
+            const std::size_t length = end == std::string::npos ? end : end + 1 - from;
+            rest.erase(from, length);
+            small.erase(from, length);
+        }
     std::string text;
     for (std::size_t i = 0; i < rest.size(); ++i)
     {
@@ -122,32 +142,48 @@ std::string version(const std::string &title)
     std::vector<std::string> list;
     for (std::string word; split >> word;)
         list.push_back(word);
-    const auto year = [&](std::size_t at) {
-        return at < list.size() && list[at].size() == 4 && list[at].find_first_not_of("0123456789") == std::string::npos;
+    const auto year = [&](std::size_t at)
+    {
+        return at < list.size() && list[at].size() == 4 &&
+               list[at].find_first_not_of("0123456789") == std::string::npos;
     };
     for (std::size_t i = 0; i < list.size(); ++i)
         if (list[i] == "remaster" || list[i] == "remastered") // with its own year, not the concert's
         {
-            list[i].clear();
             if (year(i + 1))
                 list[i + 1].clear();
-            else if (i > 0 && year(i - 1))
+            else if (i > 0 && year(i - 1) && (i == 1 || list[i - 2] == "|"))
                 list[i - 1].clear();
+            list[i].clear();
         }
     std::string words = " ";
     for (const std::string &word : list)
-        words += word + ' ';
-    for (const char *word : {" live ", " remix ", " acoustic ", " instrumental ", " karaoke ", " demo ", " unplugged ",
-                             " cover ", " sped ", " slowed ", " cappella ", " acappella ", " orchestra ", " orchestral "})
+        if (!word.empty() && word != "|")
+            words += word + ' ';
+    for (const char *word :
+         {" live ", " remix ", " acoustic ", " instrumental ", " karaoke ", " demo ", " unplugged ", " cover ",
+          " sped ", " slowed ", " cappella ", " acappella ", " orchestra ", " orchestral "})
         if (words.find(word) != std::string::npos)
-            return key(words);
+            return words.substr(1, words.size() - 2);
     return {};
+}
+
+std::string version(const std::string &title)
+{
+    return key(version_words(title));
 }
 
 // The title to ask for: without "Remastered" and guests, but with what makes it another recording.
 std::string asked_title(const std::string &title)
 {
-    return version(title).empty() ? plain_title(title) : title;
+    const std::string words = version_words(title);
+    if (words.empty())
+        return plain_title(title);
+    const std::string small = lower(title);
+    bool cut = small.find("remaster") != std::string::npos;
+    for (const char *guest : kGuests)
+        cut = cut || small.find(guest) != std::string::npos;
+    return cut ? plain_title(title) + ' ' + words : title;
 }
 
 bool same_song(const std::string &title, const std::string &artist, const Song &song)
