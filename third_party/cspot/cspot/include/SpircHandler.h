@@ -83,6 +83,8 @@ class SpircHandler {
    * without interrupting playback, then notifies.
    */
   void appendToContext(const std::vector<std::string>& trackUris);
+  // spot5: see TrackQueue::cutTracks(); tells the phone too.
+  void cutContext(size_t end);
 
   // The context playing now (set by loadContext or a phone's Load frame).
   std::string contextUri();

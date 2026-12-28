@@ -170,6 +170,7 @@ class LocalEngine : public Engine
     std::string rest_context_;
     ListLoop loop_;
     bool repeat_ = false, repeating_ = false;
+    unsigned again_load_ = 0; // the queue that rest_ repeats; 0: rest_ is a list's first time
     std::int64_t hold_until_us_ = 0;
 };
 

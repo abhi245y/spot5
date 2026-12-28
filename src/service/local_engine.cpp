@@ -24,6 +24,7 @@ namespace
 // rest follow as the queue runs low.
 constexpr std::size_t kQueueWindow = 100;
 constexpr std::size_t kQueueLowWater = 10;
+constexpr std::size_t kQueueHistory = 50; // songs that were played stay for Previous and the phone
 
 // A 16-byte Spotify id as its base62 URI part (phones may send ids only).
 std::string base62(std::vector<std::uint8_t> number)
@@ -134,8 +135,15 @@ void LocalEngine::pump(int wait_ms)
 
     // Repeat (service/list_loop.hpp).
     const auto tracks = handler_->getTrackQueue();
+    if (tracks->tracksRemaining() <= kQueueLowWater)
+        loop_.trimmed(tracks->trimPlayed(kQueueHistory));
     ListLoop::Queue state;
     state.load = tracks->loads(state.size, state.index);
+    if (again_load_ != 0 && again_load_ != state.load)
+    {
+        rest_.clear(); // a phone changed the queue: its songs count now
+        again_load_ = 0;
+    }
     if (repeat_ && rest_.empty() && loop_.due(state, [this] {
             int index = 0;
             std::vector<std::string> uris = queue(index);
@@ -144,6 +152,7 @@ void LocalEngine::pump(int wait_ms)
         }))
     {
         rest_ = loop_.tracks();
+        again_load_ = state.load;
         rest_context_ = handler_->contextUri();
         hui::sys::log("[APP] repeat: the list comes again");
     }
@@ -151,7 +160,7 @@ void LocalEngine::pump(int wait_ms)
         if (const std::size_t end = loop_.cut(state); end > 0)
         {
             rest_.clear();
-            tracks->cutTracks(end);
+            handler_->cutContext(end);
         }
     repeating_ = repeat_;
 
@@ -205,6 +214,7 @@ bool LocalEngine::play(const PlayList &list, std::size_t start)
     const auto end = begin + std::min<std::ptrdiff_t>(kQueueWindow, list.tracks.end() - begin);
     rest_.assign(end, list.tracks.end());
     rest_context_ = list.context_uri;
+    again_load_ = 0;
     const bool loaded = handler_->loadContext(list.context_uri, {begin, end},
                                               static_cast<std::uint32_t>(std::min<std::size_t>(start, 20)), list.shuffle);
     ListLoop::Queue state;

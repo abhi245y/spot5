@@ -27,7 +27,17 @@ int main()
     // One song.
     loop.started({"x"}, 2);
     assert(loop.due({2, 1, 0}, none) && loop.tracks().size() == 1);
-    assert(!loop.due({2, 3, 0}, none));
+    assert(!loop.due({2, 2, 0}, none)); // it is there already
+    assert(loop.cut({2, 2, 0}) == 1);   // off: only the one that plays
+
+    // Songs that were played go at the front: the cut moves with them.
+    loop.started(all, 5);
+    assert(loop.due({5, 100, 99}, none));
+    loop.trimmed(49);
+    assert(loop.cut({5, 151, 50}) == 51);
+    assert(loop.due({5, 100, 99}, none));
+    loop.trimmed(150);
+    assert(loop.cut({5, 50, 0}) == 0);
 
     // A phone loaded or changed the list: the queue is the list, and nothing of ours is cut.
     assert(loop.cut({3, 5, 0}) == 0);

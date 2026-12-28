@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <string>
 #include <utility>
@@ -36,7 +37,10 @@ struct ListLoop
     // for a list that a phone started.
     template <typename Queued> bool due(const Queue &queue, Queued queued)
     {
-        if (queue.index < 0 || queue.size == 0 || static_cast<std::size_t>(queue.index) + 2 < queue.size)
+        if (queue.index < 0 || static_cast<std::size_t>(queue.index) >= queue.size)
+            return false;
+        const std::size_t left = queue.size - static_cast<std::size_t>(queue.index) - 1;
+        if (left > 1 || (left == 1 && load_ == queue.load && tracks_.size() == 1))
             return false;
         if (load_ != queue.load)
             started(queued(), queue.load);
@@ -50,6 +54,9 @@ struct ListLoop
         const std::size_t at = std::exchange(again_at_, 0);
         return load_ == queue.load && queue.index < static_cast<int>(at) ? at : 0;
     }
+
+    // `count` songs were taken away at the front of the queue.
+    void trimmed(std::size_t count) { again_at_ -= std::min(again_at_, count); }
 
     const std::vector<std::string> &tracks() const { return tracks_; }
 

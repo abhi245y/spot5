@@ -126,6 +126,10 @@ class TrackQueue : public bell::Task {
   // spot5: the list ends before the track at `end` again (what was appended
   // goes), except for a track that is played or decoded already.
   void cutTracks(size_t end);
+  // spot5: once twice `history` tracks lie before the current one, forgets
+  // the oldest and leaves `history`: a Spirc frame carries the whole list and
+  // has a size limit. Returns how many went.
+  size_t trimPlayed(size_t history);
   // spot5: changes whenever a list is loaded or replaced, with its size and
   // the playing index.
   unsigned loads(size_t& size, int& index);

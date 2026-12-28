@@ -756,6 +756,22 @@ void TrackQueue::cutTracks(size_t end) {
   }
 }
 
+size_t TrackQueue::trimPlayed(size_t history) {
+  std::scoped_lock lock(tracksMutex);
+  if (currentTracksIndex < 0 || currentTracksIndex >= currentTracks.size() ||
+      static_cast<size_t>(currentTracksIndex) <= 2 * history) {
+    return 0;
+  }
+  const size_t gone = currentTracksIndex - history;
+  currentTracks.erase(currentTracks.begin(), currentTracks.begin() + gone);
+  currentTracksIndex -= gone;
+  if (haltedIndex >= 0) {
+    haltedIndex = std::max(0, haltedIndex - static_cast<int>(gone));
+  }
+  playbackState->innerFrame.state.playing_track_index = currentTracksIndex;
+  return gone;
+}
+
 unsigned TrackQueue::loads(size_t& size, int& index) {
   std::scoped_lock lock(tracksMutex);
   size = currentTracks.size();
