@@ -155,7 +155,7 @@ constexpr Row kAccountRows[] = {
     {"Signed in as", "The Spotify account this console plays for.", Kind::info, Field::account},
     {"Forget this login", "Deletes the saved login from this console. You will need to sign in again.",
      Kind::action, Field::forget},
-    {"Song note for Dcord", "Keeps a small note of the current song on this console for Dcord. No Dcord version shows it yet.",
+    {"Song note", "Keeps a small note of the current song on this console, for other apps to show.",
      Kind::toggle, Field::share},
 };
 constexpr Row kDisplayRows[] = {
