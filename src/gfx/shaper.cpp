@@ -4,8 +4,6 @@
 
 #include "gfx/shaper.hpp"
 
-#include "gfx/gl_batch.hpp"
-
 #include <hb.h>
 
 #include "third_party/stb/stb_truetype.h"
@@ -21,7 +19,7 @@ namespace
 {
 
 // Glyphs are rasterised as the baked fonts are: 56 px em, 8 px distance spread.
-constexpr int kAtlas = 2048;
+constexpr int kAtlas = Shaper::kAtlasSide;
 constexpr float kPixels = 56.0f;
 constexpr int kRange = 8;
 
@@ -99,7 +97,9 @@ bool Shaper::add_face(std::string data, float scale)
     face->data = std::move(data);
     face->scale = scale;
     const auto *bytes = reinterpret_cast<const unsigned char *>(face->data.data());
-    if (!stbtt_InitFont(&face->info, bytes, stbtt_GetFontOffsetForIndex(bytes, 0)))
+    // stb_truetype reads the header unchecked, and answers -1 for "not a font".
+    const int offset = face->data.size() < 12 ? -1 : stbtt_GetFontOffsetForIndex(bytes, 0);
+    if (offset < 0 || !stbtt_InitFont(&face->info, bytes, offset))
         return false;
     face->raster_scale = stbtt_ScaleForMappingEmToPixels(&face->info, kPixels);
     hb_blob_t *blob = hb_blob_create(face->data.data(), static_cast<unsigned>(face->data.size()),
@@ -113,19 +113,19 @@ bool Shaper::add_face(std::string data, float scale)
     return true;
 }
 
-void Shaper::attach(GlBatch &batch)
-{
-    texture_ = batch.create_font_texture(kAtlas, kAtlas, atlas_.data());
-}
-
-void Shaper::upload(GlBatch &batch)
+void Shaper::end_frame()
 {
     rasterised_ = 0;
-    if (texture_ == 0 || dirty_bottom_ <= dirty_top_)
+    if (!full_)
         return;
-    batch.update_font_texture(texture_, dirty_top_, dirty_bottom_ - dirty_top_, kAtlas,
-                              &atlas_[static_cast<std::size_t>(dirty_top_ * kAtlas)]);
-    dirty_top_ = dirty_bottom_ = 0;
+    // Start over; glyphs still on screen come back over the next frames.
+    full_ = false;
+    slots_.clear();
+    std::fill(atlas_.begin(), atlas_.end(), 0);
+    pen_x_ = pen_y_ = 1;
+    shelf_ = 0;
+    dirty_top_ = 0;
+    dirty_bottom_ = kAtlas;
 }
 
 int Shaper::face_for(std::uint32_t codepoint) const
@@ -160,9 +160,9 @@ bool Shaper::joins(std::uint32_t previous, std::uint32_t next)
     }
 }
 
-const Shaper::Shaped &Shaper::shaped(int face, std::string_view text)
+const Shaper::Shaped &Shaper::shaped(int face, std::string_view text, bool right_to_left)
 {
-    std::string key(1, static_cast<char>(face));
+    std::string key{static_cast<char>(face), right_to_left ? 'r' : 'l'};
     key.append(text);
     if (const auto it = shaped_.find(key); it != shaped_.end())
         return it->second;
@@ -173,7 +173,8 @@ const Shaper::Shaped &Shaper::shaped(int face, std::string_view text)
     hb_buffer_set_flags(buffer, HB_BUFFER_FLAG_DO_NOT_INSERT_DOTTED_CIRCLE);
     hb_buffer_add_utf8(buffer, text.data(), static_cast<int>(text.size()), 0,
                        static_cast<int>(text.size()));
-    hb_buffer_guess_segment_properties(buffer);
+    hb_buffer_set_direction(buffer, right_to_left ? HB_DIRECTION_RTL : HB_DIRECTION_LTR);
+    hb_buffer_guess_segment_properties(buffer); // the script
     hb_shape(faces_[static_cast<std::size_t>(face)]->font, buffer, nullptr, 0);
     unsigned count = 0;
     const hb_glyph_info_t *info = hb_buffer_get_glyph_infos(buffer, &count);
@@ -219,13 +220,8 @@ const Shaper::Slot *Shaper::slot(int face, std::uint32_t glyph)
     }
     if (pen_y_ + h + 1 > kAtlas)
     {
-        // Full: start over. Glyphs still on screen come back over the next frames.
-        slots_.clear();
-        std::fill(atlas_.begin(), atlas_.end(), 0);
-        pen_x_ = pen_y_ = 1;
-        shelf_ = 0;
-        dirty_top_ = 0;
-        dirty_bottom_ = kAtlas;
+        full_ = true;
+        return nullptr;
     }
     std::vector<std::uint8_t> coverage(static_cast<std::size_t>(w * h), 0);
     stbtt_MakeGlyphBitmap(&f.info, &coverage[static_cast<std::size_t>(kRange * w + kRange)], x1 - x0,
@@ -267,9 +263,9 @@ const Shaper::Slot *Shaper::slot(int face, std::uint32_t glyph)
 }
 
 float Shaper::shape(int face, std::string_view text, float x, float y, float size,
-                    std::vector<GlyphQuad> *quads)
+                    std::vector<GlyphQuad> *quads, bool right_to_left)
 {
-    const Shaped &run = shaped(face, text);
+    const Shaped &run = shaped(face, text, right_to_left);
     const Face &f = *faces_[static_cast<std::size_t>(face)];
     const float units = size * f.scale / f.upem;  // font units to output pixels
     const float pixels = size * f.scale / kPixels; // atlas pixels to output pixels

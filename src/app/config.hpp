@@ -21,6 +21,7 @@ const std::string kCredentials = std::string(kDataDir) + "/cspot-creds.json";
 const std::string kSettings = std::string(kDataDir) + "/settings.json";
 const std::string kHome = std::string(kDataDir) + "/home.json"; // last Home page
 const std::string kLibrary = std::string(kDataDir) + "/library.json"; // last Your Library
+const std::string kSearches = std::string(kDataDir) + "/searches.json"; // recent searches
 // The web player's operation ids last read from the web-player-ids branch.
 const std::string kWebPlayerIds = std::string(kDataDir) + "/web-player-ids.json";
 // Downloaded covers, by URL hash. ponytail: never pruned (directory listing

@@ -1,0 +1,1189 @@
+{
+ "data": {
+  "searchV2": {
+   "chipOrder": {
+    "items": []
+   },
+   "topResultsV2": {
+    "itemsV2": [
+     {
+      "item": {
+       "__typename": "GenreResponseWrapper",
+       "data": {
+        "uri": "spotify:genre:x",
+        "name": "Skipped"
+       }
+      }
+     },
+     {
+      "item": {
+       "__typename": "ArtistResponseWrapper",
+       "data": {
+        "__typename": "Artist",
+        "uri": "spotify:artist:ar1",
+        "profile": {
+         "name": "Amara Quinn"
+        },
+        "visuals": {
+         "avatarImage": {
+          "sources": [
+           {
+            "url": "artist1-64",
+            "width": 64,
+            "height": 64
+           },
+           {
+            "url": "artist1-300",
+            "width": 300,
+            "height": 300
+           },
+           {
+            "url": "artist1-640",
+            "width": 640,
+            "height": 640
+           }
+          ]
+         }
+        }
+       }
+      },
+      "matchedFields": []
+     },
+     {
+      "item": {
+       "__typename": "TrackResponseWrapper",
+       "data": {
+        "__typename": "Track",
+        "uri": "spotify:track:t1",
+        "name": "Amber Harbour",
+        "artists": {
+         "items": [
+          {
+           "uri": "spotify:artist:thepaperlanterns",
+           "profile": {
+            "name": "The Paper Lanterns"
+           }
+          }
+         ]
+        },
+        "duration": {
+         "totalMilliseconds": 214000
+        },
+        "albumOfTrack": {
+         "uri": "spotify:album:al1",
+         "name": "Low Tide",
+         "coverArt": {
+          "sources": [
+           {
+            "url": "track1-64",
+            "width": 64,
+            "height": 64
+           },
+           {
+            "url": "track1-300",
+            "width": 300,
+            "height": 300
+           },
+           {
+            "url": "track1-640",
+            "width": 640,
+            "height": 640
+           }
+          ]
+         }
+        }
+       }
+      },
+      "matchedFields": []
+     }
+    ]
+   },
+   "tracksV2": {
+    "totalCount": 10,
+    "items": [
+     {
+      "item": {
+       "__typename": "TrackResponseWrapper",
+       "data": {
+        "__typename": "Track",
+        "uri": "spotify:track:t1",
+        "name": "Amber Harbour",
+        "artists": {
+         "items": [
+          {
+           "uri": "spotify:artist:thepaperlanterns",
+           "profile": {
+            "name": "The Paper Lanterns"
+           }
+          }
+         ]
+        },
+        "duration": {
+         "totalMilliseconds": 214000
+        },
+        "albumOfTrack": {
+         "uri": "spotify:album:al1",
+         "name": "Low Tide",
+         "coverArt": {
+          "sources": [
+           {
+            "url": "track1-64",
+            "width": 64,
+            "height": 64
+           },
+           {
+            "url": "track1-300",
+            "width": 300,
+            "height": 300
+           },
+           {
+            "url": "track1-640",
+            "width": 640,
+            "height": 640
+           }
+          ]
+         }
+        }
+       }
+      },
+      "matchedFields": []
+     },
+     {
+      "item": {
+       "__typename": "TrackResponseWrapper",
+       "data": {
+        "__typename": "Track",
+        "uri": "spotify:track:t2",
+        "name": "Amsterdam Rain",
+        "artists": {
+         "items": [
+          {
+           "uri": "spotify:artist:mirasolan",
+           "profile": {
+            "name": "Mira Solan"
+           }
+          },
+          {
+           "uri": "spotify:artist:thepaperlanterns",
+           "profile": {
+            "name": "The Paper Lanterns"
+           }
+          }
+         ]
+        },
+        "duration": {
+         "totalMilliseconds": 187000
+        },
+        "albumOfTrack": {
+         "uri": "spotify:album:al2",
+         "name": "Night Trams",
+         "coverArt": {
+          "sources": [
+           {
+            "url": "track2-64",
+            "width": 64,
+            "height": 64
+           },
+           {
+            "url": "track2-300",
+            "width": 300,
+            "height": 300
+           },
+           {
+            "url": "track2-640",
+            "width": 640,
+            "height": 640
+           }
+          ]
+         }
+        }
+       }
+      },
+      "matchedFields": []
+     },
+     {
+      "item": {
+       "__typename": "TrackResponseWrapper",
+       "data": {
+        "__typename": "Track",
+        "uri": "spotify:track:t3",
+        "name": "Among the Reeds",
+        "artists": {
+         "items": [
+          {
+           "uri": "spotify:artist:junipervale",
+           "profile": {
+            "name": "Juniper Vale"
+           }
+          }
+         ]
+        },
+        "duration": {
+         "totalMilliseconds": 243000
+        },
+        "albumOfTrack": {
+         "uri": "spotify:album:al3",
+         "name": "Field Notes",
+         "coverArt": {
+          "sources": [
+           {
+            "url": "track3-64",
+            "width": 64,
+            "height": 64
+           },
+           {
+            "url": "track3-300",
+            "width": 300,
+            "height": 300
+           },
+           {
+            "url": "track3-640",
+            "width": 640,
+            "height": 640
+           }
+          ]
+         }
+        }
+       }
+      },
+      "matchedFields": []
+     },
+     {
+      "item": {
+       "__typename": "TrackResponseWrapper",
+       "data": {
+        "__typename": "Track",
+        "uri": "spotify:track:t4",
+        "name": "Amen to the Morning and Every Other Long Title That Keeps On Going",
+        "artists": {
+         "items": [
+          {
+           "uri": "spotify:artist:orchardchoir",
+           "profile": {
+            "name": "Orchard Choir"
+           }
+          }
+         ]
+        },
+        "duration": {
+         "totalMilliseconds": 305000
+        },
+        "albumOfTrack": {
+         "uri": "spotify:album:al4",
+         "name": "Sunday",
+         "coverArt": {
+          "sources": [
+           {
+            "url": "track4-64",
+            "width": 64,
+            "height": 64
+           },
+           {
+            "url": "track4-300",
+            "width": 300,
+            "height": 300
+           },
+           {
+            "url": "track4-640",
+            "width": 640,
+            "height": 640
+           }
+          ]
+         }
+        }
+       }
+      },
+      "matchedFields": []
+     },
+     {
+      "item": {
+       "__typename": "TrackResponseWrapper",
+       "data": {
+        "__typename": "Track",
+        "uri": "spotify:track:t5",
+        "name": "Amulet",
+        "artists": {
+         "items": [
+          {
+           "uri": "spotify:artist:kestrel",
+           "profile": {
+            "name": "Kestrel"
+           }
+          }
+         ]
+        },
+        "duration": {
+         "totalMilliseconds": 199000
+        },
+        "albumOfTrack": {
+         "uri": "spotify:album:al5",
+         "name": "Amulet",
+         "coverArt": {
+          "sources": [
+           {
+            "url": "track5-64",
+            "width": 64,
+            "height": 64
+           },
+           {
+            "url": "track5-300",
+            "width": 300,
+            "height": 300
+           },
+           {
+            "url": "track5-640",
+            "width": 640,
+            "height": 640
+           }
+          ]
+         }
+        }
+       }
+      },
+      "matchedFields": []
+     },
+     {
+      "item": {
+       "__typename": "TrackResponseWrapper",
+       "data": {
+        "__typename": "Track",
+        "uri": "spotify:track:t6",
+        "name": "American Postcard",
+        "artists": {
+         "items": [
+          {
+           "uri": "spotify:artist:harbourlights",
+           "profile": {
+            "name": "Harbour Lights"
+           }
+          }
+         ]
+        },
+        "duration": {
+         "totalMilliseconds": 221000
+        },
+        "albumOfTrack": {
+         "uri": "spotify:album:al6",
+         "name": "Letters Home",
+         "coverArt": {
+          "sources": [
+           {
+            "url": "track6-64",
+            "width": 64,
+            "height": 64
+           },
+           {
+            "url": "track6-300",
+            "width": 300,
+            "height": 300
+           },
+           {
+            "url": "track6-640",
+            "width": 640,
+            "height": 640
+           }
+          ]
+         }
+        }
+       }
+      },
+      "matchedFields": []
+     },
+     {
+      "item": {
+       "__typename": "TrackResponseWrapper",
+       "data": {
+        "__typename": "Track",
+        "uri": "spotify:track:t7",
+        "name": "Amaranth",
+        "artists": {
+         "items": [
+          {
+           "uri": "spotify:artist:junipervale",
+           "profile": {
+            "name": "Juniper Vale"
+           }
+          }
+         ]
+        },
+        "duration": {
+         "totalMilliseconds": 176000
+        },
+        "albumOfTrack": {
+         "uri": "spotify:album:al7",
+         "name": "Field Notes",
+         "coverArt": {
+          "sources": [
+           {
+            "url": "track7-64",
+            "width": 64,
+            "height": 64
+           },
+           {
+            "url": "track7-300",
+            "width": 300,
+            "height": 300
+           },
+           {
+            "url": "track7-640",
+            "width": 640,
+            "height": 640
+           }
+          ]
+         }
+        }
+       }
+      },
+      "matchedFields": []
+     },
+     {
+      "item": {
+       "__typename": "TrackResponseWrapper",
+       "data": {
+        "__typename": "Track",
+        "uri": "spotify:track:t8",
+        "name": "Amble",
+        "artists": {
+         "items": [
+          {
+           "uri": "spotify:artist:mirasolan",
+           "profile": {
+            "name": "Mira Solan"
+           }
+          }
+         ]
+        },
+        "duration": {
+         "totalMilliseconds": 158000
+        },
+        "albumOfTrack": {
+         "uri": "spotify:album:al8",
+         "name": "Night Trams",
+         "coverArt": {
+          "sources": [
+           {
+            "url": "track8-64",
+            "width": 64,
+            "height": 64
+           },
+           {
+            "url": "track8-300",
+            "width": 300,
+            "height": 300
+           },
+           {
+            "url": "track8-640",
+            "width": 640,
+            "height": 640
+           }
+          ]
+         }
+        }
+       }
+      },
+      "matchedFields": []
+     },
+     {
+      "item": {
+       "__typename": "TrackResponseWrapper",
+       "data": {
+        "__typename": "Track",
+        "uri": "spotify:track:t9",
+        "name": "Amity Road",
+        "artists": {
+         "items": [
+          {
+           "uri": "spotify:artist:kestrel",
+           "profile": {
+            "name": "Kestrel"
+           }
+          }
+         ]
+        },
+        "duration": {
+         "totalMilliseconds": 232000
+        },
+        "albumOfTrack": {
+         "uri": "spotify:album:al9",
+         "name": "Amulet",
+         "coverArt": {
+          "sources": [
+           {
+            "url": "track9-64",
+            "width": 64,
+            "height": 64
+           },
+           {
+            "url": "track9-300",
+            "width": 300,
+            "height": 300
+           },
+           {
+            "url": "track9-640",
+            "width": 640,
+            "height": 640
+           }
+          ]
+         }
+        }
+       }
+      },
+      "matchedFields": []
+     },
+     {
+      "item": {
+       "__typename": "TrackResponseWrapper",
+       "data": {
+        "__typename": "Track",
+        "uri": "spotify:track:t10",
+        "name": "Amperage",
+        "artists": {
+         "items": [
+          {
+           "uri": "spotify:artist:lowvoltage",
+           "profile": {
+            "name": "Low Voltage"
+           }
+          }
+         ]
+        },
+        "duration": {
+         "totalMilliseconds": 201000
+        },
+        "albumOfTrack": {
+         "uri": "spotify:album:al10",
+         "name": "Currents",
+         "coverArt": {
+          "sources": [
+           {
+            "url": "track10-64",
+            "width": 64,
+            "height": 64
+           },
+           {
+            "url": "track10-300",
+            "width": 300,
+            "height": 300
+           },
+           {
+            "url": "track10-640",
+            "width": 640,
+            "height": 640
+           }
+          ]
+         }
+        }
+       }
+      },
+      "matchedFields": []
+     }
+    ]
+   },
+   "artists": {
+    "items": [
+     {
+      "__typename": "ArtistResponseWrapper",
+      "data": {
+       "__typename": "Artist",
+       "uri": "spotify:artist:ar1",
+       "profile": {
+        "name": "Amara Quinn"
+       },
+       "visuals": {
+        "avatarImage": {
+         "sources": [
+          {
+           "url": "artist1-64",
+           "width": 64,
+           "height": 64
+          },
+          {
+           "url": "artist1-300",
+           "width": 300,
+           "height": 300
+          },
+          {
+           "url": "artist1-640",
+           "width": 640,
+           "height": 640
+          }
+         ]
+        }
+       }
+      }
+     },
+     {
+      "__typename": "ArtistResponseWrapper",
+      "data": {
+       "__typename": "Artist",
+       "uri": "spotify:artist:ar2",
+       "profile": {
+        "name": "Amber Coast"
+       },
+       "visuals": {
+        "avatarImage": {
+         "sources": [
+          {
+           "url": "artist2-64",
+           "width": 64,
+           "height": 64
+          },
+          {
+           "url": "artist2-300",
+           "width": 300,
+           "height": 300
+          },
+          {
+           "url": "artist2-640",
+           "width": 640,
+           "height": 640
+          }
+         ]
+        }
+       }
+      }
+     },
+     {
+      "__typename": "ArtistResponseWrapper",
+      "data": {
+       "__typename": "Artist",
+       "uri": "spotify:artist:ar3",
+       "profile": {
+        "name": "Amir and the Wires"
+       },
+       "visuals": {
+        "avatarImage": {
+         "sources": [
+          {
+           "url": "artist3-64",
+           "width": 64,
+           "height": 64
+          },
+          {
+           "url": "artist3-300",
+           "width": 300,
+           "height": 300
+          },
+          {
+           "url": "artist3-640",
+           "width": 640,
+           "height": 640
+          }
+         ]
+        }
+       }
+      }
+     },
+     {
+      "__typename": "ArtistResponseWrapper",
+      "data": {
+       "__typename": "Artist",
+       "uri": "spotify:artist:ar4",
+       "profile": {
+        "name": "Amy Lindqvist"
+       },
+       "visuals": {
+        "avatarImage": {
+         "sources": [
+          {
+           "url": "artist4-64",
+           "width": 64,
+           "height": 64
+          },
+          {
+           "url": "artist4-300",
+           "width": 300,
+           "height": 300
+          },
+          {
+           "url": "artist4-640",
+           "width": 640,
+           "height": 640
+          }
+         ]
+        }
+       }
+      }
+     },
+     {
+      "__typename": "ArtistResponseWrapper",
+      "data": {
+       "__typename": "Artist",
+       "uri": "spotify:artist:ar5",
+       "profile": {
+        "name": "Amos Field"
+       },
+       "visuals": {
+        "avatarImage": {
+         "sources": [
+          {
+           "url": "artist5-64",
+           "width": 64,
+           "height": 64
+          },
+          {
+           "url": "artist5-300",
+           "width": 300,
+           "height": 300
+          },
+          {
+           "url": "artist5-640",
+           "width": 640,
+           "height": 640
+          }
+         ]
+        }
+       }
+      }
+     },
+     {
+      "__typename": "ArtistResponseWrapper",
+      "data": {
+       "__typename": "Artist",
+       "uri": "spotify:artist:ar6",
+       "profile": {
+        "name": "The Amateurs"
+       },
+       "visuals": {
+        "avatarImage": {
+         "sources": [
+          {
+           "url": "artist6-64",
+           "width": 64,
+           "height": 64
+          },
+          {
+           "url": "artist6-300",
+           "width": 300,
+           "height": 300
+          },
+          {
+           "url": "artist6-640",
+           "width": 640,
+           "height": 640
+          }
+         ]
+        }
+       }
+      }
+     },
+     {
+      "__typename": "ArtistResponseWrapper",
+      "data": {
+       "__typename": "Artist",
+       "uri": "spotify:artist:ar7",
+       "profile": {
+        "name": "Amani"
+       },
+       "visuals": {
+        "avatarImage": {
+         "sources": [
+          {
+           "url": "artist7-64",
+           "width": 64,
+           "height": 64
+          },
+          {
+           "url": "artist7-300",
+           "width": 300,
+           "height": 300
+          },
+          {
+           "url": "artist7-640",
+           "width": 640,
+           "height": 640
+          }
+         ]
+        }
+       }
+      }
+     },
+     {
+      "__typename": "ArtistResponseWrapper",
+      "data": {
+       "__typename": "Artist",
+       "uri": "spotify:artist:ar8",
+       "profile": {
+        "name": "Amsel"
+       },
+       "visuals": {
+        "avatarImage": {
+         "sources": [
+          {
+           "url": "artist8-64",
+           "width": 64,
+           "height": 64
+          },
+          {
+           "url": "artist8-300",
+           "width": 300,
+           "height": 300
+          },
+          {
+           "url": "artist8-640",
+           "width": 640,
+           "height": 640
+          }
+         ]
+        }
+       }
+      }
+     },
+     {
+      "__typename": "ArtistResponseWrapper",
+      "data": {
+       "__typename": "Artist",
+       "uri": "spotify:artist:ar9",
+       "profile": {
+        "name": "Ampersand"
+       },
+       "visuals": {
+        "avatarImage": {
+         "sources": [
+          {
+           "url": "artist9-64",
+           "width": 64,
+           "height": 64
+          },
+          {
+           "url": "artist9-300",
+           "width": 300,
+           "height": 300
+          },
+          {
+           "url": "artist9-640",
+           "width": 640,
+           "height": 640
+          }
+         ]
+        }
+       }
+      }
+     }
+    ]
+   },
+   "albumsV2": {
+    "items": [
+     {
+      "__typename": "AlbumResponseWrapper",
+      "data": {
+       "__typename": "Album",
+       "uri": "spotify:album:a1",
+       "name": "Ambient Kitchens",
+       "artists": {
+        "items": [
+         {
+          "uri": "spotify:artist:lowvoltage",
+          "profile": {
+           "name": "Low Voltage"
+          }
+         }
+        ]
+       },
+       "coverArt": {
+        "sources": [
+         {
+          "url": "album1-64",
+          "width": 64,
+          "height": 64
+         },
+         {
+          "url": "album1-300",
+          "width": 300,
+          "height": 300
+         },
+         {
+          "url": "album1-640",
+          "width": 640,
+          "height": 640
+         }
+        ]
+       },
+       "date": {
+        "year": 2021
+       }
+      }
+     },
+     {
+      "__typename": "AlbumResponseWrapper",
+      "data": {
+       "__typename": "Album",
+       "uri": "spotify:album:a2",
+       "name": "Amulet",
+       "artists": {
+        "items": [
+         {
+          "uri": "spotify:artist:kestrel",
+          "profile": {
+           "name": "Kestrel"
+          }
+         }
+        ]
+       },
+       "coverArt": {
+        "sources": [
+         {
+          "url": "album2-64",
+          "width": 64,
+          "height": 64
+         },
+         {
+          "url": "album2-300",
+          "width": 300,
+          "height": 300
+         },
+         {
+          "url": "album2-640",
+          "width": 640,
+          "height": 640
+         }
+        ]
+       },
+       "date": {
+        "year": 2021
+       }
+      }
+     },
+     {
+      "__typename": "PreReleaseResponseWrapper",
+      "data": {
+       "uri": "spotify:prerelease:1"
+      }
+     },
+     {
+      "__typename": "AlbumResponseWrapper",
+      "data": {
+       "__typename": "Album",
+       "uri": "spotify:album:a3",
+       "name": "American Weather",
+       "artists": {
+        "items": [
+         {
+          "uri": "spotify:artist:harbourlights",
+          "profile": {
+           "name": "Harbour Lights"
+          }
+         }
+        ]
+       },
+       "coverArt": {
+        "sources": [
+         {
+          "url": "album3-64",
+          "width": 64,
+          "height": 64
+         },
+         {
+          "url": "album3-300",
+          "width": 300,
+          "height": 300
+         },
+         {
+          "url": "album3-640",
+          "width": 640,
+          "height": 640
+         }
+        ]
+       },
+       "date": {
+        "year": 2021
+       }
+      }
+     },
+     {
+      "__typename": "AlbumResponseWrapper",
+      "data": {
+       "__typename": "Album",
+       "uri": "spotify:album:a4",
+       "name": "Amaranth Sessions",
+       "artists": {
+        "items": [
+         {
+          "uri": "spotify:artist:junipervale",
+          "profile": {
+           "name": "Juniper Vale"
+          }
+         }
+        ]
+       },
+       "coverArt": {
+        "sources": [
+         {
+          "url": "album4-64",
+          "width": 64,
+          "height": 64
+         },
+         {
+          "url": "album4-300",
+          "width": 300,
+          "height": 300
+         },
+         {
+          "url": "album4-640",
+          "width": 640,
+          "height": 640
+         }
+        ]
+       },
+       "date": {
+        "year": 2021
+       }
+      }
+     },
+     {
+      "__typename": "AlbumResponseWrapper",
+      "data": {
+       "__typename": "Album",
+       "uri": "spotify:album:a5",
+       "name": "Amen Corner",
+       "artists": {
+        "items": [
+         {
+          "uri": "spotify:artist:orchardchoir",
+          "profile": {
+           "name": "Orchard Choir"
+          }
+         }
+        ]
+       },
+       "coverArt": {
+        "sources": [
+         {
+          "url": "album5-64",
+          "width": 64,
+          "height": 64
+         },
+         {
+          "url": "album5-300",
+          "width": 300,
+          "height": 300
+         },
+         {
+          "url": "album5-640",
+          "width": 640,
+          "height": 640
+         }
+        ]
+       },
+       "date": {
+        "year": 2021
+       }
+      }
+     }
+    ]
+   },
+   "playlists": {
+    "items": [
+     {
+      "__typename": "PlaylistResponseWrapper",
+      "data": {
+       "__typename": "Playlist",
+       "uri": "spotify:playlist:p1",
+       "name": "Amapiano Evening",
+       "description": "",
+       "ownerV2": {
+        "data": {
+         "name": "Spotify"
+        }
+       },
+       "images": {
+        "items": [
+         {
+          "sources": [
+           {
+            "url": "playlist1",
+            "width": null,
+            "height": null
+           }
+          ]
+         }
+        ]
+       }
+      }
+     },
+     {
+      "__typename": "PlaylistResponseWrapper",
+      "data": {
+       "__typename": "Playlist",
+       "uri": "spotify:playlist:p2",
+       "name": "Ambient Focus",
+       "description": "",
+       "ownerV2": {
+        "data": {
+         "name": "Spotify"
+        }
+       },
+       "images": {
+        "items": [
+         {
+          "sources": [
+           {
+            "url": "playlist2",
+            "width": null,
+            "height": null
+           }
+          ]
+         }
+        ]
+       }
+      }
+     },
+     {
+      "__typename": "PlaylistResponseWrapper",
+      "data": {
+       "__typename": "Playlist",
+       "uri": "spotify:playlist:p3",
+       "name": "Americana Road Trip",
+       "description": "",
+       "ownerV2": {
+        "data": {
+         "name": "Sam"
+        }
+       },
+       "images": {
+        "items": [
+         {
+          "sources": [
+           {
+            "url": "playlist3",
+            "width": null,
+            "height": null
+           }
+          ]
+         }
+        ]
+       }
+      }
+     },
+     {
+      "__typename": "PlaylistResponseWrapper",
+      "data": {
+       "__typename": "Playlist",
+       "uri": "spotify:playlist:p4",
+       "name": "AM Coffee",
+       "description": "",
+       "ownerV2": {
+        "data": {
+         "name": "Spotify"
+        }
+       },
+       "images": {
+        "items": [
+         {
+          "sources": [
+           {
+            "url": "playlist4",
+            "width": null,
+            "height": null
+           }
+          ]
+         }
+        ]
+       }
+      }
+     }
+    ]
+   }
+  }
+ }
+}

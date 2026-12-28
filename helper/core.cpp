@@ -9,6 +9,7 @@
 // connection but reads nothing: at most one state waits for it, newer ones replace it.
 
 #include <arpa/inet.h>
+#include <dirent.h>
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <poll.h>
@@ -161,8 +162,9 @@ class AppLink
 class Covers
 {
   public:
-    Covers()
+    void start()
     {
+        clean();
         std::thread([this] { run(); }).detach(); // ends with the process (_exit)
     }
 
@@ -179,6 +181,17 @@ class Covers
     }
 
   private:
+    // Covers an earlier core left behind.
+    static void clean()
+    {
+        DIR *folder = opendir(kShellDir);
+        while (const dirent *entry = folder ? readdir(folder) : nullptr)
+            if (std::string(entry->d_name).rfind("cover-", 0) == 0)
+                unlink((std::string(kShellDir) + "/" + entry->d_name).c_str());
+        if (folder)
+            closedir(folder);
+    }
+
     void run()
     {
         std::deque<std::string> kept;
@@ -243,7 +256,11 @@ class Core
   public:
     bool open()
     {
-        return app_.listen() && sink_->listen();
+        if (!app_.listen() || !sink_->listen())
+            return false;
+        // Only now: another core that runs still needs its files.
+        covers_.start();
+        return true;
     }
 
     // Until asked to quit, or nobody needs it any more.
@@ -350,8 +367,6 @@ class Core
             engine_->previous();
         else if (name == "quality")
             engine_->set_quality(command.value("quality", 2));
-        else if (name == "hold")
-            engine_->hold_first_play(command.value("ms", 0u));
         else
             return false;
         return true;
@@ -389,7 +404,8 @@ class Core
         config.client_id = command.value("client_id", std::string());
         config.device_name = command.value("device_name", std::string("PS5"));
         config.quality = command.value("quality", 2);
-        config.volume = volume_ = std::clamp(command.value("volume", 10), 0, 10);
+        config.volume = std::clamp(command.value("volume", 10), 0, 10);
+        config.hold_ms = command.value("hold_ms", 0u);
         config.phone_volume = phone_volume_ = command.value("phone_volume", true);
         show_card(command.value("card", true));
         if (command.value("retry_sound", false))
@@ -403,9 +419,13 @@ class Core
         {
             hui::sys::log("[CORE] already signed in: going on");
             engine_->set_quality(config.quality);
+            // volume_ stays: the card may have changed it, and the app takes it from the state.
             engine_->set_volume(volume_, phone_volume_);
+            if (config.hold_ms > 0)
+                engine_->hold_first_play(config.hold_ms);
             return true;
         }
+        volume_ = config.volume;
         engine_.reset();
         error_.clear();
         std::string error;
@@ -486,11 +506,13 @@ class Core
                 last_state_ = std::move(text);
                 app_.send({{"state", std::move(state)}, {"position", now.position_ms}});
                 position_sent_us_ = time;
+                position_sent_ms_ = now.position_ms;
             }
-            else if (!now.paused && time - position_sent_us_ > kSecond)
+            else if (now.paused ? now.position_ms != position_sent_ms_ : time - position_sent_us_ > kSecond)
             {
                 app_.send({{"position", now.position_ms}});
                 position_sent_us_ = time;
+                position_sent_ms_ = now.position_ms;
             }
         }
 
@@ -522,6 +544,7 @@ class Core
     bool phone_volume_ = true;
     std::string last_state_;
     std::int64_t published_us_ = 0, position_sent_us_ = 0;
+    std::uint32_t position_sent_ms_ = 0;
 };
 
 } // namespace

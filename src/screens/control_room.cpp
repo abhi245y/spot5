@@ -20,6 +20,7 @@
 #include "screens/style.hpp"
 #include "screens/timezones.hpp"
 #include "ui/components/keyboard.hpp"
+#include "screens/parts.hpp"
 #include "ui/glyphs.hpp"
 #include "ui/motion.hpp"
 #include "ui/theme.hpp"
@@ -252,20 +253,6 @@ float centred(float cy, float size)
     return cy + 0.35f * size;
 }
 
-ui::Theme keyboard_theme()
-{
-    ui::Theme theme = ui::default_theme();
-    for (const ui::Theme &t : ui::themes())
-        if (std::string_view(t.id) == "acrylic")
-            theme = t;
-    theme.primary = kAccent;
-    theme.accent = kAccent;
-    theme.focus = kAccent;
-    theme.on_primary = kDeep;
-    theme.surface = kSurface.with_alpha(0.8f);
-    return theme;
-}
-
 class ControlRoom final : public Screen
 {
   public:
@@ -282,7 +269,7 @@ class ControlRoom final : public Screen
         marker_.snap(rail_rect(0).y);
         footer_shown_ = footer_previous_ = footer_text();
 
-        keyboard_.style.theme = keyboard_theme();
+        keyboard_.style.theme = keyboard_theme(kAccent, kDeep, kSurface);
         keyboard_.style.bindings = ui::KeyboardBindings::standard();
         keyboard_.style.max_length = kNameLimit;
         keyboard_.set_bounds({kSheet.x + 60, kSheet.y + 210, kSheet.w - 120, kSheet.h - 250});

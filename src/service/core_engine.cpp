@@ -11,6 +11,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <utility>
 
 #include "app/config.hpp"
 #include "build_id.h"
@@ -95,7 +96,7 @@ std::unique_ptr<CoreEngine> CoreEngine::open(std::string &error)
     if (engine->fd_ >= 0)
     {
         hui::sys::log("[APP] ending another build's core (%s)", engine->build_.c_str());
-        quit_and_close(engine->fd_);
+        quit_and_close(std::exchange(engine->fd_, -1));
         engine->drop();
     }
     if (!send_payload(kCore, error))
@@ -134,6 +135,7 @@ void CoreEngine::drop()
         close(fd_);
     fd_ = -1;
     in_.clear();
+    build_.clear(); // the next core says its own
 }
 
 bool CoreEngine::greet()
@@ -156,7 +158,8 @@ bool CoreEngine::login(const EngineConfig &config, const std::string &login, std
                     {"volume", config.volume},
                     {"phone_volume", config.phone_volume},
                     {"card", config.card},
-                    {"retry_sound", config.retry_sound}};
+                    {"retry_sound", config.retry_sound},
+                    {"hold_ms", config.hold_ms}};
     std::string text = command.dump(-1, ' ', false, json::error_handler_t::replace);
     text.pop_back();
     const bool ok = call(std::move(text), kLoginTimeoutMs);
@@ -342,11 +345,6 @@ void CoreEngine::next()
 void CoreEngine::previous()
 {
     send(R"({"cmd":"previous"})");
-}
-
-void CoreEngine::hold_first_play(std::uint32_t ms)
-{
-    send(json{{"cmd", "hold"}, {"ms", ms}}.dump());
 }
 
 } // namespace service

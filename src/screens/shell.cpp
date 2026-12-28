@@ -19,6 +19,7 @@
 #include "screens/artist.hpp"
 #include "screens/library.hpp"
 #include "screens/playlist.hpp"
+#include "screens/search.hpp"
 #include "screens/style.hpp"
 
 namespace screens
@@ -29,6 +30,7 @@ constexpr float kTapSeconds = 0.3f;
 constexpr float kQuitSeconds = 3.0f;
 constexpr float kHomeHoldSeconds = 0.6f; // Circle held on a page: all the way Home
 constexpr float kDrainSeconds = 0.45f; // a released ring empties this fast
+constexpr int kTabCount = 3;           // Home, Library, Search
 
 namespace
 {
@@ -43,7 +45,7 @@ Shell::Shell(Context &context)
     : context_(context), launch_(make_launch(context)), home_(make_home(context)),
       playing_(make_now_playing(context)), menu_(make_control_room(context)),
       page_(make_playlist(context)), library_(make_library(context)), artist_(make_artist(context)),
-      song_menu_(context)
+      search_(make_search(context)), song_menu_(context)
 {
 }
 
@@ -67,6 +69,8 @@ Screen &Shell::screen(Id id)
         return *library_;
     case Id::artist:
         return *artist_;
+    case Id::search:
+        return *search_;
     }
     return *launch_;
 }
@@ -85,12 +89,13 @@ Shell::Id Shell::wanted(const Model &model) const
         return Id::playing;
     if (!stack_.empty())
         return stack_.back();
-    return library_tab_ ? Id::library : Id::home;
+    constexpr Id kTabs[kTabCount] = {Id::home, Id::library, Id::search};
+    return kTabs[tab_];
 }
 
 void Shell::go(Id next, Move move, float seconds)
 {
-    static const char *kNames[] = {"launch", "home", "playing", "control room", "page", "library", "artist"};
+    static const char *kNames[] = {"launch", "home", "playing", "control room", "page", "library", "artist", "search"};
     static const char *kMoves[] = {"none", "iris", "black", "slide"};
     sys::log("[UI] screen: %s -> %s (%s)", kNames[static_cast<int>(current_)],
              kNames[static_cast<int>(next)], kMoves[static_cast<int>(move)]);
@@ -113,15 +118,17 @@ void Shell::update(const Model &model, const InputFrame &input, float dt, ui::Fe
 
     // Home is the hub: Triangle opens Now Playing, Circle steps back (Now
     // Playing keeps Circle while its queue has the focus).
-    const bool browsing = current_ == Id::home || current_ == Id::library || current_ == Id::page ||
-                          current_ == Id::artist;
+    const bool tab = current_ == Id::home || current_ == Id::library || current_ == Id::search;
+    const bool browsing = tab || current_ == Id::page || current_ == Id::artist;
+    // With the Search keyboard open, Triangle types a space and L1 / R1 stay put.
+    const bool typing = current_ == Id::search && search_typing(*search_);
     // The song menu takes every button while it is open.
     const bool picking = song_menu_.is_open();
     if (picking)
     {
         // Nothing here: the song menu answers the buttons below.
     }
-    else if (!menu_open_ && browsing && model.has_track && input.is_pressed(Action::north))
+    else if (!menu_open_ && browsing && !typing && model.has_track && input.is_pressed(Action::north))
     {
         playing_open_ = true;
         feedback.play(audio::Cue::open);
@@ -142,7 +149,7 @@ void Shell::update(const Model &model, const InputFrame &input, float dt, ui::Fe
         if (back_held_ >= kHomeHoldSeconds)
         {
             stack_.clear();
-            library_tab_ = false;
+            tab_ = 0;
             request.kind = Request::Kind::home;
             back_held_ = -1.0f;
             feedback.play(audio::Cue::back, 0.85f);
@@ -158,11 +165,23 @@ void Shell::update(const Model &model, const InputFrame &input, float dt, ui::Fe
             context_.requests.push_back(request);
         }
     }
-    else if (!menu_open_ && (current_ == Id::home || current_ == Id::library) && stack_.empty() &&
+    else if (!menu_open_ && tab && !typing && stack_.empty() &&
              (input.is_pressed(Action::page_prev) || input.is_pressed(Action::page_next)))
     {
-        library_tab_ = !library_tab_;
-        feedback.play(audio::Cue::tab, library_tab_ ? 1.06f : 0.96f);
+        // In order, no wrapping.
+        const int step = input.is_pressed(Action::page_next) ? 1 : -1;
+        const int next = std::clamp(tab_ + step, 0, kTabCount - 1);
+        if (next != tab_)
+            feedback.play(audio::Cue::tab, step > 0 ? 1.06f : 0.96f);
+        else
+            feedback.play(audio::Cue::error, 1.0f, 0.0f, 0.6f);
+        tab_ = next;
+    }
+    else if (!menu_open_ && current_ == Id::search && stack_.empty() && input.is_pressed(Action::back) &&
+             !search_uses_back(*search_))
+    {
+        tab_ = 0;
+        feedback.play(audio::Cue::back);
     }
     if ((current_ != Id::page && current_ != Id::artist) || picking || menu_open_)
         back_held_ = -1.0f;
@@ -270,6 +289,13 @@ void Shell::update(const Model &model, const InputFrame &input, float dt, ui::Fe
         {
             menu_open_ = false;
         }
+        // Forgetting the login also forgets what was typed and found.
+        for (const Command command : commands)
+            if (command == Command::forget_login)
+            {
+                search_ = make_search(context_);
+                tab_ = 0;
+            }
     }
     // The screen that is leaving keeps animating while it is still visible.
     if (transition_.running && previous_ != current_)
@@ -289,8 +315,8 @@ void Shell::update(const Model &model, const InputFrame &input, float dt, ui::Fe
     }
     notice_age_ += dt;
     // ---- top bar: now-playing bar and the status pill ----
-    const bool hub = current_ == Id::home || current_ == Id::library || current_ == Id::page ||
-                     current_ == Id::artist;
+    const bool hub = current_ == Id::home || current_ == Id::library || current_ == Id::search ||
+                     current_ == Id::page || current_ == Id::artist;
     mini_.target = hub && model.has_track && !menu_open_ ? 1.0f : 0.0f;
     mini_.update(dt, 9.0f);
     // Only a hub screen moves it; Now Playing and Settings just fade it out
@@ -411,7 +437,8 @@ void Shell::compose(gfx::Renderer &renderer, const Model &model)
             current_ == Id::menu || (current_ == Id::playing && previous_ != Id::menu) ||
             ((current_ == Id::page || current_ == Id::artist) && previous_ != Id::playing && previous_ != Id::menu &&
              !(current_ == Id::artist && previous_ == Id::page)) ||
-            (current_ == Id::library && previous_ == Id::home);
+            (current_ == Id::library && previous_ == Id::home) ||
+            (current_ == Id::search && (previous_ == Id::home || previous_ == Id::library));
         const float direction = deeper ? 1.0f : -1.0f;
         record(old, previous_, model, out, -direction * slide * travel, 1.0f - 0.03f * travel);
         record(now, current_, model, in, direction * slide * (1.0f - travel),
@@ -483,9 +510,8 @@ void Shell::draw_overlays(gfx::DrawList &list, const Model &model)
     {
         // Left of the now-playing bar, else left of Home's account initial,
         // else in the corner.
-        const float right = mini_.value > 0.5f && d < 0.5f                      ? bar.x - 16
-                            : current_ == Id::home || current_ == Id::library ? 1758.0f
-                                                                              : kRight;
+        const bool tabs = current_ == Id::home || current_ == Id::library || current_ == Id::search;
+        const float right = mini_.value > 0.5f && d < 0.5f ? bar.x - 16 : tabs ? 1758.0f : kRight;
         const float w = status_width_.value;
         const gfx::Rect pill{right - w + 24.0f * (1.0f - shown), 56, w, 52};
         list.push_opacity(shown);

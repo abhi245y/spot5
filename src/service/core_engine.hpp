@@ -47,7 +47,6 @@ class CoreEngine : public Engine
     void set_paused(bool paused) override;
     void next() override;
     void previous() override;
-    void hold_first_play(std::uint32_t ms) override;
 
   private:
     struct State

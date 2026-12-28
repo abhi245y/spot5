@@ -30,8 +30,8 @@ class Session
     // itself and in_background() is false. `retry_sound`: see EngineConfig.
     static std::unique_ptr<Session> start(const app::Config &config, const screens::Settings &settings,
                                           const std::string &timezone, std::shared_ptr<cspot::LoginBlob> login,
-                                          bool background, bool retry_sound, std::string &error,
-                                          const Engine::Progress &progress);
+                                          bool background, bool retry_sound, std::uint32_t hold_ms,
+                                          std::string &error, const Engine::Progress &progress);
     ~Session();
     Session(const Session &) = delete;
     Session &operator=(const Session &) = delete;

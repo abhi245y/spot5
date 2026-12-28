@@ -141,6 +141,8 @@ Reply pathfinder(cspot::AccessKeyFetcher &keys, const char *operation, const std
     {
         hui::sys::log("[HOME] pathfinder: %s", e.what());
     }
+    if (reply.status == 412) // others see a retired id answered so
+        reply.status = 401;
     if (reply.status == 401)
         hui::sys::log("[HOME] pathfinder %s -> HTTP 401: Spotify no longer knows this operation id "
                       "(web player updated); Spot5 needs the new id", operation);
@@ -266,6 +268,17 @@ void Browser::lyrics(const std::string &track_uri)
     job.uri = track_uri;
     std::scoped_lock guard(lock_);
     jobs_.push_front(std::move(job)); // somebody is waiting to sing
+    wake_.notify_all();
+}
+
+void Browser::search(const std::string &query)
+{
+    Job job;
+    job.kind = Job::Kind::search;
+    job.uri = query;
+    std::scoped_lock guard(lock_);
+    std::erase_if(jobs_, [](const Job &queued) { return queued.kind == Job::Kind::search; });
+    jobs_.push_front(std::move(job)); // somebody is typing
     wake_.notify_all();
 }
 
@@ -402,6 +415,12 @@ std::shared_ptr<const screens::Lyrics> Browser::take_lyrics()
     return std::exchange(lyrics_, nullptr);
 }
 
+std::shared_ptr<const screens::SearchPage> Browser::take_search()
+{
+    std::scoped_lock guard(lock_);
+    return std::exchange(search_, nullptr);
+}
+
 long long Browser::library_fetched_ms()
 {
     std::scoped_lock guard(lock_);
@@ -435,7 +454,8 @@ std::optional<Resolved> Browser::take_resolved()
 bool Browser::busy()
 {
     std::scoped_lock guard(lock_);
-    return working_ || !jobs_.empty();
+    return working_ || std::any_of(jobs_.begin(), jobs_.end(),
+                                   [](const Job &job) { return job.kind != Job::Kind::search; });
 }
 
 std::int64_t Browser::fetched_ms()
@@ -462,7 +482,7 @@ void Browser::run()
                 return;
             job = std::move(jobs_.front());
             jobs_.pop_front();
-            working_ = true;
+            working_ = job.kind != Job::Kind::search; // busy() leaves searches out
         }
         // Replies are network input: a surprise in one must not end the app.
         try
@@ -504,6 +524,9 @@ void Browser::run()
             case Job::Kind::lyrics:
                 fetch_lyrics(job.uri);
                 break;
+            case Job::Kind::search:
+                fetch_search(job.uri);
+                break;
             }
         }
         catch (const std::exception &e)
@@ -533,6 +556,13 @@ void Browser::run()
                 lyrics->failed = true;
                 lyrics_ = std::move(lyrics);
             }
+            else if (job.kind == Job::Kind::search)
+            {
+                auto page = std::make_shared<screens::SearchPage>();
+                page->query = job.uri;
+                page->error = "Couldn't search. Try again in a moment.";
+                search_ = std::move(page);
+            }
         }
         std::scoped_lock guard(lock_);
         working_ = false;
@@ -543,6 +573,18 @@ void Browser::set_timezone(std::string timezone)
 {
     std::scoped_lock guard(lock_);
     timezone_ = std::move(timezone);
+}
+
+void Browser::set_country(const std::string &country)
+{
+    std::scoped_lock guard(lock_);
+    country_ = country;
+}
+
+std::string Browser::country()
+{
+    std::scoped_lock guard(lock_);
+    return country_;
 }
 
 void Browser::fetch_home()
@@ -588,7 +630,7 @@ void Browser::fetch_home()
         const std::vector<std::string> batch(
             wanted.begin() + static_cast<std::ptrdiff_t>(first),
             wanted.begin() + static_cast<std::ptrdiff_t>(std::min(wanted.size(), first + kTraitsBatch)));
-        const std::string request = home::metadata_request(batch, ctx_->config.countryCode);
+        const std::string request = home::metadata_request(batch, country());
         const Reply traits = call(*keys_, "extended-metadata/v0/extended-metadata",
                                   "application/protobuf", &request);
         if (traits.status != 200 || !home::parse_traits(traits.body, entities_, now))
@@ -659,7 +701,7 @@ void Browser::fetch_library()
         const std::vector<std::string> batch(
             wanted.begin() + static_cast<std::ptrdiff_t>(first),
             wanted.begin() + static_cast<std::ptrdiff_t>(std::min(wanted.size(), first + kTraitsBatch)));
-        const std::string request = home::metadata_request(batch, ctx_->config.countryCode, {home::kVisualIdentityTrait});
+        const std::string request = home::metadata_request(batch, country(), {home::kVisualIdentityTrait});
         const Reply reply = call(*keys_, "extended-metadata/v0/extended-metadata", "application/protobuf", &request);
         if (reply.status != 200 || !home::parse_traits(reply.body, art, now_ms()))
             break;
@@ -698,6 +740,23 @@ void Browser::fetch_lyrics(const std::string &uri)
     lyrics_ = std::move(lyrics);
 }
 
+void Browser::fetch_search(const std::string &query)
+{
+    auto page = std::make_shared<screens::SearchPage>();
+    const Reply reply = graphql("searchDesktop", library::kSearchDesktop, library::search_variables(query));
+    if (reply.status != 200 || !library::parse_search(reply.body, *page))
+    {
+        *page = {};
+        page->error = reply.status == 401 ? outdated("search") : "Couldn't search. Try again in a moment.";
+    }
+    page->query = query;
+    // The words stay out of the log.
+    hui::sys::log("[HOME] search: %zu songs, %zu artists, %zu albums, %zu playlists", page->songs.size(),
+                  page->artists.size(), page->albums.size(), page->playlists.size());
+    std::scoped_lock guard(lock_);
+    search_ = std::move(page);
+}
+
 void Browser::fetch_artist(const std::string &uri)
 {
     auto page = std::make_shared<screens::ArtistPage>();
@@ -729,7 +788,7 @@ void Browser::fetch_details(const std::vector<std::string> &uris)
         const std::vector<std::string> batch(
             uris.begin() + static_cast<std::ptrdiff_t>(first),
             uris.begin() + static_cast<std::ptrdiff_t>(std::min(uris.size(), first + kTraitsBatch)));
-        const std::string request = home::metadata_request(batch, ctx_->config.countryCode, {home::kTrackV4});
+        const std::string request = home::metadata_request(batch, country(), {home::kTrackV4});
         const Reply reply = call(*keys_, "extended-metadata/v0/extended-metadata", "application/protobuf", &request);
         std::map<std::string, screens::TrackRow> rows;
         if (reply.status != 200 || !home::parse_tracks(reply.body, rows))
@@ -767,7 +826,7 @@ Resolved Browser::fetch_radio(const std::string &track_uri)
     playlist.uri = mix;
     Resolved resolved = fetch_tracks(playlist);
     // Its title and radio artwork.
-    const std::string request = home::metadata_request({mix}, ctx_->config.countryCode);
+    const std::string request = home::metadata_request({mix}, country());
     const Reply traits = call(*keys_, "extended-metadata/v0/extended-metadata", "application/protobuf", &request);
     home::Entities entities;
     if (traits.status == 200 && home::parse_traits(traits.body, entities, now_ms()) && entities.count(mix) &&

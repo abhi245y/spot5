@@ -93,6 +93,8 @@ deps: | $(SDK_READY)
 	@bash tools/build-deps.sh
 build/deps/libbell.a: | $(SDK_READY)
 	@bash tools/build-deps.sh
+build/deps/libmbedtls.a: | build/deps/libbell.a # the same script makes both
+	@test -f $@ || bash tools/build-deps.sh
 opengl: | $(SDK_READY)
 	@bash tools/prepare-opengl.sh
 deploy:

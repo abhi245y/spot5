@@ -68,6 +68,8 @@ struct Status
     std::shared_ptr<const screens::Library> library; // kept across reconnects
     bool library_loading = false;
     std::shared_ptr<const screens::ArtistPage> artist;
+    std::shared_ptr<const screens::SearchPage> search;
+    std::vector<std::string> recent_searches;
     bool home_loading = false;
     int artwork_done = 0; // reported by the app while Step::artwork
     int artwork_total = 0;
@@ -109,7 +111,7 @@ class Controller
     void connect();
     void start_pairing();
     void step_pairing();
-    void start_session(std::shared_ptr<cspot::LoginBlob> login);
+    void start_session(std::shared_ptr<cspot::LoginBlob> login, std::uint32_t hold_ms = 0);
     bool check_engine();
     void step_ready();
     void step_reconnecting();
@@ -139,11 +141,16 @@ class Controller
     std::unique_ptr<service::Pairing> pairing_; // only in Pairing (and the login after it)
     std::int64_t reconnect_started_ms_ = 0;
     int core_failures_ = 0;    // Background play: how often the core let us down
+    std::int64_t session_since_ms_ = 0;
     bool retry_sound_ = false; // Background play was just turned on by hand
+    bool configured_ = false;  // settings_ holds the saved settings
     std::int64_t home_asked_ms_ = 0; // last refresh request, to keep calls rare
     std::int64_t artwork_since_ms_ = 0; // launch: when Step::artwork began
     std::int64_t library_asked_ms_ = 0; // last library request, to keep calls rare
     std::string artist_uri_;            // the artist page asked for last
+    std::string search_query_;          // the search asked for last
+    // Recent searches, changed and saved (controller thread).
+    void set_recent_searches(std::vector<std::string> recent);
     // Pages and queue (controller thread): track details by URI, and the
     // URIs already asked for (so a row on screen is asked once).
     std::map<std::string, screens::TrackRow> details_;

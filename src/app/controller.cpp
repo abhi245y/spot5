@@ -8,10 +8,12 @@
 #include <cstdio>
 #include <exception>
 #include <random>
+#include <utility>
 
 #include "platform/ps5/system.hpp"
 #include "service/core_engine.hpp"
 #include "service/home.hpp"
+#include "service/library.hpp"
 
 namespace app
 {
@@ -68,6 +70,7 @@ const char *state_name(State state)
 
 bool Controller::start()
 {
+    status_.recent_searches = service::library::recents_from_json(read_file(paths::kSearches));
     pthread_attr_t attr;
     pthread_attr_init(&attr);
     pthread_attr_setstacksize(&attr, 1 << 20); // cspot login + JSON parsing
@@ -185,10 +188,14 @@ void Controller::handle_commands()
         case Command::forget_login:
             // Delete the saved login and end the session; connecting again
             // then finds nothing saved and waits for the phone (Pairing).
+            session_.reset(); // first: a fetch that still runs would save them again
             std::remove(paths::kHome.c_str()); // that account's Home and Library
             std::remove(paths::kLibrary.c_str());
+            set_recent_searches({});
+            search_query_.clear();
             {
                 std::scoped_lock guard(lock_);
+                status_.search = nullptr;
                 status_.home = nullptr;
                 status_.library = nullptr;
                 status_.artist = nullptr;
@@ -197,7 +204,6 @@ void Controller::handle_commands()
                 hui::sys::log("[APP] saved login forgotten");
             else
                 hui::sys::log("[APP] could not delete %s (nothing saved?)", paths::kCredentials.c_str());
-            session_.reset();
             service::CoreEngine::stop_running(); // it must not go on with that login
             pairing_.reset();
             set_state(State::Connecting);
@@ -220,6 +226,7 @@ void Controller::handle_commands()
             // learned about tracks, then a fresh Home.
             std::remove(paths::kHome.c_str());
             std::remove(paths::kLibrary.c_str());
+            set_recent_searches({});
             library_asked_ms_ = 0; // fetched again with its art
             if (session_)
                 session_->browser().forget_library();
@@ -251,9 +258,10 @@ void Controller::apply_settings()
     }
     if (!next)
         return;
+    const bool first = !std::exchange(configured_, true); // the saved ones, at launch
     const bool renamed = next->device_name != settings_.device_name;
     const bool rezoned = next->timezone != settings_.timezone;
-    const bool moved = next->background != settings_.background;
+    const bool moved = !first && next->background != settings_.background;
     settings_ = *next;
     if (moved) // chosen by hand: try again, whatever happened before
     {
@@ -338,19 +346,15 @@ void Controller::step_pairing()
         return;
     }
     set_state(State::Connecting);
-    start_session(std::move(login));
-    if (session_)
-    {
-        // Picking this console on the phone also moves the phone's music
-        // here, playing: let it arrive paused (Play continues it).
-        session_->engine().hold_first_play(kPairingHoldMs);
-    }
+    // Picking this console on the phone also moves the phone's music
+    // here, playing: let it arrive paused (Play continues it).
+    start_session(std::move(login), kPairingHoldMs);
     // ponytail: the phone may check /spotify_info while we log in, so the
     // advertisement stays up until the login is done.
     pairing_.reset();
 }
 
-void Controller::start_session(std::shared_ptr<cspot::LoginBlob> login)
+void Controller::start_session(std::shared_ptr<cspot::LoginBlob> login, std::uint32_t hold_ms)
 {
     Config config;
     std::string error;
@@ -366,7 +370,7 @@ void Controller::start_session(std::shared_ptr<cspot::LoginBlob> login)
     for (int attempt = 1;; ++attempt)
     {
         error.clear();
-        session_ = service::Session::start(config, settings_, timezone(), login, background, retry_sound_, error,
+        session_ = service::Session::start(config, settings_, timezone(), login, background, retry_sound_, hold_ms, error,
                                            [this](service::Engine::Stage stage) {
                                                set_step(stage == service::Engine::Stage::connecting
                                                             ? screens::Step::connect
@@ -395,6 +399,7 @@ void Controller::start_session(std::shared_ptr<cspot::LoginBlob> login)
         std::scoped_lock guard(lock_);
         status_.username = session_->engine().username();
     }
+    session_since_ms_ = now_ms();
     home_asked_ms_ = 0; // a new session checks Home's age at once
     set_state(State::Ready);
 }
@@ -420,6 +425,9 @@ bool Controller::check_engine()
     const Health health = session_->engine().health();
     if (health == Health::fine)
         return true;
+    // Only quick ends in a row count: the card's "Stop Spot5" ends the core too.
+    if (now_ms() - session_since_ms_ > 60000)
+        core_failures_ = 0;
     core_failures_ = health == Health::lost ? core_failures_ + 1 : kMaxCoreFailures;
     hui::sys::log("[APP] the core cannot go on (%d), failure %d", static_cast<int>(health), core_failures_);
     if (health == Health::outdated)
@@ -481,6 +489,11 @@ void Controller::step_browser()
         std::scoped_lock guard(lock_);
         if (status_.lyrics && status_.lyrics->uri == lyrics->uri) // else the song has changed
             status_.lyrics = std::move(lyrics);
+    }
+    if (auto found = browser.take_search(); found && found->query == search_query_) // else: older words
+    {
+        std::scoped_lock guard(lock_);
+        status_.search = std::move(found);
     }
     if (auto artist = browser.take_artist())
     {
@@ -704,6 +717,20 @@ void Controller::handle_request(const screens::Request &request)
             browser.lyrics(request.uris.front());
         }
         break;
+    case Kind::search:
+        search_query_ = request.query;
+        browser.search(request.query);
+        break;
+    case Kind::remember_search:
+    {
+        std::vector<std::string> recent = status().recent_searches;
+        service::library::remember_search(recent, request.query);
+        set_recent_searches(std::move(recent));
+        break;
+    }
+    case Kind::clear_searches:
+        set_recent_searches({});
+        break;
     case Kind::describe:
     {
         std::vector<std::string> wanted;
@@ -728,6 +755,16 @@ void Controller::handle_request(const screens::Request &request)
             set_notice("That track is no longer in the queue");
         break;
     }
+}
+
+void Controller::set_recent_searches(std::vector<std::string> recent)
+{
+    if (recent.empty())
+        std::remove(paths::kSearches.c_str());
+    else if (!write_file(paths::kSearches, service::library::recents_to_json(recent)))
+        hui::sys::log("[APP] note: could not save %s", paths::kSearches.c_str());
+    std::scoped_lock guard(lock_);
+    status_.recent_searches = std::move(recent);
 }
 
 // The open page with every known detail filled in.

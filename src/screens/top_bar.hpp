@@ -13,6 +13,7 @@ enum class Tab
 {
     home,
     library,
+    search,
 };
 
 // `in`: 0..1 of the screen's entrance.
@@ -23,8 +24,8 @@ inline void draw_top_bar(gfx::DrawList &list, const Context &context, const Mode
     list.push_opacity(in);
     draw_logo(list, context, {kMargin - 4, 56, 52, 52});
     float x = kMargin + 72;
-    constexpr const char *kTabs[] = {"Home", "Library"};
-    for (int i = 0; i < 2; ++i)
+    constexpr const char *kTabs[] = {"Home", "Library", "Search"};
+    for (int i = 0; i < 3; ++i)
     {
         const bool here = i == static_cast<int>(active);
         const float w = ui::text(list, fonts.semibold, kTabs[i], x, 92 - 10 * (1.0f - in), 28,
@@ -36,7 +37,7 @@ inline void draw_top_bar(gfx::DrawList &list, const Context &context, const Mode
     if (!model.username.empty())
     {
         list.circle(1800, 82, 24, kInk.with_alpha(0.16f));
-        ui::text(list, fonts.semibold, ui::upper(model.username.substr(0, 1)), 1800, 91, 24, kInk, gfx::Align::center);
+        ui::text(list, fonts.semibold, ui::initial(model.username), 1800, 91, 24, kInk, gfx::Align::center);
     }
     list.pop_opacity();
 }

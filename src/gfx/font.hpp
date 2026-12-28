@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace hui::gfx
@@ -127,8 +128,14 @@ class Font
     const font_format::Glyph *find(std::uint32_t codepoint) const;
     bool has_baked(std::uint32_t codepoint) const;
     // Lays out one line from pen x (quads null: measures only); returns the advance.
+    // A line that starts in a right-to-left script is ordered from its right end.
     float walk(std::string_view text, float x, float y, float size, float tracking,
                std::vector<GlyphQuad> *quads) const;
+    float walk_left_to_right(std::string_view text, float x, float y, float size, float tracking,
+                             std::vector<GlyphQuad> *quads) const;
+    float walk_right_to_left(std::string_view text, float x, float y, float size, float tracking,
+                             std::vector<GlyphQuad> *quads) const;
+    std::vector<std::string> wrap_uncached(std::string_view text, float size, float max_width) const;
     float kern(std::uint32_t first, std::uint32_t second) const;
     // The glyph for *codepoint here or in a fallback; a face that has none
     // draws '?' (and *codepoint becomes '?'). glyph is null when even that is
@@ -141,6 +148,7 @@ class Font
     std::vector<std::uint8_t> atlas_;
     std::vector<Fallback> fallbacks_;
     Shaper *shaper_ = nullptr;
+    mutable std::unordered_map<std::string, std::vector<std::string>> wrapped_;
     std::string error_;
 };
 

@@ -456,6 +456,10 @@ int g_core = -1;  // socket to the core
 int g_port = -1;  // sceAudioOut handle, open only while there is sound
 std::uint32_t g_consumed = 0; // frames to report with the next 'K'
 std::uint64_t g_last_sound = 0;
+constexpr unsigned kMaxPortErrors = 5; // in a row, 2 s apart; then the core hears of it
+unsigned g_port_errors = 0;
+std::uint64_t g_port_retry_at = 0;
+bool g_error_told = false;
 
 bool send_frame(char type, const void* data, std::size_t length) {
     std::uint8_t frame[shell_link::kHeader + 64];
@@ -511,6 +515,11 @@ void on_frame(char type, const std::uint8_t* data, std::size_t length) {
     }
 }
 
+void port_error() {
+    ++g_port_errors;
+    g_port_retry_at = now_ms() + 2000;
+}
+
 // Plays one grain if there is one. sceAudioOutOutput waits for the port, which paces the loop.
 bool play_grain() {
     const std::uint64_t now = now_ms();
@@ -519,14 +528,13 @@ bool play_grain() {
         return false;
     }
     if (g_port < 0) {
-        static std::uint64_t retry_at = 0;
-        if (now < retry_at) return false;
+        if (now < g_port_retry_at) return false;
         (void)sym<int (*)()>(AudioOutInit)(); // already done by SceShellUI: an error that means nothing
         // The main port, as Dcord's call sound: heard at the home screen and over games.
         g_port = sym<int (*)(int, int, int, unsigned, unsigned, unsigned)>(AudioOutOpen)(0xff, 0, 0, shell_link::kGrain, 48000, 1);
         log_line("sound port open rc=0x%08x", unsigned(g_port));
         if (g_port < 0) {
-            retry_at = now + 2000;
+            port_error();
             return false;
         }
     }
@@ -536,6 +544,9 @@ bool play_grain() {
     if (rc < 0) {
         log_line("sound output rc=0x%08x", unsigned(rc));
         close_port();
+        port_error();
+    } else {
+        g_port_errors = 0;
     }
     return true;
 }
@@ -558,6 +569,10 @@ bool step_link() {
         shell_link::put_u32(frames, g_consumed);
         g_consumed = 0;
         if (!send_frame('K', frames, sizeof frames)) return false;
+    }
+    if (g_error_told ? g_port_errors == 0 : g_port_errors >= kMaxPortErrors) {
+        g_error_told = !g_error_told;
+        if (!send_frame('E', g_error_told ? "\1" : "\0", 1)) return false;
     }
     for (;;) {
         char command[sizeof g_commands[0]];
@@ -637,6 +652,8 @@ extern "C" void* elf_main(void*) {
         g_ring.clear();
         g_reader.reset();
         g_consumed = 0;
+        g_port_errors = 0;
+        g_error_told = false;
         MailLock lock;
         g_state_size = 0;
         g_command_count = 0;

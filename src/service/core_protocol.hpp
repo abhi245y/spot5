@@ -12,7 +12,7 @@
 //   {"reply": id, "ok": bool}   answers a command that has an "id"
 // App -> core
 //   {"cmd": name, "id": n (optional), ...}: login, quit, play, jump, seek, pause, next,
-//   previous, quality, volume, hold, card (see run_command in helper/core.cpp)
+//   previous, quality, volume, card (see run_command in helper/core.cpp)
 
 #pragma once
 

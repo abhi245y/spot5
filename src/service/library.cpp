@@ -1,8 +1,9 @@
-// spot5 - Your Library and artist pages from pathfinder's JSON.
+// spot5 - Your Library, artist pages and search from pathfinder's JSON.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "service/library.hpp"
 
+#include <algorithm>
 #include <cstdlib>
 
 #include "nlohmann/json.hpp"
@@ -104,6 +105,113 @@ std::string with_commas(long long n)
     return out;
 }
 
+// A list at `key`, or an empty one (iterating a string or a number would
+// visit it once).
+json list(const json &object, const char *key)
+{
+    json value = field(object, key);
+    return value.is_array() ? value : json::array();
+}
+
+// A playlist, album or artist as pathfinder writes them (the wrapper's
+// __typename and its data): kind, card (but its uri) and creator. False for
+// anything else.
+bool entity(const std::string &type, const json &data, screens::LibraryItem &out)
+{
+    if (type == "PlaylistResponseWrapper")
+    {
+        out.kind = screens::LibraryItem::Kind::playlist;
+        out.card.title = drawable(str(data, "name"));
+        out.card.description = drawable(str(data, "description"));
+        out.creator = drawable(str(field(field(data, "ownerV2"), "data"), "name"));
+        const json images = list(field(data, "images"), "items");
+        if (!images.empty())
+            out.card.image = out.card.image_large = pick(images[0], 0);
+        out.card.subtitle = "Playlist" + (out.creator.empty() ? "" : " \xC2\xB7 " + out.creator);
+    }
+    else if (type == "AlbumResponseWrapper")
+    {
+        out.kind = screens::LibraryItem::Kind::album;
+        out.card.title = drawable(str(data, "name"));
+        out.creator = names(field(data, "artists"));
+        out.card.image = pick(field(data, "coverArt"), 300);
+        out.card.image_large = pick(field(data, "coverArt"), 640);
+        out.card.subtitle = "Album" + (out.creator.empty() ? "" : " \xC2\xB7 " + out.creator);
+    }
+    else if (type == "ArtistResponseWrapper")
+    {
+        out.kind = screens::LibraryItem::Kind::artist;
+        out.card.title = drawable(str(field(data, "profile"), "name"));
+        out.card.image = pick(field(field(data, "visuals"), "avatarImage"), 300);
+        out.card.image_large = pick(field(field(data, "visuals"), "avatarImage"), 640);
+        out.card.subtitle = "Artist";
+        out.card.round = true;
+        out.creator = out.card.title;
+    }
+    else
+    {
+        return false;
+    }
+    return true;
+}
+
+// {"items": [{"uri", "profile": {"name"}}...]} -> cards ready to open.
+std::vector<screens::Card> artist_cards(const json &artists)
+{
+    std::vector<screens::Card> out;
+    for (const json &artist : list(artists, "items"))
+    {
+        screens::Card card;
+        card.uri = str(artist, "uri");
+        card.title = drawable(str(field(artist, "profile"), "name"));
+        card.subtitle = "Artist";
+        card.round = true;
+        if (!card.uri.empty() && !card.title.empty())
+            out.push_back(std::move(card));
+    }
+    return out;
+}
+
+// One search hit: {"__typename": "...ResponseWrapper", "data": {...}}. A song
+// fills `song` too; a wrapper of another kind, or without uri or name, is no hit.
+bool search_hit(const json &wrapper, screens::Card &card, screens::TrackRow &song)
+{
+    const std::string type = str(wrapper, "__typename");
+    const json data = field(wrapper, "data");
+    if (type == "TrackResponseWrapper")
+    {
+        const json album = field(data, "albumOfTrack");
+        screens::TrackRow row;
+        row.uri = str(data, "uri");
+        row.title = drawable(str(data, "name"));
+        row.artists = names(field(data, "artists"));
+        row.artist_cards = artist_cards(field(data, "artists"));
+        row.duration_ms = static_cast<std::uint32_t>(num(field(data, "duration"), "totalMilliseconds"));
+        row.album = drawable(str(album, "name"));
+        row.album_uri = str(album, "uri");
+        row.image = pick(field(album, "coverArt"), 300);
+        if (row.uri.empty() || row.title.empty())
+            return false;
+        card = {};
+        card.uri = row.uri;
+        card.title = row.title;
+        card.subtitle = "Song" + (row.artists.empty() ? "" : " \xC2\xB7 " + row.artists);
+        card.image = row.image;
+        card.image_large = pick(field(album, "coverArt"), 640);
+        song = std::move(row);
+        return true;
+    }
+    screens::LibraryItem item;
+    if (!entity(type, data, item))
+        return false;
+    item.card.uri = str(data, "uri");
+    if (item.card.uri.empty() || item.card.title.empty())
+        return false;
+    card = std::move(item.card);
+    song = {};
+    return true;
+}
+
 screens::Card release_card(const json &release, const char *type)
 {
     screens::Card card;
@@ -167,50 +275,15 @@ bool parse_library_page(const std::string &reply, std::vector<screens::LibraryIt
                                : "";
             out.pinned = flag(entry, "pinned");
             out.recent = static_cast<int>(items.size());
-            if (type == "PlaylistResponseWrapper")
+            if (!entity(type, data, out))
             {
-                out.kind = screens::LibraryItem::Kind::playlist;
-                out.card.title = drawable(str(data, "name"));
-                out.card.description = drawable(str(data, "description"));
-                if (data.contains("ownerV2") && data["ownerV2"].contains("data"))
-                    out.creator = drawable(str(data["ownerV2"]["data"], "name"));
-                if (data.contains("images") && data["images"].contains("items") && !data["images"]["items"].empty())
-                    out.card.image = out.card.image_large = pick(data["images"]["items"][0], 0);
-                out.card.subtitle = "Playlist" + (out.creator.empty() ? "" : " \xC2\xB7 " + out.creator);
-            }
-            else if (type == "AlbumResponseWrapper")
-            {
-                out.kind = screens::LibraryItem::Kind::album;
-                out.card.title = drawable(str(data, "name"));
-                out.creator = names(field(data, "artists"));
-                out.card.image = pick(field(data, "coverArt"), 300);
-                out.card.image_large = pick(field(data, "coverArt"), 640);
-                out.card.subtitle = "Album" + (out.creator.empty() ? "" : " \xC2\xB7 " + out.creator);
-            }
-            else if (type == "ArtistResponseWrapper")
-            {
-                out.kind = screens::LibraryItem::Kind::artist;
-                out.card.title = data.contains("profile") ? drawable(str(data["profile"], "name")) : "";
-                if (data.contains("visuals"))
-                {
-                    out.card.image = pick(field(data["visuals"], "avatarImage"), 300);
-                    out.card.image_large = pick(field(data["visuals"], "avatarImage"), 640);
-                }
-                out.card.subtitle = "Artist";
-                out.card.round = true;
-                out.creator = out.card.title;
-            }
-            else if (type == "LibraryPseudoPlaylistResponseWrapper" && out.card.uri == "spotify:collection:tracks")
-            {
+                if (type != "LibraryPseudoPlaylistResponseWrapper" || out.card.uri != "spotify:collection:tracks")
+                    continue; // folders, podcasts, episodes
                 out.kind = screens::LibraryItem::Kind::collection;
                 out.card.title = drawable(str(data, "name", "Liked Songs"));
                 out.card.image = pick(field(data, "image"), 300);
                 out.card.image_large = pick(field(data, "image"), 640);
                 out.card.subtitle = "Playlist \xC2\xB7 " + std::to_string(num(data, "count")) + " songs";
-            }
-            else
-            {
-                continue; // folders, podcasts, episodes
             }
             if (!out.card.uri.empty() && !out.card.title.empty())
                 items.push_back(std::move(out));
@@ -221,6 +294,74 @@ bool parse_library_page(const std::string &reply, std::vector<screens::LibraryIt
         return false;
     }
     return true;
+}
+
+std::string search_variables(const std::string &term)
+{
+    // What the web player's results page sends.
+    return json({{"searchTerm", term},
+                 {"offset", 0},
+                 {"limit", 10},
+                 {"numberOfTopResults", 5},
+                 {"includeAudiobooks", false},
+                 {"includeArtistHasConcertsField", false},
+                 {"includePreReleases", false},
+                 {"includeLocalConcertsField", false},
+                 {"includeAuthors", false}})
+        .dump();
+}
+
+bool parse_search(const std::string &reply, screens::SearchPage &page)
+{
+    const json search = field(field(json::parse(reply, nullptr, false), "data"), "searchV2");
+    if (!search.is_object())
+        return false;
+    screens::Card card;
+    screens::TrackRow song;
+    for (const json &entry : list(field(search, "topResultsV2"), "itemsV2"))
+        if (search_hit(field(entry, "item"), card, song))
+        {
+            page.top = card;
+            page.top_song = song;
+            break;
+        }
+    // Songs are wrapped once more than the rest: items[].item.data.
+    for (const json &entry : list(field(search, "tracksV2"), "items"))
+        if (page.songs.size() < kSearchSongs && search_hit(field(entry, "item"), card, song) && !song.uri.empty())
+            page.songs.push_back(song);
+    const auto section = [&](const char *key, std::vector<screens::Card> &out) {
+        for (const json &entry : list(field(search, key), "items"))
+            if (search_hit(entry, card, song) && song.uri.empty())
+                out.push_back(card);
+    };
+    section("artists", page.artists);
+    section("albumsV2", page.albums);
+    section("playlists", page.playlists);
+    return true;
+}
+
+void remember_search(std::vector<std::string> &recent, const std::string &query)
+{
+    if (query.empty())
+        return;
+    recent.erase(std::remove(recent.begin(), recent.end(), query), recent.end());
+    recent.insert(recent.begin(), query);
+    if (recent.size() > kRecentSearches)
+        recent.resize(kRecentSearches);
+}
+
+std::string recents_to_json(const std::vector<std::string> &recent)
+{
+    return json({{"version", 1}, {"searches", recent}}).dump(-1, ' ', false, json::error_handler_t::replace);
+}
+
+std::vector<std::string> recents_from_json(const std::string &text)
+{
+    std::vector<std::string> recent;
+    for (const json &query : list(json::parse(text, nullptr, false), "searches"))
+        if (query.is_string() && !query.get<std::string>().empty() && recent.size() < kRecentSearches)
+            recent.push_back(query.get<std::string>());
+    return recent;
 }
 
 bool parse_lyrics(const std::string &reply, screens::Lyrics &lyrics)
@@ -288,18 +429,7 @@ bool parse_artist(const std::string &reply, screens::ArtistPage &page)
             row.uri = str(track, "uri");
             row.title = drawable(str(track, "name"));
             row.artists = names(field(track, "artists"));
-            const json &artists = field(track, "artists");
-            if (artists.is_object() && artists.contains("items"))
-                for (const json &artist : artists["items"])
-                {
-                    screens::Card card;
-                    card.uri = str(artist, "uri");
-                    card.title = artist.contains("profile") ? drawable(str(artist["profile"], "name")) : "";
-                    card.subtitle = "Artist";
-                    card.round = true;
-                    if (!card.uri.empty() && !card.title.empty())
-                        row.artist_cards.push_back(std::move(card));
-                }
+            row.artist_cards = artist_cards(field(track, "artists"));
             if (track.contains("duration"))
                 row.duration_ms = num(track["duration"], "totalMilliseconds");
             if (track.contains("albumOfTrack"))

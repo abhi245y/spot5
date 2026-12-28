@@ -85,6 +85,8 @@ std::unique_ptr<LocalEngine> LocalEngine::start(const EngineConfig &config,
         return nullptr;
     }
     engine->player_->set_volume(config.volume, config.phone_volume);
+    if (config.hold_ms > 0)
+        engine->hold_first_play(config.hold_ms); // before the first packet is read
     hui::sys::log("[APP] Spotify Connect running as \"%s\"", config.device_name.c_str());
     return engine;
 }

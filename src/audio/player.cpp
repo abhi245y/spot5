@@ -40,8 +40,11 @@ Player::Player(std::shared_ptr<cspot::SpircHandler> handler, std::shared_ptr<Aud
             }
             now_playing_.paused = paused_;
             break;
+        case Type::DISC: // another device plays now
+            paused_ = now_playing_.paused = true;
+            clear_locked();
+            break;
         case Type::FLUSH:
-        case Type::DISC:
             clear_locked();
             break;
         case Type::SEEK:
@@ -171,7 +174,8 @@ void Player::output_loop()
         bool ended = false, have = false;
         {
             std::scoped_lock guard(lock_);
-            if (!paused_ && buffered_ >= kGrain * 2)
+            // The very end rarely fills a grain: silence follows it.
+            if (!paused_ && (buffered_ >= kGrain * 2 || (playlist_end_ && buffered_ > 0)))
             {
                 std::size_t filled = 0;
                 while (filled < kGrain * 2 && !chunks_.empty())
@@ -193,6 +197,7 @@ void Player::output_loop()
                     if (chunk.read == chunk.pcm.size())
                         chunks_.pop_front();
                 }
+                std::fill(grain + filled, grain + kGrain * 2, int16_t{0});
                 buffered_ -= filled;
                 played_frames_ += filled / 2;
                 have = true;
