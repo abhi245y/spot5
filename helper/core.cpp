@@ -422,7 +422,8 @@ class Core
         config.share = command.value("share", false);
         config.repeat = command.value("repeat", false);
         config.phone_volume = phone_volume_ = command.value("phone_volume", true);
-        show_card(command.value("card", true));
+        if (show_card(command.value("card", true)))
+            sink_->allow_load();
         if (command.value("retry_sound", false))
             sink_->reload();
         auto blob = std::make_shared<cspot::LoginBlob>(config.device_name);
@@ -468,14 +469,18 @@ class Core
         return true;
     }
 
-    // The worker looks for this file.
-    static void show_card(bool on)
+    // The loader and the worker look for this file; without it there is no card. False: it could
+    // not be taken away.
+    static bool show_card(bool on)
     {
-        const std::string off = std::string(kShellDir) + "/off";
-        if (on)
-            unlink(off.c_str());
-        else if (FILE *file = std::fopen(off.c_str(), "w"))
+        const std::string name = std::string(kShellDir) + "/card-on";
+        if (!on)
+            return unlink(name.c_str()) == 0 || errno == ENOENT;
+        mkdir("/data/spot5", 0755);
+        mkdir(kShellDir, 0755);
+        if (FILE *file = std::fopen(name.c_str(), "w"))
             std::fclose(file);
+        return true;
     }
 
     static const char *name_of(ShellSink::State state)

@@ -138,7 +138,7 @@ void ShellSink::run()
             next_try_us_ = 0;
             state_ = State::loading;
         }
-        if (state_ != State::loading || hui::sys::monotonic_us() < next_try_us_)
+        if (!may_load_ || state_ != State::loading || hui::sys::monotonic_us() < next_try_us_)
             continue;
         if (tries_ >= kMaxTries || unproven_loads() >= kMaxLoads)
         {

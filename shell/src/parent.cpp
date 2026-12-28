@@ -181,10 +181,10 @@ int main() {
         r.card = 0;
     }
 
-    // The card is turned off: only the thread for the sound, no hooks at all. Turned on later, it
-    // comes with the next start of the home screen.
-    char off[256];
-    if (join_path(off, sizeof off, kParentDir, "off") && access(off, F_OK) == 0) r.card = 0;
+    // Without the core's word that the card is on: only the thread for the sound, no hooks at all.
+    // Turned on later, it comes with the next start of the home screen.
+    char on[256];
+    if (!join_path(on, sizeof on, kParentDir, "card-on") || access(on, F_OK) != 0) r.card = 0;
 
     // Somebody else is loading: let them finish, and their Control Center reload settle.
     const std::uint64_t asked = now_ms();
