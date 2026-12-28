@@ -55,6 +55,7 @@ screens::Settings load_settings()
     settings.phone_volume = json.value("phone_volume", settings.phone_volume);
     settings.background = json.value("background", settings.background);
     settings.card = json.value("card", settings.card);
+    settings.lyrics = json.value("lyrics", settings.lyrics);
     settings.share = json.value("share", settings.share);
     settings.device_name = json.value("device_name", settings.device_name);
     if (settings.device_name.empty() || settings.device_name.size() > 64)
@@ -75,6 +76,7 @@ bool save_settings(const screens::Settings &settings)
                                  {"phone_volume", settings.phone_volume},
                                  {"background", settings.background},
                                  {"card", settings.card},
+                                 {"lyrics", settings.lyrics},
                                  {"share", settings.share},
                                  {"device_name", settings.device_name},
                                  {"reduced_motion", settings.reduced_motion},

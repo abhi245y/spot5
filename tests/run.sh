@@ -8,7 +8,7 @@ cxx=${CXX:-clang++-18}
 cspot=third_party/cspot/cspot
 bell=$cspot/bell
 h=.deps/src/harfbuzz-11.2.1/src # text only; `make deps` fetches it
-[ $# -gt 0 ] || set -- shell_link library search home palette resampler connect playback now_note text
+[ $# -gt 0 ] || set -- shell_link library search home palette resampler connect playback now_note lyrics text
 jobs=()
 for name in "$@"; do
     sources=("tests/${name}_test.cpp")
@@ -16,6 +16,7 @@ for name in "$@"; do
     case $name in
     library | search) sources+=(src/service/library.cpp) ;;
     home) sources+=(src/service/home.cpp) ;;
+    lyrics) sources+=(src/service/lyrics.cpp) ;;
     now_note)
         sources+=(src/service/now_note.cpp)
         flags+=(-Ithird_party/cspot/cspot/include)

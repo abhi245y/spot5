@@ -43,7 +43,7 @@ std::int64_t now_ms()
 // One authorised spclient call. Status 0 means it never got an answer. `web`: a service
 // that answers only Spotify's own players, so it is asked as the web player.
 Reply call(cspot::AccessKeyFetcher &keys, const std::string &path, const char *accept,
-           const std::string *post_body = nullptr, bool web = false)
+           const std::string *post_body = nullptr)
 {
     Reply reply;
     try
@@ -54,11 +54,6 @@ Reply call(cspot::AccessKeyFetcher &keys, const std::string &path, const char *a
         bell::HTTPClient::Headers headers = {{"Authorization", "Bearer " + token}};
         if (accept)
             headers.push_back({"Accept", accept});
-        if (web)
-        {
-            headers.push_back({"client-token", keys.getClientToken()});
-            headers.push_back({"app-platform", "WebPlayer"});
-        }
         std::unique_ptr<bell::HTTPClient::Response> response;
         if (post_body)
         {
@@ -81,6 +76,9 @@ Reply call(cspot::AccessKeyFetcher &keys, const std::string &path, const char *a
         hui::sys::log("[HOME] %s -> HTTP %d", path.substr(0, path.find('?')).c_str(), reply.status);
     return reply;
 }
+
+// Both lyrics services ask apps to say who they are, with a link.
+constexpr const char *kAgent = "Spot5 (https://github.com/abhi245y/spot5)";
 
 // web-player-ids.json, kept current by the web-player-ids workflow.
 constexpr const char *kIdsUrl = "https://raw.githubusercontent.com/abhi245y/spot5/web-player-ids/web-player-ids.json";
@@ -266,11 +264,12 @@ void Browser::artist(const std::string &uri)
     wake_.notify_all();
 }
 
-void Browser::lyrics(const std::string &track_uri)
+void Browser::lyrics(service::lyrics::Song song)
 {
     Job job;
     job.kind = Job::Kind::lyrics;
-    job.uri = track_uri;
+    job.uri = song.uri;
+    job.song = std::move(song);
     std::scoped_lock guard(lock_);
     jobs_.push_front(std::move(job)); // somebody is waiting to sing
     wake_.notify_all();
@@ -556,7 +555,7 @@ void Browser::work(Job job)
             fetch_artist(job.uri);
             break;
         case Job::Kind::lyrics:
-            fetch_lyrics(job.uri);
+            fetch_lyrics(job.song);
             break;
         case Job::Kind::search:
             fetch_search(job.uri);
@@ -748,27 +747,58 @@ void Browser::fetch_library()
     library_fetched_ms_ = now;
 }
 
-void Browser::fetch_lyrics(const std::string &uri)
+void Browser::fetch_lyrics(const service::lyrics::Song &song)
 {
-    static std::atomic<bool> refused{false}; // for the app's run: a reconnect makes a new Browser
-    auto lyrics = std::make_shared<screens::Lyrics>();
-    lyrics->uri = uri;
-    lyrics->loading = false;
-    const std::string kTrack = "spotify:track:";
-    if (uri.rfind(kTrack, 0) == 0 && !refused) // a podcast has none
+    static std::atomic<std::int64_t> quiet_until{0}; // a service asked for less (HTTP 429)
+    auto found = std::make_shared<screens::Lyrics>();
+    found->uri = song.uri;
+    found->loading = false;
+    // 200 and 404 are answers; anything else leaves the question open.
+    const auto ask = [&](const std::string &url, auto read) {
+        if (now_ms() < quiet_until)
+        {
+            found->failed = true;
+            return;
+        }
+        int status = 0;
+        try
+        {
+            const auto response = bell::HTTPClient::get(url, {{"Accept", "application/json"}, {"User-Agent", kAgent}});
+            status = response->statusCode();
+            if (status == 429)
+            {
+                const std::string wait(response->header("retry-after"));
+                quiet_until = now_ms() + 1000 * std::clamp(std::atol(wait.c_str()), 60L, 3600L);
+            }
+            if (status == 200)
+                read(std::string(response->body()), song, *found);
+        }
+        catch (const std::exception &e)
+        {
+            status = 0;
+        }
+        if (status != 200 && status != 404)
+        {
+            found->failed = true;
+            hui::sys::log("[HOME] lyrics: %s -> HTTP %d", url.substr(0, url.find('/', 8)).c_str(), status);
+        }
+    };
+    if (song.uri.rfind("spotify:track:", 0) == 0 && !song.title.empty() && song.duration_ms > 0) // a podcast has none
     {
-        const Reply reply = call(*keys_, "color-lyrics/v2/track/" + uri.substr(kTrack.size()) +
-                                             "?format=json&vocalRemoval=false&market=from_token",
-                                 "application/json", nullptr, true);
-        // 403: Spotify refuses this client (every song tried so far): not asked again in this run.
-        refused = reply.status == 403;
-        // 404: this song has none.
-        lyrics->failed = reply.status != 404 && (reply.status != 200 || !library::parse_lyrics(reply.body, *lyrics));
+        ask(service::lyrics::lrclib_get(song), service::lyrics::read_lrclib);
+        if (!found->synced)
+            ask(service::lyrics::lrclib_search(song), service::lyrics::read_lrclib);
+        if (!found->synced)
+            ask(service::lyrics::lastwave_get(song), service::lyrics::read_lastwave);
     }
-    lyrics->refused = refused;
-    hui::sys::log("[HOME] lyrics: %zu lines%s", lyrics->lines.size(), lyrics->synced ? ", timed" : "");
+    else if (song.title.empty())
+        found->failed = true; // its row is still empty: asked again with the next look
+    if (!found->lines.empty())
+        found->failed = false;
+    hui::sys::log("[HOME] lyrics: %zu lines%s%s%s", found->lines.size(), found->synced ? ", timed" : "",
+                  found->source.empty() ? "" : ", from ", found->source.c_str());
     std::scoped_lock guard(lock_);
-    lyrics_ = std::move(lyrics);
+    lyrics_ = std::move(found);
 }
 
 void Browser::fetch_search(const std::string &query)
