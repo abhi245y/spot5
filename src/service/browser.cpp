@@ -855,7 +855,7 @@ void Browser::fetch_lyrics(const service::lyrics::Song &song)
 // A thread of its own if that is felt.
 void Browser::fetch_canvas(const std::string &uri)
 {
-    constexpr std::size_t kMaxClip = 8 << 20;
+    constexpr std::size_t kMaxClip = 16 << 20; // the largest of three seen had 7 MB
     auto canvas = std::make_shared<screens::Canvas>();
     canvas->uri = uri;
     std::string song, request;

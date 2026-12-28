@@ -431,11 +431,7 @@ struct ClipPlayer::State
         for (const service::mp4::Picture &p : clip.pictures)
             most = std::max<std::size_t>(most, p.size);
         most = most * (clip.length_bytes < 4 ? 4 : 1) + clip.headers.size(); // short lengths become start codes of 4
-        // For its own size; if the decoder does not take an upright one, the size other apps use.
-        bool opened = decoder.open(*v, v->coded_w, v->coded_h, most);
-        if (!opened && decoder.close())
-            opened = decoder.open(*v, kMostWidth, kMostHeight, most);
-        if (!opened || !target.create(static_cast<int>(v->w), static_cast<int>(v->h), 1))
+        if (!decoder.open(*v, v->coded_w, v->coded_h, most) || !target.create(static_cast<int>(v->w), static_cast<int>(v->h), 1))
             return false;
         sys::log("[CLIP] %ux%u, %zu pictures in %.2f s, %u kept for reference; opened in %lld ms", v->w, v->h,
                  clip.pictures.size(), static_cast<double>(clip.length), v->references,
