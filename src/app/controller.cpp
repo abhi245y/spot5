@@ -909,12 +909,26 @@ void Controller::handle_request(const screens::Request &request)
             set_busy(found != details_.end() ? "Jumping to " + found->second.title : std::string("Jumping"),
                      Until::track_change);
         }
-        if (!session_->engine().jump(request.index))
+        if (!session_->engine().jump(row_now(request.index)))
             set_notice("That track is no longer in the queue");
         else if (not_premium())
             set_notice(kPremiumNeeded);
         break;
     }
+}
+
+// Where the shown row `index` is in the queue now: played songs leave it at the front. -1: gone.
+int Controller::row_now(int index)
+{
+    if (index < 0 || index >= static_cast<int>(queue_uris_.size()))
+        return -1;
+    int playing = 0;
+    const std::vector<std::string> now = session_->engine().queue(playing);
+    const std::string &wanted = queue_uris_[static_cast<std::size_t>(index)];
+    for (int row = std::min(index, static_cast<int>(now.size()) - 1); row >= 0; --row)
+        if (now[static_cast<std::size_t>(row)] == wanted)
+            return row;
+    return -1;
 }
 
 void Controller::set_recent_searches(std::vector<std::string> recent)

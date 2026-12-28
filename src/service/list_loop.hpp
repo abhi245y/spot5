@@ -25,7 +25,11 @@ struct ListLoop
         int index = -1; // the song that plays
     };
 
-    // This console started `tracks`; the queue may hold only a part of them.
+    // Whether the list of this queue is known; if not, started() has to come first.
+    bool knows(const Queue &queue) const { return load_ == queue.load; }
+
+    // `tracks` was started: by this console, whose queue may hold only a part of them, or by a
+    // phone, then they are its queue.
     void started(std::vector<std::string> tracks, unsigned load)
     {
         tracks_ = std::move(tracks);
@@ -33,17 +37,14 @@ struct ListLoop
         again_at_ = 0;
     }
 
-    // True: put tracks() behind the queue now. `queued` gives the queue's songs; it is asked only
-    // for a list that a phone started.
-    template <typename Queued> bool due(const Queue &queue, Queued queued)
+    // True: put tracks() behind the queue now.
+    bool due(const Queue &queue)
     {
         if (queue.index < 0 || static_cast<std::size_t>(queue.index) >= queue.size)
             return false;
         const std::size_t left = queue.size - static_cast<std::size_t>(queue.index) - 1;
-        if (left > 1 || (left == 1 && load_ == queue.load && tracks_.size() == 1))
+        if (left > 1 || (left == 1 && tracks_.size() == 1))
             return false;
-        if (load_ != queue.load)
-            started(queued(), queue.load);
         again_at_ = queue.size;
         return !tracks_.empty();
     }
