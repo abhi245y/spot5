@@ -1,0 +1,50 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+# CodeRabbit reviews for Spot5. Its comments are leads, not verdicts: check each against the
+# code before acting on it.
+language: en-US
+reviews:
+  profile: chill
+  request_changes_workflow: false
+  high_level_summary: true
+  poem: false
+  auto_review:
+    enabled: true
+    drafts: false
+    # Big work comes as a chain of pull requests, each into the branch of the one before.
+    base_branches:
+      - ".*"
+  path_filters:
+    - "!assets/**"
+    - "!shell/assets/**"
+    - "!shell/vendor/**"
+    - "!src/third_party/**"
+    - "!third_party/fonts/**"
+    - "!third_party/stb/**"
+    - "!third_party/cspot/generated/**"
+    - "!third_party/cspot/cspot/bell/external/**"
+    - "!**/*.ttf"
+    - "!**/LICENSE"
+  path_instructions:
+    - path: "**/*"
+      instructions: |
+        Unofficial Spotify client for jailbroken PS5 consoles, C++20: a native app, a core
+        payload that keeps the session and the music going, and a worker in the console's home
+        screen process. Report real defects a user can meet: crashes, hangs, data races, lost
+        settings, unbounded sizes from the network. No style remarks.
+    - path: "shell/src/**"
+      instructions: |
+        Runs inside the console's home screen process: a crash or a hang takes the system UI
+        down. Flag blocking calls on its threads, allocations without a limit, and anything that
+        is not undone at the end. Other homebrew can hook the same functions.
+    - path: "helper/**"
+      instructions: |
+        The core payload. It listens on loopback only. Check message sizes, deadlines and that
+        threads end.
+    - path: "src/service/**"
+      instructions: |
+        Replies come from the network and may have missing, null or wrong fields: they must never
+        end the app. Tokens and login data must never reach a log. Nothing may go to the lyrics
+        services while the setting is off.
+    - path: "third_party/cspot/**"
+      instructions: |
+        A changed copy of cspot. Our changes carry "spot5:" in a comment; look only at those.
