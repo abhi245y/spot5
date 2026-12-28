@@ -307,9 +307,12 @@ void TrackPlayer::runTask() {
           gaveUp = true;
           break;
         } else if (ret == 0) {
-          CSPOT_LOG(info, "EOF");
-          // and done :)
-          eof = true;
+          // spot5: a seek during the last read still counts
+          if (pendingSeekPositionMs == 0) {
+            CSPOT_LOG(info, "EOF");
+            // and done :)
+            eof = true;
+          }
         } else {
           streak.reset();
           firstFailed = nullptr;

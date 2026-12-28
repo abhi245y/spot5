@@ -29,9 +29,12 @@ for name in "$@"; do
         ;;
     text)
         flags+=(-isystem $h -DHB_NO_MT)
-        clang=${cxx/++/}
+        case $cxx in
+        *clang++*) cc=${CC:-${cxx/clang++/clang}} ;;
+        *) cc=${CC:-${cxx/g++/gcc}} ;;
+        esac
         "$cxx" -std=c++17 -O1 -w -fno-exceptions -fno-rtti -DHB_NO_MT -c $h/harfbuzz.cc -o build/tests/hb.o
-        "$clang" -O1 -Isrc -w -c src/third_party/stb/truetype.c -o build/tests/stbtt.o
+        "$cc" -O1 -Isrc -w -c src/third_party/stb/truetype.c -o build/tests/stbtt.o
         sources+=(src/gfx/font.cpp src/gfx/shaper.cpp build/tests/hb.o build/tests/stbtt.o)
         ;;
     esac

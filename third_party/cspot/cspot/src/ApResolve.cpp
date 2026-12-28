@@ -40,7 +40,9 @@ std::vector<std::string> ApResolve::fetchApAddresses() {
 #else
   auto json = nlohmann::json::parse(responseStr);
   for (auto& entry : json["ap_list"]) {
-    addresses.push_back(entry.get<std::string>());
+    if (entry.is_string()) {
+      addresses.push_back(entry.get<std::string>());
+    }
   }
 #endif
   return addresses;

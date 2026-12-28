@@ -234,19 +234,20 @@ void HTTPClient::Response::readRawBody() {
              header("transfer-encoding") == "chunked") {
     // spot5: a chunked reply; without this its body read as empty.
     std::vector<uint8_t> whole;
-    std::string line;
+    char line[1024];  // a longer one makes the stream fail
     while (true) {
-      std::getline(socketStream, line);
+      socketStream.getline(line, sizeof(line));
       char* end = nullptr;
-      const size_t size = std::strtoul(line.c_str(), &end, 16);
-      if (!socketStream || end == line.c_str() ||
+      const size_t size = std::strtoul(line, &end, 16);
+      if (!socketStream || end == line ||
           !std::strchr("\r; ", *end) ||
           size > kMaxBody - whole.size()) {
         throw std::runtime_error("Broken chunked reply");
       }
       if (size == 0) {
         // Trailers, up to the closing empty line
-        while (std::getline(socketStream, line) && line.size() > 1) {}
+        for (int i = 0; i < 64 && socketStream.getline(line, sizeof(line)) &&
+                        std::strlen(line) > 1; i++) {}
         break;
       }
       const size_t at = whole.size();
@@ -255,7 +256,7 @@ void HTTPClient::Response::readRawBody() {
       if (socketStream.gcount() != (std::streamsize)size) {
         throw std::runtime_error("Chunked reply ended early");
       }
-      std::getline(socketStream, line);  // the CRLF after the chunk
+      socketStream.getline(line, sizeof(line));  // the CRLF after the chunk
     }
     rawBody = std::move(whole);
   }

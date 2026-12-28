@@ -504,6 +504,10 @@ class Core
     // Tells the app and the card what is new.
     void publish()
     {
+        // Before the state: the player pauses first and then reports, so the pause is in it.
+        if (engine_)
+            if (auto failure = engine_->take_failure())
+                failure_ = std::move(failure);
         const NowPlaying now = engine_ ? engine_->now_playing() : NowPlaying{};
         const std::int64_t time = hui::sys::monotonic_us();
         published_us_ = time;
@@ -525,9 +529,6 @@ class Core
                             {"album", now.album},       {"image_url", now.image_url}, {"duration", now.duration_ms},
                             {"paused", now.paused}};
         }
-        if (engine_)
-            if (auto failure = engine_->take_failure())
-                failure_ = std::move(failure);
         if (app_.write()) // else Spot5 is suspended or slow: the newest state goes out later
         {
             std::string text = state.dump(-1, ' ', false, json::error_handler_t::replace);
