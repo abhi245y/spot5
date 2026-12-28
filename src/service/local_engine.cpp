@@ -163,8 +163,8 @@ void LocalEngine::list_ended()
     // queue alone; it can have the same name as ours, in another order.
     int index = 0;
     const std::vector<std::string> queued = queue(index);
-    if (!list_.tracks.empty() && !queued.empty() && handler_->contextUri() == list_.context_uri &&
-        queued.back() == list_.tracks.back())
+    if (!queued.empty() && queued.size() <= list_.tracks.size() && handler_->contextUri() == list_.context_uri &&
+        std::equal(queued.rbegin(), queued.rend(), list_.tracks.rbegin()))
         play(PlayList(list_), 0);
     else
         handler_->jumpTo(0);
