@@ -322,7 +322,7 @@ std::shared_ptr<const screens::Queue> fixture_queue()
         return nullptr;
     auto queue = std::make_shared<screens::Queue>();
     queue->tracks.assign(g_rows.begin(), g_rows.begin() + std::min<std::size_t>(g_rows.size(), 40));
-    queue->playing = 2;
+    queue->playing = std::min(2, static_cast<int>(queue->tracks.size()) - 1);
     queue->first = 0;
     queue->from = "Liked Songs";
     return queue;

@@ -136,6 +136,7 @@ class NowPlaying final : public Screen
         age_ = 0.0f;
         swap_.running = false; // the cover it was sliding out may be gone by now
         clip_ = {};            // and so may the picture of the clip
+        lyrics_asked_.clear(); // a failed search for them is tried again
         canvas_in_.snap(0.0f);
     }
 
@@ -1137,7 +1138,7 @@ class NowPlaying final : public Screen
             if (fade <= 0.01f || y > kSideY + kSideH)
                 continue;
             const int index = static_cast<int>(i);
-            const float ink = !lyrics_->synced ? 0.9f : index == sung_ ? 1.0f : index < sung_ ? 0.34f : 0.5f;
+            const float ink = !lyrics_->synced ? (zone_ == Zone::side && index != lyric_index_ ? 0.6f : 0.9f) : index == sung_ ? 1.0f : index < sung_ ? 0.34f : 0.5f;
             if (choosing && index == lyric_index_)
                 style::focus_plate(list, {x - 20, y - 8, kSideW + 20, line.h + 12}, 16, queue_focus_.value * fade);
             for (std::size_t row = 0; row < line.rows.size(); ++row)
