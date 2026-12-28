@@ -699,11 +699,16 @@ void Browser::fetch_library()
             }
             return; // keep what we have; never cache a partial error
         }
+        for (std::size_t i = before; i < fresh.items.size(); ++i)
+            fresh.items[i].recent = static_cast<int>(i);
+        if (library_kept_.items.empty()) // the very first time: show each page as it comes
+        {
+            std::scoped_lock guard(lock_);
+            library_ = std::make_shared<screens::Library>(fresh);
+        }
         if (offset + library::kPageSize >= total || fresh.items.size() == before)
             break;
     }
-    for (std::size_t i = 0; i < fresh.items.size(); ++i)
-        fresh.items[i].recent = static_cast<int>(i);
 
     // Wide art: kept from the last library where known, else asked for.
     std::map<std::string, std::string> wide;
