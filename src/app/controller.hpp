@@ -68,6 +68,7 @@ struct Status
     std::shared_ptr<const screens::PlaylistPage> page;
     std::shared_ptr<const screens::Queue> queue;
     std::shared_ptr<const screens::Lyrics> lyrics;
+    std::shared_ptr<const screens::Canvas> canvas;
     std::shared_ptr<const screens::Library> library; // kept across reconnects
     bool library_loading = false;
     bool library_failed = false; // the last try brought nothing

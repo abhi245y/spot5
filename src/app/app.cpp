@@ -28,6 +28,7 @@
 #include "core/save_file.hpp"
 #include "gfx/renderer.hpp"
 #include "gfx/shaper.hpp"
+#include "platform/ps5/clip_player.hpp"
 #include "platform/ps5/display_egl.hpp"
 #include "platform/ps5/pad.hpp"
 #include "platform/ps5/system.hpp"
@@ -195,6 +196,7 @@ screens::Model model_from(const Status &status)
     model.artist = status.artist;
     model.queue = status.queue;
     model.lyrics = status.lyrics;
+    model.canvas = status.canvas;
     model.search = status.search;
     model.recent_searches = status.recent_searches;
     model.artwork_done = status.artwork_done;
@@ -509,6 +511,11 @@ void App::run()
     CardArt card_art(renderer);
     screens::Context context{fonts, settings};
     context.art = [&card_art](const std::string &url) { return card_art.get(url); };
+    ps5::ClipPlayer clips;
+    context.clip = [&clips](const std::shared_ptr<const std::string> &file, bool playing) {
+        const ps5::ClipPlayer::Shown now = clips.show(file, playing);
+        return screens::Clip{now.texture, static_cast<float>(now.w), static_cast<float>(now.h)};
+    };
     context.console_utc_minutes = utc_minutes;
     for (int i = 0; i < 4; ++i)
     {
@@ -565,6 +572,7 @@ void App::run()
                 return url.empty() ? screens::Art{} : card_art.get(url);
             });
         card_art.pump();
+        clips.pump();
         // Launch: the loader hands over once the first kLaunchCovers covers
         // (in Home's order) and the first item's banner are in; every other
         // Home cover is asked for too and keeps loading behind Home.

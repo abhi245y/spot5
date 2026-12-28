@@ -1,6 +1,7 @@
 // spot5 - The MP4 reader, on a clip made for this test (72x128, 24 pictures, some out of order).
 // SPDX-License-Identifier: GPL-3.0-or-later
 #undef NDEBUG
+#include "service/h264_size.hpp"
 #include "service/mp4.hpp"
 
 #include <cassert>
@@ -46,6 +47,8 @@ int main(int argc, char **argv)
     assert(clip.pictures.size() == 24 && std::fabs(clip.length - 1.0f) < 0.001f);
     for (std::size_t i = 0; i < 24; ++i)
         assert(std::fabs(clip.times[i] - static_cast<float>(i) / 24.0f) < 0.001f);
+    const auto size = h264_size(clip.headers.data(), clip.headers.size());
+    assert(size && size->w == 72 && size->h == 128 && size->coded_w == 80);
     std::vector<std::uint8_t> stream;
     assert(play(file, &stream));
     assert(stream[4] == 0x67); // the sequence header comes first

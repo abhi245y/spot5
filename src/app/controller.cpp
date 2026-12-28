@@ -319,6 +319,11 @@ void Controller::apply_settings()
         std::scoped_lock guard(lock_);
         status_.lyrics = nullptr;
     }
+    if (!settings_.canvas)
+    {
+        std::scoped_lock guard(lock_);
+        status_.canvas = nullptr;
+    }
     if (moved) // chosen by hand: try again, whatever happened before
     {
         core_failures_ = 0;
@@ -641,6 +646,12 @@ void Controller::step_browser()
         if (status_.lyrics && status_.lyrics->uri == lyrics->uri) // else the song has changed
             status_.lyrics = std::move(lyrics);
     }
+    if (auto canvas = browser.take_canvas())
+    {
+        std::scoped_lock guard(lock_);
+        if (settings_.canvas) // else: switched off meanwhile
+            status_.canvas = std::move(canvas);
+    }
     if (auto found = browser.take_search(); found && found->query == search_query_) // else: older words
     {
         std::scoped_lock guard(lock_);
@@ -891,6 +902,10 @@ void Controller::handle_request(const screens::Request &request)
                         found->second.duration_ms};
             browser.lyrics(std::move(song));
         }
+        break;
+    case Kind::canvas:
+        if (settings_.canvas && !request.uris.empty())
+            browser.canvas(request.uris.front());
         break;
     case Kind::search:
         search_query_ = request.query;

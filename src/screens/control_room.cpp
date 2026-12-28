@@ -89,6 +89,7 @@ enum class Field : std::uint8_t
     background,
     card,
     lyrics,
+    canvas,
     share,
     device_name,
     account,
@@ -163,6 +164,8 @@ constexpr Row kDisplayRows[] = {
      Kind::stepper, Field::resolution},
     {"Reduce motion", "Replaces slides, zooms and overshoot with short fades.", Kind::toggle,
      Field::reduce_motion},
+    {"Canvas", "Plays the short Spotify video some songs have as their cover. Off while Reduce motion is on.",
+     Kind::toggle, Field::canvas},
     {"Song menu", "How Options on a song opens its menu: a panel from the right edge, or a pop-up at the song.",
      Kind::stepper, Field::song_menu},
 };
@@ -183,7 +186,7 @@ constexpr Category kCategories[] = {
     {"Playback", "Sound quality and how loud this console plays.", kPlaybackRows, 6},
     {"Device", "How this console shows up in Spotify, and its local time.", kDeviceRows, 2},
     {"Account", "Who is signed in, and what other apps may see.", kAccountRows, 3},
-    {"Display", "How sharp and how calm the interface is, and how menus open.", kDisplayRows, 3},
+    {"Display", "How sharp and how calm the interface is, and how menus open.", kDisplayRows, 4},
     {"About", "What this app is built from, its saved data, and the way back to its defaults.", kAboutRows, 2},
     {"Quit", "Close the app.", kQuitRows, 1},
 };
@@ -446,6 +449,8 @@ class ControlRoom final : public Screen
             return s.card ? 1 : 0;
         case Field::lyrics:
             return s.lyrics ? 1 : 0;
+        case Field::canvas:
+            return s.canvas ? 1 : 0;
         case Field::share:
             return s.share ? 1 : 0;
         case Field::reduce_motion:
@@ -495,6 +500,9 @@ class ControlRoom final : public Screen
             break;
         case Field::lyrics:
             s.lyrics = next != 0;
+            break;
+        case Field::canvas:
+            s.canvas = next != 0;
             break;
         case Field::share:
             s.share = next != 0;
@@ -1345,11 +1353,11 @@ class ControlRoom final : public Screen
     {
         const Rect card = draw_card(list, 3, dy, "WITH REDUCE MOTION ON");
         const float on = tween::clamp01(control(Field::reduce_motion).level.value);
-        // Two columns: the card is short under Display's three rows.
+        // Two columns: the card is short under Display's four rows.
         for (int i = 0; i < 4; ++i)
         {
             const float x = card.x + kRowPad + as_float(i % 2) * card.w * 0.5f;
-            const float y = card.y + 100 + as_float(i / 2) * 48;
+            const float y = card.y + 80 + as_float(i / 2) * 38;
             list.circle(x + 6, y - 9, 5, gfx::mix(kInk.with_alpha(0.3f), kAccent, on));
             ui::text(list, context_.fonts.regular, kMotionNotes[i], x + 30, y, 25,
                      kInk.with_alpha(0.68f + 0.26f * on));

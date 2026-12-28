@@ -15,9 +15,11 @@
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wmissing-field-initializers"
+#include "platform/ps5/clip_player.hpp"
 #include "../third_party/stb/stb_image_write.h"
 #pragma clang diagnostic pop
 
+#include <cmath>
 #include <cstdio>
 #include <functional>
 #include <string>
@@ -130,6 +132,51 @@ void playing(Model &m, const char *id, const char *title, const char *artist, co
     m.position_ms = at_ms;
     m.paused = false;
     m.queue = fixture_queue();
+}
+
+std::shared_ptr<const std::string> g_clip; // tests/clip.mp4
+
+// Two rounds of the clip through the real player (over the stand-in decoder): every picture once, in order, the
+// first again after the last, top up, in the right colours.
+bool check_clip(hui::ps5::ClipPlayer &player)
+{
+    std::vector<int> seen;
+    GLuint reader = 0;
+    glGenFramebuffers(1, &reader);
+    const std::int64_t began = ::hui::sys::g_preview_us;
+    bool colours = true;
+    while (::hui::sys::g_preview_us - began < 2300000)
+    {
+        const hui::ps5::ClipPlayer::Shown now = player.show(g_clip, true);
+        if (now.texture)
+        {
+            std::uint8_t top[4], low[4];
+            glBindFramebuffer(GL_FRAMEBUFFER, reader);
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, now.texture, 0);
+            glReadPixels(36, 5, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, top); // the first rows hold the picture's top
+            glReadPixels(36, 100, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, low);
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            colours = colours && now.w == 72 && now.h == 128 && top[0] > top[2] + 60 && low[2] > low[0] + 60;
+            // Back from green to the brightness the stand-in painted: 80 + 6 n.
+            const float green = (0.1873f * (90 - 128) + 0.4681f * (220 - 128)) / 224.0f;
+            const int n = static_cast<int>(std::lround(((top[1] / 255.0f + green) * 219.0f + 16.0f - 80.0f) / 6.0f));
+            if (seen.empty() || seen.back() != n)
+                seen.push_back(n);
+        }
+        ::hui::sys::g_preview_us += 16667;
+    }
+    glDeleteFramebuffers(1, &reader);
+    bool order = seen.size() > 48 && seen.size() < 60;
+    for (std::size_t i = 0; i < seen.size(); ++i)
+        order = order && seen[i] == static_cast<int>(i % 24);
+    if (!order || !colours)
+    {
+        std::fprintf(stderr, "clip player: order %d, colours %d, %zu pictures:", order, colours, seen.size());
+        for (const int n : seen)
+            std::fprintf(stderr, " %d", n);
+        std::fprintf(stderr, "\n");
+    }
+    return order && colours;
 }
 
 // Words of our own: real lyrics belong to their writers.
@@ -538,6 +585,17 @@ const std::vector<Beat> &script()
         {0.4f, nullptr, action_bit(Action::back)},
         {0.6f, [](Model &m) { m.lyrics = fixture_lyrics(m, false); }, 0, "08d4-lyrics-none"},
         {0.9f, nullptr, action_bit(Action::west), "08d5-cover-only"},
+        {2.0f, [](Model &m) {
+             g_settings->canvas = true;
+             auto canvas = std::make_shared<screens::Canvas>();
+             canvas->uri = m.queue->tracks[static_cast<std::size_t>(m.queue->playing)].uri;
+             canvas->file = g_clip;
+             m.canvas = std::move(canvas);
+         }, 0, "08d6-canvas"},
+        {0.9f, nullptr, action_bit(Action::west), "08d7-canvas-queue"},
+        {0.9f, [](Model &) { g_settings->canvas = false; }},
+        {0.9f, nullptr, action_bit(Action::west)},
+        {0.9f, nullptr, action_bit(Action::west), "08d8-canvas-off"},
         {0.6f, nullptr, action_bit(Action::west)},
         {1.2f, [](Model &m) { m.paused = true; }, 0, "09-paused"},
         {0.6f, [](Model &m) { m.paused = false; }},
@@ -667,6 +725,17 @@ int main(int argc, char **argv)
     g_settings = &settings;
     screens::Context context{fonts, settings};
     context.art = preview_art;
+    hui::ps5::ClipPlayer clips;
+    std::string clip;
+    if (!save::read_file(assets + "/../tests/clip.mp4", &clip))
+        return 1;
+    g_clip = std::make_shared<const std::string>(std::move(clip));
+    if (!check_clip(clips))
+        return 1;
+    context.clip = [&clips](const std::shared_ptr<const std::string> &file, bool playing) {
+        const hui::ps5::ClipPlayer::Shown now = clips.show(file, playing);
+        return screens::Clip{now.texture, static_cast<float>(now.w), static_cast<float>(now.h)};
+    };
     context.console_utc_minutes = 330; // a console set to India
     for (int i = 0; i < 4; ++i)
     {

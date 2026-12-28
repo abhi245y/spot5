@@ -37,6 +37,16 @@ SceShellUI part it carries.
 | SceShellUI loader (`shell/vendor/shellui-loader/`) | https://github.com/erickdavestech/ps5-dualsense-overlay and https://github.com/ps5-payload-dev/shsrv, John Törnblom | GPL-3.0-or-later (`COPYING` and `SOURCES.md` there) |
 | `helper/kernel_1423_shim.c` | written for ps5-payload-dev/sdk v0.50 | MIT (its header) |
 
+## Video decoder (in the app)
+
+How the console's video decoder is called in `src/platform/ps5/clip_player.cpp` (struct layouts, codec
+numbers, order of the calls) follows PS5 React, https://github.com/half144/ps5-react (GPL-3.0-or-later
+with an attribution term), which credits ProsperoLight (https://github.com/blackbearreloaded/ProsperoLight)
+and EVO Player (https://github.com/sainsaji/EVO-PLAYER-PS5), both GPL-3.0:
+
+> PS5 React — created by half144 and PS5 React contributors.
+> https://github.com/half144/ps5-react
+
 ## Libraries fetched and built at build time (linked into the app)
 
 | Component | Version | Licence |
