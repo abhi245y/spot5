@@ -82,7 +82,7 @@ shell: | $(PAYLOAD_SDK_READY)
 # The app and the core tell by this whether they are of the same build.
 build/generated/build_id.h: FORCE
 	@mkdir -p $(@D)
-	@echo "#define SPOT5_BUILD_ID \"$$(find $(CSPOT_DIRS) src helper shell/src shell/scripts shell/assets -type f | LC_ALL=C sort | xargs cat | sha256sum | cut -c1-12)\"" > $@.new
+	@echo "#define SPOT5_BUILD_ID \"$$(find $(CSPOT_DIRS) src helper shell/src shell/scripts shell/assets shell/vendor $(wildcard shell/tools/*.py) shell/Makefile Makefile assets/x509_bundle.bin -type f | LC_ALL=C sort | xargs cat | sha256sum | cut -c1-12)\"" > $@.new
 	@cmp -s $@.new $@ || cp $@.new $@
 build/generated/shell_elf.c: shell
 	@mkdir -p $(@D)

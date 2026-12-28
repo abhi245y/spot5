@@ -28,6 +28,7 @@ extern const unsigned char spot5_worker_blob[];
 extern const unsigned int spot5_worker_blob_size;
 int overlay_abort_requested = 0;
 int sceKernelSetProcessName(const char* name);
+const char* pt_trouble(void); // pt.c
 }
 
 using namespace spot5_shell;
@@ -238,10 +239,11 @@ int main() {
         common_fps::ps5::StableInjectionMode::StartRendererThread,
         r.epoch, publish_pool, &r);
 
-    note("INJECT pid=%d mapped=%u thread=%u detached=%u restored=%u auth=%u unresolved=%u pool=%u first=%s",
+    note("INJECT pid=%d mapped=%u thread=%u detached=%u restored=%u ended=%u auth=%u unresolved=%u pool=%u first=%s",
          r.pid, res.elf_loaded, res.pthread_create_ok, res.detached,
-         res.registers_restored, res.auth_restored, res.imports_unresolved,
+         res.registers_restored, res.target_ended, res.auth_restored, res.imports_unresolved,
          res.trampoline_pool_ready, res.first_unresolved ? res.first_unresolved : "");
+    note("INJECT %s", pt_trouble());
 
     if (!res.elf_loaded || !res.pthread_create_ok || !res.detached ||
         !res.registers_restored || !res.auth_restored || res.imports_unresolved) {

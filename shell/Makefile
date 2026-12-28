@@ -85,3 +85,7 @@ test:
 
 clean:
 	rm -rf build dist
+
+# Any header here can change any of these.
+build/parent.o build/worker.o build/pt.o build/loader.o build/injector.o build/remote-call.o: \
+	$(wildcard src/*.h src/*.hpp $(VENDOR)/*.h $(VENDOR)/*.hpp $(VENDOR)/*.inc)

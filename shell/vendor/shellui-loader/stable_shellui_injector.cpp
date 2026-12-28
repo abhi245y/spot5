@@ -27,8 +27,6 @@ extern "C" {
 
 intptr_t commonfps_stable_elfldr_load(pid_t pid, const std::uint8_t* elf, std::size_t elf_size, intptr_t* base, std::size_t* size);
 intptr_t commonfps_stable_elfldr_payload_args(pid_t pid, elfldr_payload_resources* owned);
-int commonfps_stable_trace_continue_seen(void);
-int commonfps_stable_trace_stop_seen(void);
 unsigned commonfps_stable_import_resolved_count(void);
 unsigned commonfps_stable_import_unresolved_count(void);
 const char* commonfps_stable_first_unresolved(void);
@@ -162,10 +160,6 @@ StableInjectionResult inject_shellui_stable(
                 shellui_pid,
                 renderer_elf, renderer_size, &elf_base, &elf_size);
 
-            result.trace_continue_seen =
-                commonfps_stable_trace_continue_seen() != 0;
-            result.trace_stop_seen =
-                commonfps_stable_trace_stop_seen() != 0;
             result.imports_resolved =
                 commonfps_stable_import_resolved_count();
             result.imports_unresolved =
@@ -336,8 +330,7 @@ StableInjectionResult inject_shellui_stable(
         // A completed bootstrap no longer executes stager/functions. Renderer
         // ownership transfers only after a confirmed successful thread start.
         // Failed/unknown call or readback can mean pthread_create already ran.
-        const bool stopped_safe = result.registers_restored && !pt_regs_dirty() &&
-            (!result.trace_continue_seen || result.trace_stop_seen);
+        const bool stopped_safe = result.registers_restored && !pt_regs_dirty();
         const bool temporary_safe = !bootstrap_attempted || bootstrap_completed;
         const bool payload_safe = !bootstrap_attempted ||
             (bootstrap_completed && result.bootstrap_started && !result.pthread_create_ok);
@@ -360,19 +353,18 @@ StableInjectionResult inject_shellui_stable(
         }
         if (pt_regs_dirty())
             result.registers_restored = false;
-        const bool safe_to_resume =
-            result.registers_restored &&
-            (!result.trace_continue_seen || result.trace_stop_seen);
+        const bool safe_to_resume = result.registers_restored;
         if (safe_to_resume) {
-            result.detached = pt_detach(shellui_pid, 0) == 0;
+            result.detached = pt_detach(shellui_pid, pt_take_kept(shellui_pid)) == 0;
             (void)kill(shellui_pid, SIGCONT);
         } else {
-            // Keep SceShellUI stopped rather than resuming unrestored stager registers.
-            if (result.trace_continue_seen && !result.trace_stop_seen) {
-                (void)kill(shellui_pid, SIGSTOP);
-                (void)pt_wait_stop(shellui_pid, 0, 1000);
-            }
-            result.target_left_stopped = pt_detach(shellui_pid, SIGSTOP) == 0;
+            // Neither resume unrestored stager registers nor leave SceShellUI stopped: that is a
+            // frozen screen. End it, the system starts a new one. A traced process that is still
+            // running cannot be let go: the signal stops it first.
+            const bool gone = pt_detach(shellui_pid, SIGKILL) == 0;
+            result.target_ended = kill(shellui_pid, SIGKILL) == 0;
+            if (!gone && pt_wait_stop(shellui_pid, 0, 1000) == 0)
+                (void)pt_detach(shellui_pid, SIGKILL);
             result.detached = false;
         }
     }

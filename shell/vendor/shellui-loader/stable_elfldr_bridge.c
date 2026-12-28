@@ -45,8 +45,6 @@
 #define DF_1_PIE 0x08000000
 #endif
 
-static bool g_trace_continued = false;
-static bool g_trace_stopped = false;
 static unsigned g_import_resolved = 0;
 static unsigned g_import_unresolved = 0;
 static char g_first_unresolved[128];
@@ -63,47 +61,6 @@ static const char* const g_resolve_libraries[] = {
     "libSceUserService.sprx",
     "libScePad.sprx",
 };
-
-static int commonfps_trace_continue(pid_t pid) {
-    if (pt_continue(pid, SIGCONT) != 0)
-        return -1;
-    g_trace_continued = true;
-    return 0;
-}
-
-static int commonfps_trace_stop(pid_t pid) {
-    if (!g_trace_continued || g_trace_stopped)
-        return 0;
-    if (kill(pid, SIGSTOP) != 0)
-        return -1;
-    // Bound each stop attempt across signal redelivery.
-    // Each invocation is at most 3 s; two attempts plus final 1 s stop fit below 90 s.
-    struct timespec start, now;
-    if (clock_gettime(CLOCK_MONOTONIC, &start))
-        return -1;
-    for (unsigned attempt = 0; attempt < 8; ++attempt) {
-        if (clock_gettime(CLOCK_MONOTONIC, &now))
-            return -1;
-        const int64_t elapsed = (int64_t)(now.tv_sec - start.tv_sec) * 1000 +
-            (now.tv_nsec - start.tv_nsec) / 1000000;
-        if (elapsed >= 3000)
-            return -1;
-        int status = 0;
-        if (pt_wait_stop(pid, &status, (unsigned)(3000 - elapsed)) < 0)
-            return -1;
-        const int sig = WSTOPSIG(status);
-        if (sig == SIGSTOP) {
-            g_trace_stopped = true;
-            return 0;
-        }
-        if (attempt + 1 == 8)
-            return -1;
-        // Another signal arrived before our pending SIGSTOP; deliver it and wait again.
-        if (pt_continue(pid, sig == SIGCONT ? 0 : sig) != 0)
-            return -1;
-    }
-    return -1;
-}
 
 static intptr_t commonfps_resolve_external(pid_t pid, const char* name) {
     if (!name || !*name)
@@ -237,8 +194,6 @@ static intptr_t commonfps_stable_elfldr_load_validated(pid_t pid, uint8_t* elf, 
     Elf64_Shdr* shdr = (Elf64_Shdr*)(elf + ehdr->e_shoff);
     elfldr_ctx_t ctx = {.elf = elf, .pid = pid};
 
-    g_trace_continued = false;
-    g_trace_stopped = false;
     g_import_resolved = 0;
     g_import_unresolved = 0;
     memset(g_first_unresolved, 0, sizeof(g_first_unresolved));
@@ -288,9 +243,8 @@ static intptr_t commonfps_stable_elfldr_load_validated(pid_t pid, uint8_t* elf, 
         return 0;
     }
 
-    if (commonfps_trace_continue(pid) != 0)
-        error = -1;
-
+    // The target stays stopped while the image is prepared (0.3 s in all). It used to run on and be
+    // stopped again: after that second stop its thread did not always take our registers.
     ctx.base_mirror = mmap(
         0,
         ctx.base_size,
@@ -308,9 +262,6 @@ static intptr_t commonfps_stable_elfldr_load_validated(pid_t pid, uint8_t* elf, 
 
     if (!error)
         error = commonfps_apply_relocations(&ctx, ehdr, shdr);
-
-    if (commonfps_trace_stop(pid) != 0)
-        error = -1;
 
     if (!error &&
         pt_copyin(ctx.pid, ctx.base_mirror, ctx.base_addr, ctx.base_size) != 0) {
@@ -340,9 +291,7 @@ static intptr_t commonfps_stable_elfldr_load_validated(pid_t pid, uint8_t* elf, 
         munmap(ctx.base_mirror, ctx.base_size);
 
     if (error) {
-        if (g_trace_continued && !g_trace_stopped)
-            (void)commonfps_trace_stop(pid);
-        if ((!g_trace_continued || g_trace_stopped) && !pt_regs_dirty()) {
+        if (!pt_regs_dirty()) {
             if (pt_munmap_cleanup(pid, ctx.base_addr, ctx.base_size) == 0) {
                 *base = 0;
                 *size = 0;
@@ -364,14 +313,6 @@ intptr_t commonfps_stable_elfldr_payload_args(pid_t pid, elfldr_payload_resource
     return elfldr_payload_args_owned(pid, owned);
 }
 
-int commonfps_stable_trace_continue_seen(void) {
-    return g_trace_continued ? 1 : 0;
-}
-
-int commonfps_stable_trace_stop_seen(void) {
-    return g_trace_stopped ? 1 : 0;
-}
-
 unsigned commonfps_stable_import_resolved_count(void) {
     return g_import_resolved;
 }
@@ -386,7 +327,6 @@ const char* commonfps_stable_first_unresolved(void) {
 
 intptr_t commonfps_stable_elfldr_load(pid_t pid, const uint8_t* elf, size_t elf_size,
                                     intptr_t* base, size_t* size) {
-    g_trace_continued = g_trace_stopped = false;
     g_import_resolved = g_import_unresolved = 0;
     g_first_unresolved[0] = '\0';
     if (!base || !size) return 0;

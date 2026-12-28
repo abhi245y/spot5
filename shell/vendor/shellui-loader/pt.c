@@ -30,6 +30,7 @@ along with this program; see the file COPYING. If not, see
 
 #include <ps5/kernel.h>
 #else
+#include <stdio.h>
 #include <string.h>
 #include <sys/syscall.h>
 #endif
@@ -79,6 +80,141 @@ pt_regs_dirty(void) {
 void
 pt_clear_regs_dirty(void) {
   g_pt_regs_dirty = 0;
+}
+
+/* Signals that reached the target while it was traced. */
+static struct { pid_t lwp; int sig; } g_kept[8];
+static unsigned g_kept_count, g_signals, g_old_steps;
+static int g_last_signal, g_fail_errno, g_fail_signal;
+static pid_t g_last_lwp;
+static const char* g_fail_step = "none";
+
+static void
+pt_forget_signals(void) {
+  g_kept_count = g_signals = g_old_steps = 0;
+  g_last_signal = g_fail_errno = g_fail_signal = 0;
+  g_last_lwp = 0;
+  g_fail_step = "none";
+}
+
+static int
+pt_failed(const char* step, int sig) {
+  g_fail_errno = sig ? 0 : errno;
+  g_fail_signal = sig;
+  g_fail_step = step;
+  return sig ? 1 : -1;
+}
+
+const char*
+pt_trouble(void) {
+  static char text[128];
+  snprintf(text, sizeof(text), "signals=%u last=%d lwp=%d failed=%s errno=%d signal=%d%s",
+           g_signals, g_last_signal, (int)g_last_lwp, g_fail_step, g_fail_errno, g_fail_signal,
+           g_old_steps ? " step=old" : "");
+  return text;
+}
+
+static int
+pt_keep(pid_t lwp, int sig) {
+  for(unsigned i = 0; i < g_kept_count; i++)
+    if(g_kept[i].lwp == lwp && g_kept[i].sig == sig) return 0; /* one waits already, as in the kernel */
+  if(g_kept_count == sizeof(g_kept) / sizeof(g_kept[0])) { errno = ENOSPC; return -1; }
+  g_kept[g_kept_count].lwp = lwp;
+  g_kept[g_kept_count++].sig = sig;
+  return 0;
+}
+
+int
+pt_take_kept(pid_t pid) {
+  pid_t at = 0;
+  int first = 0;
+  if(g_kept_count && pt_lwpid(pid, &at)) at = 0;
+  for(unsigned i = 0; i < g_kept_count; i++) {
+    if(!first && g_kept[i].lwp == at) first = g_kept[i].sig; /* the stopped thread gets it as it goes on */
+    else if(pt_thr_kill(pid, g_kept[i].lwp, g_kept[i].sig)) kill(pid, g_kept[i].sig);
+  }
+  g_kept_count = 0;
+  return first;
+}
+
+static int
+pt_is_crash(int sig) {
+  return sig == SIGILL || sig == SIGBUS || sig == SIGSEGV || sig == SIGFPE || sig == SIGSYS;
+}
+
+/* One instruction of the borrowed thread, while all others run. Should a firmware refuse to arm one
+ * thread, nothing ran yet: step the way it was done before 28 December 2026, which reaches the
+ * thread that stopped last, so only when that is ours. */
+static int
+pt_start_step(pid_t pid, pid_t lwp) {
+  pid_t at = 0;
+  if(!pt_setstep(lwp)) return pt_continue(pid, 0);
+  if(pt_lwpid(pid, &at) || at != lwp) return -1;
+  g_old_steps++;
+  return pt_step_process(pid);
+}
+
+int
+pt_wait_trap(pid_t pid, pid_t lwp, unsigned timeout_ms, int flags) {
+  const uint64_t deadline = pt_now_ms() + timeout_ms;
+  for(;;) {
+    const uint64_t now = pt_now_ms();
+    int status = 0, pass;
+    pid_t at = 0;
+    if(now >= deadline) { errno = ETIMEDOUT; return pt_failed("wait", 0); }
+    const unsigned left = (unsigned)(deadline - now);
+    if((flags & PT_WAIT_CLEANUP) ? pt_wait_stop(pid, &status, left) :
+       pt_wait_call_stop(pid, &status, left)) return pt_failed("wait", 0);
+    pass = WSTOPSIG(status);
+    if(pt_lwpid(pid, &at)) return pt_failed("lwpid", 0);
+    if(pass == SIGTRAP && at == lwp) return 0;
+    g_signals++;
+    g_last_signal = pass;
+    g_last_lwp = at;
+    if(pass == SIGSTOP || pass == SIGCONT || pass == SIGTRAP) {
+      pass = 0; /* left over from attaching, from an own stop or from an earlier call's step */
+    } else if(at == lwp) {
+      if(pt_is_crash(pass)) return pt_failed("call", pass); /* our call's doing: not the target's to handle */
+      if(pt_keep(at, pass)) return pt_failed("keep", 0);
+      pass = 0;
+    }
+    /* Everything runs again, lwp too: it must still stop after its one instruction. */
+    const char* const failed = (flags & PT_WAIT_STEPPING) && pt_setstep(lwp) ? "setstep" :
+                               pt_continue(pid, pass) ? "continue" : NULL;
+    if(failed) {
+      const int rc = pt_failed(failed, 0);
+      if(pass) (void)pt_keep(at, pass); /* not handed on: later */
+      return rc;
+    }
+  }
+}
+
+/* Only a stopped target answers pt_lwpid. One that is stopped already gives no new stop to wait
+ * for: waiting for one froze the home screen (13.00, 28 December 2026). */
+int
+pt_confirm_stop(pid_t pid, pid_t lwp) {
+  int status = 0;
+  pid_t at = 0;
+  if(!pt_lwpid(pid, &at)) return 0;
+  if(kill(pid, SIGSTOP) || pt_wait_stop(pid, &status, 1000) || pt_lwpid(pid, &at)) return -1;
+  const int sig = WSTOPSIG(status);
+  if(sig == SIGSTOP || sig == SIGTRAP || sig == SIGCONT || (at == lwp && pt_is_crash(sig))) return 0;
+  return pt_keep(at, sig);
+}
+
+int
+pt_wait_attached(pid_t pid, unsigned timeout_ms) {
+  const uint64_t deadline = pt_now_ms() + timeout_ms;
+  for(;;) {
+    const uint64_t now = pt_now_ms();
+    int status = 0;
+    if(now >= deadline) { errno = ETIMEDOUT; return -1; }
+    if(pt_wait_stop(pid, &status, (unsigned)(deadline - now))) return -1;
+    if(WSTOPSIG(status) == SIGSTOP) return 0;
+    g_signals++;
+    g_last_signal = WSTOPSIG(status);
+    if(pt_continue(pid, g_last_signal == SIGCONT ? 0 : g_last_signal)) return -1;
+  }
 }
 
 /* Another payload may be tracing the target: PT_ATTACH then fails with EBUSY.
@@ -187,6 +323,7 @@ int pt_setfpregs(pid_t pid, const struct fpreg* r) { return sys_ptrace(PT_SETFPR
 int
 pt_attach(pid_t pid) {
   g_pt_regs_dirty = 0;
+  pt_forget_signals();
   for(unsigned waited = 0; sys_ptrace(PT_ATTACH, pid, 0, 0) == -1;) {
     const unsigned delay = pt_attach_retry_ms(errno, waited);
     if(!delay) return -1;
@@ -194,10 +331,12 @@ pt_attach(pid_t pid) {
     waited += delay;
   }
 
-  if(pt_wait_stop(pid, 0, 3000) < 0) {
+  if(pt_wait_attached(pid, 3000) < 0) {
+    pt_failed("attach", 0);
     kill(pid,SIGSTOP);
     (void)pt_wait_stop(pid,0,1000);
     (void)sys_ptrace(PT_DETACH,pid,0,0);
+    kill(pid,SIGCONT); /* Nothing was changed yet: let it go on, and drop a SIGSTOP still waiting. */
     return -1;
   }
 
@@ -283,41 +422,43 @@ pt_await_exec(pid_t pid) {
 }
 
 int
-pt_step_timeout(int pid, unsigned timeout_ms) {
+pt_step_timeout(pid_t pid, pid_t lwp, unsigned timeout_ms) {
   if(overlay_cancelled()) return -1;
-  if(sys_ptrace(PT_STEP, pid, (caddr_t)1, 0)) {
-    return -1;
+  if(pt_start_step(pid, lwp)) {
+    return pt_failed("step", 0);
   }
 
-  int status=0;
-  if(pt_wait_call_stop(pid, &status, timeout_ms) < 0 || WSTOPSIG(status)!=SIGTRAP) {
-    return -1;
-  }
-
-  return 0;
+  return pt_wait_trap(pid, lwp, timeout_ms, PT_WAIT_STEPPING);
 }
 
 
 int
-pt_step(int pid) {
-  return pt_step_timeout(pid, 3000);
+pt_setstep(pid_t lwp) {
+  return sys_ptrace(PT_SETSTEP, lwp, 0, 0);
+}
+
+
+int
+pt_step_process(pid_t pid) {
+  return sys_ptrace(PT_STEP, pid, (caddr_t)1, 0);
+}
+
+
+int
+pt_thr_kill(pid_t pid, pid_t lwp, int sig) {
+  return (int)syscall(SYS_thr_kill2, pid, lwp, sig);
 }
 
 
 /* Cleanup-only step: ignores the watchdog flag so resources can still be
  * released, but stops on the call's own short deadline instead. */
 int
-pt_cleanup_step_timeout(int pid, unsigned timeout_ms) {
-  if(sys_ptrace(PT_STEP, pid, (caddr_t)1, 0)) {
-    return -1;
+pt_cleanup_step_timeout(pid_t pid, pid_t lwp, unsigned timeout_ms) {
+  if(pt_start_step(pid, lwp)) {
+    return pt_failed("step", 0);
   }
 
-  int status=0;
-  if(pt_wait_stop(pid, &status, timeout_ms) < 0 || WSTOPSIG(status)!=SIGTRAP) {
-    return -1;
-  }
-
-  return 0;
+  return pt_wait_trap(pid, lwp, timeout_ms, PT_WAIT_STEPPING | PT_WAIT_CLEANUP);
 }
 
 
@@ -431,6 +572,18 @@ pt_getlong(pid_t pid, intptr_t addr) {
 
 #endif
 
+/* A request to the pid acts on the thread that stopped last, and that may change between two
+ * requests: one thread's registers ended up in another (13.00, 28 December 2026). Ask once. */
+static int
+pt_borrow(pid_t pid, pid_t* lwp, struct reg* saved) {
+  return pt_lwpid(pid, lwp) || pt_getregs(*lwp, saved) ? pt_failed("borrow", 0) : 0;
+}
+
+/* A thread that ran freely a moment ago may go on with its own registers although writing ours
+ * succeeded. A system call leaves rbx alone: without this mark after the first step, ours did not take. */
+#define PT_MARK 0x44434f52444dL
+#define PT_NOT_TAKEN 1
+
 /* One budget for the whole call, not one budget per instruction. A failed
  * step may still be running: never restore until a stop is confirmed.
  * cleanup mode ignores the abort flag: it only releases resources that are
@@ -438,8 +591,8 @@ pt_getlong(pid_t pid, intptr_t addr) {
  * out records completed-call r_rax separately from cancellation or restore failure
  * so callers retain ownership of allocated remote mappings/descriptors. */
 static int
-pt_run_call(pid_t pid, struct reg* jmp_reg, const struct reg* bak_reg,
-            uint64_t deadline, int cleanup, pt_call_result* out) {
+pt_run_call(pid_t pid, pid_t lwp, struct reg* jmp_reg, const struct reg* bak_reg,
+            uint64_t deadline, int cleanup, long mark, pt_call_result* out) {
   unsigned steps = 0;
   int failed = 0;
   int regs_fresh = 1;
@@ -455,25 +608,25 @@ pt_run_call(pid_t pid, struct reg* jmp_reg, const struct reg* bak_reg,
       break; // Last successful step left the target stopped.
     }
     unsigned remaining = (unsigned)(deadline - now);
-    if(cleanup ? pt_cleanup_step_timeout(pid, remaining) :
-       pt_step_timeout(pid, remaining)) {
-      int status = 0;
-      if(kill(pid, SIGSTOP) || pt_wait_stop(pid, &status, 1000) ||
-         !WIFSTOPPED(status)) {
+    if(cleanup ? pt_cleanup_step_timeout(pid, lwp, remaining) :
+       pt_step_timeout(pid, lwp, remaining)) {
+      if(pt_confirm_stop(pid, lwp)) {
         g_pt_regs_dirty = 1;
         return -1;
       }
       // The final remote step may have already completed before timeout/cancellation fired.
-      if(pt_getregs(pid, jmp_reg))
+      if(pt_getregs(lwp, jmp_reg))
         regs_fresh = 0;
       failed = 1;
       break;
     }
-    if(pt_getregs(pid, jmp_reg)) {
+    if(pt_getregs(lwp, jmp_reg)) {
       regs_fresh = 0;
       failed = 1;
       break;
     }
+    if(steps == 1 && mark && jmp_reg->r_rbx != mark)
+      return PT_NOT_TAKEN; /* one instruction of its own ran: nothing to put back */
   }
   if(regs_fresh && jmp_reg->r_rsp > bak_reg->r_rsp && out) {
     out->completed = 1;
@@ -481,7 +634,7 @@ pt_run_call(pid_t pid, struct reg* jmp_reg, const struct reg* bak_reg,
   }
   if((!cleanup && overlay_cancelled()) || pt_now_ms() >= deadline)
     failed = 1;
-  if(pt_setregs(pid, bak_reg)) {
+  if(pt_setregs(lwp, bak_reg)) {
     g_pt_regs_dirty = 1;
     return -1;
   }
@@ -494,6 +647,7 @@ pt_call_ex(pid_t pid, intptr_t addr, uint64_t a0, uint64_t a1, uint64_t a2, uint
   const uint64_t deadline = pt_now_ms() + PT_CALL_TIMEOUT_MS;
   struct reg jmp_reg;
   struct reg bak_reg;
+  pid_t lwp = 0;
 
   if(out) {
     out->completed = 0;
@@ -501,7 +655,7 @@ pt_call_ex(pid_t pid, intptr_t addr, uint64_t a0, uint64_t a1, uint64_t a2, uint
   }
   if(overlay_cancelled() || g_pt_regs_dirty) return -1;
 
-  if(pt_getregs(pid, &bak_reg)) {
+  if(pt_borrow(pid, &lwp, &bak_reg)) {
     return -1;
   }
 
@@ -516,11 +670,11 @@ pt_call_ex(pid_t pid, intptr_t addr, uint64_t a0, uint64_t a1, uint64_t a2, uint
   jmp_reg.r_r8  = a4;
   jmp_reg.r_r9  = a5;
 
-  if(pt_setregs(pid, &jmp_reg)) {
+  if(pt_setregs(lwp, &jmp_reg)) {
     return -1;
   }
 
-  return pt_run_call(pid, &jmp_reg, &bak_reg, deadline, 0, out);
+  return pt_run_call(pid, lwp, &jmp_reg, &bak_reg, deadline, 0, 0, out);
 }
 
 long
@@ -541,6 +695,7 @@ pt_syscall_run(pid_t pid, int sysno, uint64_t deadline, int cleanup,
   intptr_t addr = pt_resolve(pid, "HoLVWNanBBc");
   struct reg jmp_reg;
   struct reg bak_reg;
+  pid_t lwp = 0;
 
   if(out) {
     out->completed = 0;
@@ -571,26 +726,32 @@ pt_syscall_run(pid_t pid, int sysno, uint64_t deadline, int cleanup,
   }
   addr += at;
 
-  if(pt_getregs(pid, &bak_reg)) {
-    return -1;
+  for(int tries = 0; tries < 4; tries++) {
+    if(pt_borrow(pid, &lwp, &bak_reg)) {
+      return -1;
+    }
+
+    memcpy(&jmp_reg, &bak_reg, sizeof(jmp_reg));
+    jmp_reg.r_rip = addr;
+    jmp_reg.r_rax = sysno;
+    jmp_reg.r_rbx = PT_MARK;
+
+    jmp_reg.r_rdi = args[0];
+    jmp_reg.r_rsi = args[1];
+    jmp_reg.r_rdx = args[2];
+    jmp_reg.r_r10 = args[3];
+    jmp_reg.r_r8  = args[4];
+    jmp_reg.r_r9  = args[5];
+
+    if(pt_setregs(lwp, &jmp_reg)) {
+      return -1;
+    }
+
+    const int rc = pt_run_call(pid, lwp, &jmp_reg, &bak_reg, deadline, cleanup, PT_MARK, out);
+    if(rc != PT_NOT_TAKEN) return rc;
+    pt_failed("registers", 0);
   }
-
-  memcpy(&jmp_reg, &bak_reg, sizeof(jmp_reg));
-  jmp_reg.r_rip = addr;
-  jmp_reg.r_rax = sysno;
-
-  jmp_reg.r_rdi = args[0];
-  jmp_reg.r_rsi = args[1];
-  jmp_reg.r_rdx = args[2];
-  jmp_reg.r_r10 = args[3];
-  jmp_reg.r_r8  = args[4];
-  jmp_reg.r_r9  = args[5];
-
-  if(pt_setregs(pid, &jmp_reg)) {
-    return -1;
-  }
-
-  return pt_run_call(pid, &jmp_reg, &bak_reg, deadline, cleanup, out);
+  return -1;
 }
 
 int

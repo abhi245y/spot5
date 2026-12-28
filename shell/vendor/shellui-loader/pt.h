@@ -25,9 +25,10 @@ along with this program; see the file COPYING. If not, see
 int pt_attach(pid_t pid);
 unsigned pt_attach_retry_ms(int err, unsigned waited_ms);
 int pt_detach(pid_t pid, int sig);
-int pt_step(pid_t pid);
-int pt_step_timeout(pid_t pid, unsigned timeout_ms);
-int pt_cleanup_step_timeout(pid_t pid, unsigned timeout_ms);
+// Steps lwp, the thread whose registers are borrowed: 0 done, 1 lwp crashed in our call and is
+// stopped, -1 unknown.
+int pt_step_timeout(pid_t pid, pid_t lwp, unsigned timeout_ms);
+int pt_cleanup_step_timeout(pid_t pid, pid_t lwp, unsigned timeout_ms);
 typedef struct pt_call_result {
   int completed; /* non-zero when the remote call returned before abort or restore error */
   long value;    /* r_rax from the completed call */
@@ -105,6 +106,22 @@ intptr_t pt_getargv(pid_t pid);
 #define PT_CLEANUP_WINDOW_MS 5000U
 int pt_wait_stop(pid_t pid, int* status, unsigned timeout_ms);
 int pt_wait_call_stop(pid_t pid, int* status, unsigned timeout_ms);
+// The target's other threads run while one is borrowed, and a signal for any of them stops it
+// too. These two wait for the stop they were started for: signals for other threads are passed
+// on at once, one for the borrowed thread is kept until its registers are back.
+#define PT_WAIT_CLEANUP 1  // ignore the abort flag
+#define PT_WAIT_STEPPING 2 // lwp is being single-stepped
+int pt_wait_trap(pid_t pid, pid_t lwp, unsigned timeout_ms, int flags);
+int pt_wait_attached(pid_t pid, unsigned timeout_ms);
+// After a failed wait: 0 once the target is known to be stopped, whichever way.
+int pt_confirm_stop(pid_t pid, pid_t lwp);
+// Hands the kept signals back; the result belongs in the next pt_continue or pt_detach (0: none).
+int pt_take_kept(pid_t pid);
+int pt_setstep(pid_t lwp);
+int pt_step_process(pid_t pid); // the thread that stopped last
+int pt_thr_kill(pid_t pid, pid_t lwp, int sig);
+// For the loader's log: how many signals came in between, the last one, and why a call failed.
+const char* pt_trouble(void);
 int pt_lwpid(pid_t pid, pid_t* out);
 int pt_getfpregs(pid_t pid, struct fpreg* r);
 int pt_setfpregs(pid_t pid, const struct fpreg* r);
