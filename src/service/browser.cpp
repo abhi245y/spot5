@@ -496,19 +496,19 @@ void Browser::run()
 }
 
 // What somebody waits for (a page, its titles, a search...) goes before the rest of a refresh:
-// the refreshes call this between their requests.
-void Browser::serve_waiting()
+// the refreshes call this between their requests. False when the session is closing.
+bool Browser::serve_waiting()
 {
     for (;;)
     {
         Job job;
         {
             std::scoped_lock guard(lock_);
-            const auto next = std::find_if(jobs_.begin(), jobs_.end(), [](const Job &waiting) {
-                return waiting.kind != Job::Kind::refresh && waiting.kind != Job::Kind::library;
-            });
-            if (stop_ || next == jobs_.end())
-                return;
+            if (stop_)
+                return false;
+            const auto next = std::find_if(jobs_.begin(), jobs_.end(), waited_for);
+            if (next == jobs_.end())
+                return true;
             job = std::move(*next);
             jobs_.erase(next);
         }
@@ -651,14 +651,10 @@ void Browser::fetch_home()
         }
     for (std::size_t first = 0; first < wanted.size(); first += kTraitsBatch)
     {
-        {
-            std::scoped_lock guard(lock_);
-            if (stop_)
-                return; // the session is closing
-        }
         if (first > 0)
             hui::sys::sleep_us(300000); // spaced out, like a person scrolling
-        serve_waiting();
+        if (!serve_waiting())
+            return;
         const std::vector<std::string> batch(
             wanted.begin() + static_cast<std::ptrdiff_t>(first),
             wanted.begin() + static_cast<std::ptrdiff_t>(std::min(wanted.size(), first + kTraitsBatch)));
@@ -691,12 +687,8 @@ void Browser::fetch_library()
     {
         if (offset > 0)
             hui::sys::sleep_us(300000);
-        serve_waiting();
-        {
-            std::scoped_lock guard(lock_);
-            if (stop_)
-                return;
-        }
+        if (!serve_waiting())
+            return;
         const Reply reply = graphql("libraryV3", library::kLibraryV3, library::library_variables(offset));
         const std::size_t before = fresh.items.size();
         if (reply.status != 200 || !library::parse_library_page(reply.body, fresh.items, total))
@@ -731,7 +723,8 @@ void Browser::fetch_library()
     for (std::size_t first = 0; first < wanted.size(); first += kTraitsBatch)
     {
         hui::sys::sleep_us(300000);
-        serve_waiting();
+        if (!serve_waiting())
+            return;
         const std::vector<std::string> batch(
             wanted.begin() + static_cast<std::ptrdiff_t>(first),
             wanted.begin() + static_cast<std::ptrdiff_t>(std::min(wanted.size(), first + kTraitsBatch)));
@@ -850,7 +843,7 @@ void Browser::fetch_details(Job job)
     {
         {
             std::scoped_lock guard(lock_);
-            if (stop_ || !jobs_.empty())
+            if (stop_ || std::any_of(jobs_.begin(), jobs_.end(), waited_for))
                 break;
         }
         hui::sys::sleep_us(100000);
