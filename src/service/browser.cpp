@@ -23,6 +23,7 @@
 #include "nlohmann/json.hpp"
 #include "service/library.hpp"
 #include "service/protobuf.hpp"
+#include "service/reply_json.hpp"
 #include "platform/ps5/system.hpp"
 
 namespace service
@@ -967,7 +968,7 @@ Resolved Browser::fetch_radio(const std::string &track_uri)
     // generated playlist, shown as a page and played from there.
     const Reply reply =
         call(*keys_, "inspiredby-mix/v2/seed_to_playlist/" + track_uri + "?response-format=json", "application/json");
-    const auto json = nlohmann::json::parse(reply.body, nullptr, false);
+    const auto json = parse_reply(reply.body);
     std::string mix;
     if (reply.status == 200 && json.is_object() && json.contains("mediaItems"))
         for (const auto &item : json["mediaItems"])
@@ -1010,7 +1011,7 @@ Resolved Browser::fetch_tracks(const screens::PlayRequest &request)
     resolved.shuffle = request.shuffle;
     // Artists and similar resolve to their top tracks / radio on the server.
     const Reply reply = call(*keys_, "context-resolve/v1/" + resolved.context_uri, nullptr);
-    const auto json = nlohmann::json::parse(reply.body, nullptr, false);
+    const auto json = parse_reply(reply.body);
     if (reply.status == 200 && json.is_object() && json.contains("pages"))
     {
         for (const auto &page : json["pages"])

@@ -244,8 +244,13 @@ void Controller::handle_commands()
             std::remove(paths::kLibrary.c_str());
             set_recent_searches({});
             search_query_.clear();
+            page_ = {};
+            page_uris_.clear();
+            visits_.clear();
             {
                 std::scoped_lock guard(lock_);
+                requests_.clear(); // asked for with that account
+                status_.page = nullptr;
                 status_.search = nullptr;
                 status_.home = nullptr;
                 status_.library = nullptr;
@@ -286,6 +291,7 @@ void Controller::handle_commands()
                 session_->browser().forget_library();
             {
                 std::scoped_lock guard(lock_);
+                std::erase_if(requests_, [](const screens::Request &request) { return request.kind == screens::Request::Kind::remember_search; });
                 status_.library = nullptr;
                 status_.artist = nullptr;
             }

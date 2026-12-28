@@ -42,7 +42,12 @@ inline bool send_to_loader(const void *data, std::size_t length, bool &listens)
         const std::int64_t left_ms = (until - hui::sys::monotonic_us()) / 1000;
         pollfd room{fd, POLLOUT, 0};
         ok = left_ms > 0 && poll(&room, 1, static_cast<int>(left_ms)) > 0;
-        const ssize_t sent = ok ? send(fd, at, length, 0) : 0;
+        const ssize_t sent = ok ? send(fd, at, length, 0) : -1;
+        if (sent < 0 && (errno == EINTR || (ok && errno == EAGAIN)))
+        {
+            ok = left_ms > 0;
+            continue;
+        }
         ok = sent > 0;
         at += ok ? sent : 0;
         length -= ok ? static_cast<std::size_t>(sent) : 0;

@@ -13,6 +13,8 @@
 
 #include <nlohmann/json.hpp>
 
+#include "service/reply_json.hpp"
+
 namespace service::lyrics
 {
 
@@ -252,7 +254,7 @@ std::string lastwave_get(const Song &song)
 
 bool read_lrclib(const std::string &reply, const Song &song, screens::Lyrics &into)
 {
-    const json doc = json::parse(reply, nullptr, false);
+    const json doc = parse_reply(reply);
     bool better = false;
     for (const json &found : doc.is_array() ? doc : json::array({doc}))
     {
@@ -267,7 +269,7 @@ bool read_lrclib(const std::string &reply, const Song &song, screens::Lyrics &in
 
 bool read_lastwave(const std::string &reply, const Song &song, screens::Lyrics &into)
 {
-    const json doc = json::parse(reply, nullptr, false);
+    const json doc = parse_reply(reply);
     if (!doc.is_object() || !same_length(doc, "durationMs", 0.001, song) ||
         !same_song(text_of(doc, "title"), text_of(doc, "artist"), song) || !doc.contains("lines") ||
         !doc["lines"].is_array())

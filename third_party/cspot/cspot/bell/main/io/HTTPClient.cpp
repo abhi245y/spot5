@@ -223,13 +223,16 @@ size_t HTTPClient::Response::totalLength() {
 }
 
 void HTTPClient::Response::readRawBody() {
+  constexpr size_t kMaxBody = 1 << 24;  // spot5: the reply must not choose how much is allocated
+  if (contentSize > kMaxBody) {
+    throw std::runtime_error("Reply too large");
+  }
   if (contentSize > 0 && rawBody.size() == 0) {
     rawBody = std::vector<uint8_t>(contentSize);
     socketStream.read((char*)rawBody.data(), contentSize);
   } else if (!hasContentSize && rawBody.empty() &&
              header("transfer-encoding") == "chunked") {
     // spot5: a chunked reply; without this its body read as empty.
-    constexpr size_t kMaxBody = 1 << 24;
     std::vector<uint8_t> whole;
     std::string line;
     while (true) {

@@ -7,6 +7,7 @@
 #include <cstdlib>
 
 #include "nlohmann/json.hpp"
+#include "service/reply_json.hpp"
 #include "service/text.hpp"
 
 namespace service::library
@@ -256,7 +257,7 @@ std::string artist_variables(const std::string &uri)
 
 bool parse_library_page(const std::string &reply, std::vector<screens::LibraryItem> &items, int &total)
 {
-    const json doc = json::parse(reply, nullptr, false);
+    const json doc = parse_reply(reply);
     if (doc.is_discarded())
         return false;
     try
@@ -314,7 +315,7 @@ std::string search_variables(const std::string &term)
 
 bool parse_search(const std::string &reply, screens::SearchPage &page)
 {
-    const json search = field(field(json::parse(reply, nullptr, false), "data"), "searchV2");
+    const json search = field(field(parse_reply(reply), "data"), "searchV2");
     if (!search.is_object())
         return false;
     screens::Card card;
@@ -367,7 +368,7 @@ std::vector<std::string> recents_from_json(const std::string &text)
 
 bool parse_artist(const std::string &reply, screens::ArtistPage &page)
 {
-    const json doc = json::parse(reply, nullptr, false);
+    const json doc = parse_reply(reply);
     if (doc.is_discarded())
         return false;
     try
