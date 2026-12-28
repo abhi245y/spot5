@@ -481,6 +481,11 @@ void Controller::start_session(std::shared_ptr<cspot::LoginBlob> login, std::uin
     for (int attempt = 1;; ++attempt)
     {
         error.clear();
+        {
+            std::scoped_lock guard(lock_);
+            if (status_.lyrics && status_.lyrics->loading)
+                status_.lyrics = nullptr; // the old session took that request with it
+        }
         session_ = service::Session::start(config, settings_, timezone(), login, background, retry_sound_, hold_ms, error,
                                            [this](service::Engine::Stage stage) {
                                                set_step(stage == service::Engine::Stage::connecting
@@ -915,13 +920,14 @@ void Controller::handle_request(const screens::Request &request)
         session_->engine().seek(request.ms);
         break;
     case Kind::jump:
-        if (request.index >= 0 && request.index < static_cast<int>(queue_uris_.size()))
+        if (request.uris.empty())
+            break;
         {
-            const auto found = details_.find(queue_uris_[static_cast<std::size_t>(request.index)]);
+            const auto found = details_.find(request.uris.front());
             set_busy(found != details_.end() ? "Jumping to " + found->second.title : std::string("Jumping"),
                      Until::track_change);
         }
-        if (!session_->engine().jump(row_now(request.index)))
+        if (!session_->engine().jump(row_now(request.index, request.uris.front())))
             set_notice("That track is no longer in the queue");
         else if (not_premium())
             set_notice(kPremiumNeeded);
@@ -929,16 +935,13 @@ void Controller::handle_request(const screens::Request &request)
     }
 }
 
-// Where the shown row `index` is in the queue now: played songs leave it at the front. -1: gone.
-int Controller::row_now(int index)
+// Where the row shown at `index` is in the queue now: played songs leave it at the front. -1: gone.
+int Controller::row_now(int index, const std::string &uri)
 {
-    if (index < 0 || index >= static_cast<int>(queue_uris_.size()))
-        return -1;
     int playing = 0;
     const std::vector<std::string> now = session_->engine().queue(playing);
-    const std::string &wanted = queue_uris_[static_cast<std::size_t>(index)];
     for (int row = std::min(index, static_cast<int>(now.size()) - 1); row >= 0; --row)
-        if (now[static_cast<std::size_t>(row)] == wanted)
+        if (now[static_cast<std::size_t>(row)] == uri)
             return row;
     return -1;
 }

@@ -204,7 +204,7 @@ struct Request
         open,     // open card's page (its track list)
         describe, // fetch details for uris (rows on screen without a title)
         seek,     // seek the playing track to ms
-        jump,     // play queue track `index` (absolute, Queue::first + row)
+        jump,     // play queue track `index` (absolute, Queue::first + row), which is uris[0]
         radio,    // open card.uri's (a track's) song radio as a page, and play it
         back,     // the page on top closed: show the one under it again
         home,     // every page closed

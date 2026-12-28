@@ -564,6 +564,7 @@ class NowPlaying final : public Screen
             Request request;
             request.kind = Request::Kind::jump;
             request.index = queue_ptr_->first + queue_row_index_;
+            request.uris.push_back(queue_ptr_->tracks[static_cast<std::size_t>(queue_row_index_)].uri);
             context_.requests.push_back(request);
             next_travel_ = queue_row_index_ >= playing_row() ? 1.0f : -1.0f;
             feedback.play(audio::Cue::select, 1.0f, 0.4f);
@@ -632,18 +633,23 @@ class NowPlaying final : public Screen
         const std::string uri = playing >= 0 && playing < static_cast<int>(queue_ptr_->tracks.size())
                                     ? queue_ptr_->tracks[static_cast<std::size_t>(playing)].uri
                                     : std::string();
-        // Asked for by title: wait until the row has it.
-        if (side() == Side::lyrics && context_.settings.lyrics && !uri.empty() && uri != lyrics_asked_ &&
-            !queue_ptr_->tracks[static_cast<std::size_t>(playing)].title.empty())
+        lyrics_age_ = uri == lyrics_uri_ ? lyrics_age_ + dt : 0.0f;
+        lyrics_uri_ = uri;
+        // They are asked for by title: wait until the row has it, but not forever. Once more if
+        // nobody took the request (a new session, or the setting was off in between).
+        const bool ready = uri != lyrics_asked_
+                               ? !uri.empty() && (lyrics_age_ > 12.0f ||
+                                                  !queue_ptr_->tracks[static_cast<std::size_t>(playing)].title.empty())
+                               : !uri.empty() && !model.lyrics && lyrics_age_ > 1.0f;
+        if (side() == Side::lyrics && context_.settings.lyrics && ready)
         {
             lyrics_asked_ = uri;
+            lyrics_age_ = 0.0f;
             Request request;
             request.kind = Request::Kind::lyrics;
             request.uris.push_back(uri);
             context_.requests.push_back(request);
         }
-        if (!context_.settings.lyrics)
-            lyrics_asked_.clear(); // turned on again: asked again
         const std::shared_ptr<const Lyrics> lyrics =
             context_.settings.lyrics && model.lyrics && model.lyrics->uri == uri ? model.lyrics : nullptr;
         if (lyrics != lyrics_)
@@ -1226,7 +1232,8 @@ class NowPlaying final : public Screen
         float y = 0.0f, h = 0.0f;      // from the first line's top
     };
     std::shared_ptr<const Lyrics> lyrics_; // the playing song's, if they are here
-    std::string lyrics_asked_;
+    std::string lyrics_asked_, lyrics_uri_;
+    float lyrics_age_ = 0.0f; // since lyrics_uri_ plays, or was asked for
     std::vector<LaidOut> lines_;
     int sung_ = -1;       // the line being sung
     int lyric_index_ = 0; // the line with the focus

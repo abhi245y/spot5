@@ -722,7 +722,7 @@ void Browser::fetch_library()
             std::scoped_lock guard(lock_);
             library_ = std::move(part);
         }
-        if (offset + library::kPageSize >= total || fresh.items.size() == before)
+        if (offset + library::kPageSize >= total) // a page can be all podcasts, which are not shown
             break;
     }
 
@@ -792,7 +792,7 @@ void Browser::fetch_lyrics(const service::lyrics::Song &song)
                 const long seconds = std::atol(wait.c_str()); // 0: a date, or nothing; then an hour
                 quiet_until = now_ms() + 1000 * (seconds > 0 ? std::clamp(seconds, 60L, 7L * 86400L) : 3600L);
             }
-            if (status == 200 && response->contentLength() > kMaxReply)
+            if (status == 200 && (response->contentLength() > kMaxReply || response->body().size() > kMaxReply))
                 status = 0;
             if (status == 200)
                 read(std::string(response->body()), song, *found);
@@ -815,6 +815,8 @@ void Browser::fetch_lyrics(const service::lyrics::Song &song)
         if (!found->synced)
             ask(service::lyrics::lastwave_get(song), service::lyrics::read_lastwave);
     }
+    else if (song.title.empty())
+        found->failed = true; // its details never came
     if (!found->lines.empty())
         found->failed = false;
     hui::sys::log("[HOME] lyrics: %zu lines%s%s%s", found->lines.size(), found->synced ? ", timed" : "",

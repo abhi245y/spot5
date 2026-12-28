@@ -95,16 +95,20 @@ std::string key(const std::string &text)
     return out;
 }
 
-// What makes it another recording, from the part that plain_title() leaves out: "(Live)" -> "live".
+// What makes it another recording, from the part that plain_title() leaves out: "(Live at X)" is
+// "liveatx". Nothing for "Remastered" or a guest.
 std::string version(const std::string &title)
 {
-    const std::string rest = key(title.substr(plain_title(title).size()));
-    std::string out;
-    for (const char *word : {"live", "remix", "acoustic", "instrumental", "karaoke", "demo", "unplugged", "cover", "spedup",
-                             "slowed", "acappella", "orchestra"})
-        if (rest.find(word) != std::string::npos)
-            out += word;
-    return out;
+    const std::string rest = title.substr(plain_title(title).size());
+    std::string words = " ";
+    for (const char character : rest)
+        words += std::isalnum(static_cast<unsigned char>(character)) ? static_cast<char>(std::tolower(character)) : ' ';
+    words += ' ';
+    for (const char *word : {" live ", " remix ", " acoustic ", " instrumental ", " karaoke ", " demo ", " unplugged ",
+                             " cover ", " sped ", " slowed ", " cappella ", " acappella ", " orchestra ", " orchestral "})
+        if (words.find(word) != std::string::npos)
+            return key(rest);
+    return {};
 }
 
 // The title to ask for: without "Remastered" and guests, but with what makes it another recording.

@@ -87,7 +87,7 @@ class Browser
     void artist(const std::string &uri);
     // A track's lyrics (take_lyrics()).
     void lyrics(lyrics::Song song);
-    // Off: nothing more goes to the lyrics services, not even for a request that is under way.
+    // Off: no new request to the lyrics services; one on its way at that moment still ends.
     void allow_lyrics(bool on);
     // Search (take_search()). It goes ahead of everything queued, and
     // replaces a search still waiting.

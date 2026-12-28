@@ -50,6 +50,12 @@ int main()
         screens::Lyrics same;
         assert(read_lrclib(reply, {"spotify:track:y", title, artist, "", 199000}, same));
     }
+    // A guest called Oliver makes no concert; two remixes are two recordings.
+    screens::Lyrics guest;
+    assert(read_lrclib(R"({"trackName":"Tea","artistName":"A Band","duration":199,"plainLyrics":"one"})",
+                       {"spotify:track:z", "Tea (feat. Oliver)", "A Band", "", 199000}, guest));
+    assert(!read_lrclib(R"x({"trackName":"Tea (B Remix)","artistName":"A Band","duration":199,"plainLyrics":"one"})x",
+                        {"spotify:track:z", "Tea - C Remix", "A Band", "", 199000}, none));
     // A reply made to fill the memory, and impossible times.
     std::string stamps;
     for (int i = 0; i < 10000; ++i)
