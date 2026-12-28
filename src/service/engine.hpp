@@ -1,0 +1,147 @@
+// spot5 - What plays the music: one logged-in Spotify Connect session.
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// LocalEngine is the real one (cspot, queue, decoder, player). It runs inside the app,
+// or inside the core payload when Background play is on; the app then holds a CoreEngine
+// (service/core_engine.hpp), which passes everything on to it.
+//
+// Destroying an engine ends the session, so "retry" is simply: destroy, then start again.
+
+#pragma once
+
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "audio/player.hpp"
+
+namespace cspot
+{
+struct Context;
+class LoginBlob;
+class SpircHandler;
+} // namespace cspot
+
+namespace service
+{
+
+// What to play: a context's tracks in play order.
+struct PlayList
+{
+    std::string context_uri;
+    std::vector<std::string> tracks;
+    bool shuffle = false;
+};
+
+struct EngineConfig
+{
+    std::string client_id;
+    std::string device_name;   // the name in the phone's Connect list
+    int quality = 2;           // Settings::quality
+    int volume = 10;           // Settings::volume
+    bool phone_volume = true;  // Settings::phone_volume
+    bool card = true;          // Settings::card (Background play only)
+    bool retry_sound = false;  // load the sound output again even if that failed before
+};
+
+class Engine
+{
+  public:
+    enum class Stage
+    {
+        connecting, // to an access point, then logging in
+        starting,   // Spotify Connect and the sound output
+    };
+    using Progress = std::function<void(Stage)>;
+
+    // How a start error begins when the network, not the login, failed.
+    static constexpr const char *kUnreachable = "Could not reach Spotify";
+
+    virtual ~Engine() = default;
+
+    // Handles what has arrived; waits up to `wait_ms` for it. Call in a loop.
+    virtual void pump(int wait_ms) = 0;
+    // False while the connection to Spotify is lost.
+    virtual bool connected() const = 0;
+    // Anything but `fine` means that this engine cannot go on: start another one.
+    enum class Health
+    {
+        fine,
+        lost,     // the core ended
+        silent,   // the core has no sound output
+        outdated, // as silent, until the console restarts (an older version's worker is loaded)
+    };
+    virtual Health health() const { return Health::fine; }
+
+    virtual std::string username() const = 0;
+    virtual std::string country() const = 0; // "" until Spotify has said it
+    virtual NowPlaying now_playing() = 0;
+    // The queued track URIs and the playing position (-1: none).
+    virtual std::vector<std::string> queue(int &index) const = 0;
+
+    // Quality applies from the next track, volume at once.
+    virtual void set_quality(int quality) = 0;
+    virtual void set_volume(int level, bool follow_phone) = 0;
+    // The level as it is now (the Control Center card can change it); -1: as last set.
+    virtual int volume() const { return -1; }
+    // The Control Center card, on or off.
+    virtual void set_card(bool) {}
+
+    // Starts a track list on this console, as a phone would.
+    virtual bool play(const PlayList &list, std::size_t start) = 0;
+    virtual void seek(std::uint32_t ms) = 0;
+    virtual bool jump(int index) = 0; // play queue position `index`
+    virtual void set_paused(bool paused) = 0;
+    virtual void next() = 0;
+    virtual void previous() = 0;
+    // Picking this console on the phone also moves the phone's music here, playing. For
+    // `ms` from now the first such play arrives paused instead (Play continues it).
+    virtual void hold_first_play(std::uint32_t ms) = 0;
+};
+
+class LocalEngine : public Engine
+{
+  public:
+    // Logs in and starts Spotify Connect, reporting each stage. nullptr and `error` (a
+    // message for the user) on failure.
+    static std::unique_ptr<LocalEngine> start(const EngineConfig &config,
+                                              std::shared_ptr<cspot::LoginBlob> login,
+                                              std::shared_ptr<AudioSink> sink, std::string &error,
+                                              const Progress &progress);
+    ~LocalEngine() override;
+
+    // The reusable login Spotify returned for the next start (it changes at each login).
+    std::string credentials() const;
+    std::shared_ptr<cspot::Context> context() const { return ctx_; }
+
+    void pump(int wait_ms) override;
+    bool connected() const override;
+    std::string username() const override;
+    std::string country() const override;
+    NowPlaying now_playing() override { return player_->now_playing(); }
+    std::vector<std::string> queue(int &index) const override;
+    void set_quality(int quality) override;
+    void set_volume(int level, bool follow_phone) override;
+    bool play(const PlayList &list, std::size_t start) override;
+    void seek(std::uint32_t ms) override;
+    bool jump(int index) override;
+    void set_paused(bool paused) override;
+    void next() override;
+    void previous() override;
+    void hold_first_play(std::uint32_t ms) override;
+
+  private:
+    LocalEngine() = default;
+
+    std::shared_ptr<cspot::Context> ctx_;
+    std::shared_ptr<cspot::SpircHandler> handler_;
+    std::unique_ptr<Player> player_;
+    // Tracks of the playing list that are not queued yet, and the list they belong to.
+    std::vector<std::string> rest_;
+    std::string rest_context_;
+    std::int64_t hold_until_us_ = 0;
+};
+
+} // namespace service

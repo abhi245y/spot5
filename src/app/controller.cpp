@@ -10,6 +10,7 @@
 #include <random>
 
 #include "platform/ps5/system.hpp"
+#include "service/core_engine.hpp"
 #include "service/home.hpp"
 
 namespace app
@@ -28,9 +29,9 @@ constexpr std::int64_t kRetryGapMs = 10 * 60 * 1000;
 // keep the app on the loader).
 constexpr std::int64_t kArtworkWaitMs = 45000;
 // After a pairing login, how long the phone's first "play" is held back.
-constexpr std::int64_t kPairingHoldMs = 15000;
-// Add the next window of a long context when this many tracks are left.
-constexpr std::size_t kQueueLowWater = 10;
+constexpr std::uint32_t kPairingHoldMs = 15000;
+// So often may the core end by itself before the app plays without it.
+constexpr int kMaxCoreFailures = 3;
 
 std::int64_t now_ms()
 {
@@ -165,20 +166,20 @@ void Controller::handle_commands()
             break;
         case Command::play_pause:
             if (state == State::Ready)
-                session_->set_paused(!session_->now_playing().paused);
+                session_->engine().set_paused(!session_->engine().now_playing().paused);
             break;
         case Command::next:
             if (state == State::Ready)
             {
                 set_busy("Skipping", Until::track_change);
-                session_->next();
+                session_->engine().next();
             }
             break;
         case Command::previous:
             if (state == State::Ready)
             {
                 set_busy("Going back", Until::restart);
-                session_->previous();
+                session_->engine().previous();
             }
             break;
         case Command::forget_login:
@@ -197,6 +198,7 @@ void Controller::handle_commands()
             else
                 hui::sys::log("[APP] could not delete %s (nothing saved?)", paths::kCredentials.c_str());
             session_.reset();
+            service::CoreEngine::stop_running(); // it must not go on with that login
             pairing_.reset();
             set_state(State::Connecting);
             break;
@@ -251,7 +253,13 @@ void Controller::apply_settings()
         return;
     const bool renamed = next->device_name != settings_.device_name;
     const bool rezoned = next->timezone != settings_.timezone;
+    const bool moved = next->background != settings_.background;
     settings_ = *next;
+    if (moved) // chosen by hand: try again, whatever happened before
+    {
+        core_failures_ = 0;
+        retry_sound_ = true;
+    }
     if (pairing_ && renamed)
     {
         // Advertise under the new name.
@@ -261,14 +269,17 @@ void Controller::apply_settings()
     }
     if (!session_)
         return; // used by the next connect()
-    session_->set_quality(settings_.quality);
-    session_->set_volume(settings_.volume, settings_.phone_volume);
+    session_->engine().set_quality(settings_.quality);
+    session_->engine().set_volume(settings_.volume, settings_.phone_volume);
     if (rezoned)
         session_->browser().set_timezone(timezone()); // the next Home refresh uses it
-    if (renamed)
+    session_->engine().set_card(settings_.card);
+    if (renamed || moved)
     {
-        // The name is part of the Connect identity: reconnect under it.
-        hui::sys::log("[APP] device renamed to \"%s\"; reconnecting", settings_.device_name.c_str());
+        // The name is part of the Connect identity: reconnect under it. Background play
+        // moves the session into the core, or back into the app.
+        hui::sys::log("[APP] reconnecting as \"%s\", background play %s", settings_.device_name.c_str(),
+                      settings_.background ? "on" : "off");
         session_.reset();
         set_state(State::Connecting);
     }
@@ -332,8 +343,7 @@ void Controller::step_pairing()
     {
         // Picking this console on the phone also moves the phone's music
         // here, playing: let it arrive paused (Play continues it).
-        session_->hold_play(true);
-        hold_play_until_ms_ = now_ms() + kPairingHoldMs;
+        session_->engine().hold_first_play(kPairingHoldMs);
     }
     // ponytail: the phone may check /spotify_info while we log in, so the
     // advertisement stays up until the login is done.
@@ -352,16 +362,17 @@ void Controller::start_session(std::shared_ptr<cspot::LoginBlob> login)
     // The first connect after launch often fails (the console's network is
     // not ready yet) and works a moment later: retry quietly before saying so.
     constexpr int kConnectTries = 3;
+    const bool background = settings_.background && core_failures_ < kMaxCoreFailures;
     for (int attempt = 1;; ++attempt)
     {
         error.clear();
-        session_ = service::Session::start(config, settings_, timezone(), login, error,
-                                           [this](service::Session::Stage stage) {
-                                               set_step(stage == service::Session::Stage::connecting
+        session_ = service::Session::start(config, settings_, timezone(), login, background, retry_sound_, error,
+                                           [this](service::Engine::Stage stage) {
+                                               set_step(stage == service::Engine::Stage::connecting
                                                             ? screens::Step::connect
                                                             : screens::Step::start);
                                            });
-        if (session_ || attempt == kConnectTries || error.rfind(service::Session::kUnreachable, 0) != 0)
+        if (session_ || attempt == kConnectTries || error.rfind(service::Engine::kUnreachable, 0) != 0)
             break;
         hui::sys::log("[APP] connect attempt %d of %d failed (%s); retrying", attempt, kConnectTries,
                       error.c_str());
@@ -372,47 +383,60 @@ void Controller::start_session(std::shared_ptr<cspot::LoginBlob> login)
         set_state(State::Error, error);
         return;
     }
+    if (background && !session_->in_background())
+    {
+        core_failures_ = kMaxCoreFailures;
+        set_notice("Background play needs the ELF loader. Music plays only while Spot5 is open.");
+    }
+    retry_sound_ = false;
     // Logged in; the loader goes on with Home and its covers (step_browser).
     set_step(screens::Step::home);
     {
         std::scoped_lock guard(lock_);
-        status_.username = session_->username();
+        status_.username = session_->engine().username();
     }
     home_asked_ms_ = 0; // a new session checks Home's age at once
-    rest_.clear();
     set_state(State::Ready);
 }
 
 void Controller::step_ready()
 {
-    session_->pump(); // waits up to 200 ms for a packet
-    if (hold_play_until_ms_ != 0)
-    {
-        const bool held = session_->take_held_play();
-        if (held)
-        {
-            session_->set_paused(true); // so the phone shows it paused here too
-            hui::sys::log("[APP] music moved here at pairing: paused");
-        }
-        if (held || now_ms() > hold_play_until_ms_) // only that first play; later ones are wanted
-        {
-            session_->hold_play(false);
-            hold_play_until_ms_ = 0;
-        }
-    }
+    session_->pump(); // waits a moment for news
+    if (!check_engine())
+        return;
     publish_now_playing();
     step_browser();
-    if (!session_->connected())
+    if (!session_->engine().connected())
     {
         reconnect_started_ms_ = now_ms();
         set_state(State::Reconnecting, "Connection lost, reconnecting");
     }
 }
 
+// False: the engine cannot go on, and the session starts again (State::Connecting).
+bool Controller::check_engine()
+{
+    using Health = service::Engine::Health;
+    const Health health = session_->engine().health();
+    if (health == Health::fine)
+        return true;
+    core_failures_ = health == Health::lost ? core_failures_ + 1 : kMaxCoreFailures;
+    hui::sys::log("[APP] the core cannot go on (%d), failure %d", static_cast<int>(health), core_failures_);
+    if (health == Health::outdated)
+        set_notice("Restart your PS5 to finish updating Background play.");
+    else if (core_failures_ >= kMaxCoreFailures)
+        set_notice("Background play isn't working. Music plays only while Spot5 is open.");
+    session_.reset();
+    set_state(State::Connecting);
+    return false;
+}
+
 void Controller::step_reconnecting()
 {
     session_->pump();
-    if (session_->connected())
+    if (!check_engine())
+        return;
+    if (session_->engine().connected())
         set_state(State::Ready);
     else if (now_ms() - reconnect_started_ms_ > kReconnectGiveUpMs)
     {
@@ -431,12 +455,9 @@ void Controller::step_browser()
     }
     if (std::optional<service::Resolved> resolved = browser.take_resolved())
     {
-        rest_.clear();
         if (!resolved->error.empty())
             set_notice(resolved->error);
-        else if (session_->play(*resolved, rest_))
-            rest_context_ = resolved->context_uri;
-        else
+        else if (!session_->engine().play({resolved->context_uri, std::move(resolved->tracks), resolved->shuffle}, 0))
             set_notice("Couldn't start playback");
     }
     std::deque<screens::Request> requests;
@@ -507,13 +528,9 @@ void Controller::step_browser()
             publish_page();
             if (!radio_seed_.empty() && radio_seed_ == opened->context_uri && !page_uris_.empty())
             {
-                service::Resolved resolved;
-                resolved.context_uri = page_.card.uri;
-                resolved.tracks = page_uris_;
-                rest_.clear();
-                if (session_->play(resolved, rest_, 0))
+                const service::PlayList resolved{page_.card.uri, page_uris_};
+                if (session_->engine().play(resolved, 0))
                 {
-                    rest_context_ = resolved.context_uri;
                     set_busy("Starting " + page_.card.title, Until::track_change);
                 }
                 else
@@ -531,23 +548,6 @@ void Controller::step_browser()
     }
     step_queue();
     step_busy();
-
-    // Page in the rest of a long context before the queue runs dry. The
-    // locked count is checked first; the context only when it is low.
-    if (!rest_.empty() && session_->tracks_remaining() <= kQueueLowWater)
-    {
-        if (session_->context_uri() != rest_context_)
-        {
-            rest_.clear(); // the phone started something else
-        }
-        else
-        {
-            const std::size_t count = std::min(rest_.size(), service::Session::kQueueWindow);
-            session_->append({rest_.begin(), rest_.begin() + static_cast<std::ptrdiff_t>(count)});
-            rest_.erase(rest_.begin(), rest_.begin() + static_cast<std::ptrdiff_t>(count));
-            hui::sys::log("[APP] queued %zu more tracks, %zu still to come", count, rest_.size());
-        }
-    }
 
     // Hourly refresh; the first check comes right after login.
     const std::int64_t age = wall_ms() - browser.fetched_ms();
@@ -587,20 +587,15 @@ void Controller::handle_request(const screens::Request &request)
         // A list of tracks given with the request (an artist's Popular).
         if (!request.play.tracks.empty())
         {
-            service::Resolved resolved;
-            resolved.context_uri = request.play.uri;
-            resolved.tracks = request.play.tracks;
-            rest_.clear();
-            if (session_->play(resolved, rest_, static_cast<std::size_t>(std::max(0, request.play.index))))
-                rest_context_ = resolved.context_uri;
-            else
+            if (!session_->engine().play({request.play.uri, request.play.tracks},
+                                         static_cast<std::size_t>(std::max(0, request.play.index))))
                 set_notice("Couldn't start playback");
         }
         // From an open page: its track list is here already (start anywhere).
         else if (request.play.uri == page_.card.uri && !page_uris_.empty())
         {
-            service::Resolved resolved;
-            resolved.context_uri = service::home::playable_uri(page_.card.uri, session_->username());
+            service::PlayList resolved;
+            resolved.context_uri = service::home::playable_uri(page_.card.uri, session_->engine().username());
             resolved.tracks = page_uris_;
             resolved.shuffle = request.play.shuffle;
             std::size_t start = static_cast<std::size_t>(std::max(0, request.play.index));
@@ -610,10 +605,7 @@ void Controller::handle_request(const screens::Request &request)
                 std::shuffle(resolved.tracks.begin(), resolved.tracks.end(), random);
                 start = 0;
             }
-            rest_.clear();
-            if (session_->play(resolved, rest_, start))
-                rest_context_ = resolved.context_uri;
-            else
+            if (!session_->engine().play(resolved, start))
                 set_notice("Couldn't start playback");
         }
         else
@@ -723,7 +715,7 @@ void Controller::handle_request(const screens::Request &request)
         break;
     }
     case Kind::seek:
-        session_->seek(request.ms);
+        session_->engine().seek(request.ms);
         break;
     case Kind::jump:
         if (request.index >= 0 && request.index < static_cast<int>(queue_uris_.size()))
@@ -732,7 +724,7 @@ void Controller::handle_request(const screens::Request &request)
             set_busy(found != details_.end() ? "Jumping to " + found->second.title : std::string("Jumping"),
                      Until::track_change);
         }
-        if (!session_->jump(request.index))
+        if (!session_->engine().jump(request.index))
             set_notice("That track is no longer in the queue");
         break;
     }
@@ -757,7 +749,7 @@ void Controller::publish_page()
 void Controller::step_queue()
 {
     int index = -1;
-    std::vector<std::string> uris = session_->queue(index);
+    std::vector<std::string> uris = session_->engine().queue(index);
     if (index == queue_index_ && uris == queue_uris_ && !queue_dirty_)
         return;
     queue_index_ = index;
@@ -871,13 +863,14 @@ void Controller::set_step(screens::Step step)
 
 void Controller::publish_now_playing()
 {
-    NowPlaying now = session_->now_playing();
+    NowPlaying now = session_->engine().now_playing();
     std::scoped_lock guard(lock_);
     const NowPlaying &was = status_.now_playing;
     if (!now.title.empty() && (now.track_id != was.track_id || now.paused != was.paused))
         hui::sys::log("[APP] %s: %s - %s", now.paused ? "paused" : "playing", now.artist.c_str(),
                       now.title.c_str());
     status_.now_playing = now;
+    status_.volume = session_->engine().volume();
 }
 
 } // namespace app

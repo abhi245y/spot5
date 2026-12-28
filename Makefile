@@ -26,7 +26,7 @@ CSPOT_REV := ps5_$(shell awk '/^cspot/{print $$2}' third_party/cspot/VERSION)
 APP_DEFINITIONS := CSPOT_REV=$(CSPOT_REV) GL_GLEXT_PROTOTYPES=1 BELL_TASK_MIN_STACK=1048576 \
 	CSPOT_CDN_CHUNK_SIZE=262144 BELL_DISABLE_FMT BELL_DISABLE_REGEX \
 	PB_ENABLE_MALLOC PB_FIELD_32BIT
-APP_INCLUDE_PATHS := src $(OPENGL_SDK)/include \
+APP_INCLUDE_PATHS := src build/generated $(OPENGL_SDK)/include \
 	$(BELL)/main/io/include $(BELL)/main/utilities/include $(BELL)/main/platform \
 	$(BELL)/external/nanopb $(BELL)/external/nlohmann_json/include $(BELL)/external/tremor \
 	$(BELL)/external/civetweb/include $(CSPOT)/include third_party/cspot/generated .deps/src/mbedtls-3.6.4/include \
@@ -38,21 +38,57 @@ APP_IMPORT_STUBS := $(OPENGL_SDK)/lib/libSceAgc.so $(OPENGL_SDK)/lib/libSceAgcDr
 export PS5_CLANG USE_CCACHE PS5_HOST FTP_PORT PS5_FTP_USER PS5_FTP_PASSWORD DEPLOY_DRY_RUN
 export APP_DEFINITIONS APP_INCLUDE_PATHS APP_STATIC_ARCHIVES APP_IMPORT_STUBS
 
-.PHONY: app deps opengl deploy clean helper
+.PHONY: app deps opengl deploy clean helper core shell FORCE
 # The PS5 SDK first, once: the other steps compile with it (and would race to fetch it).
 SDK_READY := .deps/native/ps5-payload-sdk/bin/prospero-clang
 $(SDK_READY):
 	@bash tools/setup-native-dependencies.sh
-app: build/deps/libbell.a opengl helper
+app: build/deps/libbell.a opengl helper core
 	@bash tools/build.sh
 # The mDNS helper payload (sent to elfldr while pairing): payload SDK, plain C.
 MDNSSVC := $(BELL)/external/mdnssvc
-PAYLOAD_SDK := $(abspath .deps/native/ps5-payload-sdk)
+# Payloads have a newer SDK than the app; the shim starts them on 14.xx.
+PAYLOAD_SDK := $(abspath .deps/payload-sdk-v0.50)
+PAYLOAD_SDK_READY := $(PAYLOAD_SDK)/bin/prospero-clang
+PAYLOAD_CC := PS5_PAYLOAD_SDK=$(PAYLOAD_SDK) $(PAYLOAD_SDK)/bin/prospero-clang -O2 -Wall
+PAYLOAD_CXX := PS5_PAYLOAD_SDK=$(PAYLOAD_SDK) $(PAYLOAD_SDK)/bin/prospero-clang++ -std=c++20 -O2 -Wall
+PAYLOAD_LDFLAGS := -Wl,--wrap=__kernel_init -Wl,--wrap=__crt_syscall
+$(PAYLOAD_SDK_READY):
+	@bash tools/setup-payload-sdk.sh
 helper: build/mdns-helper.elf
-build/mdns-helper.elf: helper/mdns_helper.c $(MDNSSVC)/mdns.c $(MDNSSVC)/mdnsd.c | $(SDK_READY)
+build/mdns-helper.elf: helper/mdns_helper.c helper/kernel_1423_shim.c $(MDNSSVC)/mdns.c $(MDNSSVC)/mdnsd.c | $(PAYLOAD_SDK_READY)
 	@mkdir -p build
-	PS5_PAYLOAD_SDK=$(PAYLOAD_SDK) $(PAYLOAD_SDK)/bin/prospero-clang -O2 -Wall -I$(MDNSSVC) \
-		-o $@ $^ -lpthread
+	$(PAYLOAD_CC) -I$(MDNSSVC) $(PAYLOAD_LDFLAGS) -o $@ $^ -lpthread
+
+# Background play: the core payload, with the SceShellUI part (shell/) inside it.
+CORE_SOURCES := helper/core.cpp helper/shell_sink.cpp helper/core_system.cpp \
+	src/service/local_engine.cpp src/audio/player.cpp helper/kernel_1423_shim.c \
+	src/platform/entropy_ps5.c build/generated/shell_elf.c build/generated/x509_bundle.c
+CORE_OBJECTS := $(patsubst %,build/core/%.o,$(CORE_SOURCES))
+core: build/spot5-core.elf
+shell: | $(PAYLOAD_SDK_READY)
+	@$(MAKE) --no-print-directory -C shell PS5_PAYLOAD_SDK=$(PAYLOAD_SDK)
+# The app and the core tell by this whether they are of the same build.
+build/generated/build_id.h: FORCE
+	@mkdir -p $(@D)
+	@echo "#define SPOT5_BUILD_ID \"$$(find src helper shell/src shell/scripts shell/assets -type f | LC_ALL=C sort | xargs cat | sha256sum | cut -c1-12)\"" > $@.new
+	@cmp -s $@.new $@ || cp $@.new $@
+build/generated/shell_elf.c: shell
+	@mkdir -p $(@D)
+	@python3 shell/tools/embed.py shell/dist/spot5-shell.elf $@.new spot5_shell_elf
+	@cmp -s $@.new $@ || cp $@.new $@
+build/generated/x509_bundle.c: assets/x509_bundle.bin
+	@python3 shell/tools/embed.py $< $@ spot5_x509_bundle
+build/core/%.cpp.o: %.cpp | build/generated/build_id.h build/deps/libbell.a $(PAYLOAD_SDK_READY)
+	@mkdir -p $(@D)
+	$(PAYLOAD_CXX) -Wno-deprecated-literal-operator -MMD $(addprefix -D,$(APP_DEFINITIONS)) \
+		$(addprefix -I,$(APP_INCLUDE_PATHS)) -c $< -o $@
+build/core/%.c.o: %.c | $(PAYLOAD_SDK_READY)
+	@mkdir -p $(@D)
+	$(PAYLOAD_CC) -c $< -o $@
+-include $(wildcard $(CORE_OBJECTS:.o=.d))
+build/spot5-core.elf: $(CORE_OBJECTS) build/deps/libbell.a build/deps/libmbedtls.a
+	$(PAYLOAD_CXX) $(PAYLOAD_LDFLAGS) -o $@ $^ -lpthread
 deps: | $(SDK_READY)
 	@bash tools/build-deps.sh
 build/deps/libbell.a: | $(SDK_READY)

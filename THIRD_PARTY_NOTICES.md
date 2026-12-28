@@ -27,6 +27,18 @@ the commits. Only the parts listed are compiled into the app.
 The default Spotify client ID is librespot's public keymaster ID
 (https://github.com/librespot-org/librespot, MIT).
 
+## Background play (payloads in `helper/` and `shell/`)
+
+These are programs of their own, not linked into the app: the core payload, and the
+SceShellUI part it carries.
+
+| Component | Upstream | Licence |
+| --- | --- | --- |
+| Control Center card and its loader (`shell/`) | adapted from Dcord's `control-center/`, same author | GPL-3.0-or-later |
+| `shell/src/hook.hpp`, `log_rotation.hpp`, `shellui_lock.hpp` | Dcord's `overlay/src/core/`, same author | AGPL-3.0-or-later (combined under GPLv3 section 13) |
+| SceShellUI loader (`shell/vendor/shellui-loader/`) | https://github.com/erickdavestech/ps5-dualsense-overlay and https://github.com/ps5-payload-dev/shsrv, John Törnblom | GPL-3.0-or-later (`COPYING` and `SOURCES.md` there) |
+| `helper/kernel_1423_shim.c` | written for ps5-payload-dev/sdk v0.50 | MIT (its header) |
+
 ## Libraries fetched and built at build time (linked into the app)
 
 | Component | Version | Licence |
