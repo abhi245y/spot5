@@ -105,6 +105,13 @@ struct Queue
     std::string from; // the name of the list they come from; empty when not known
 };
 
+// The short clip Spotify has for some songs, shown in the cover's place.
+struct Canvas
+{
+    std::string uri;                         // the song
+    std::shared_ptr<const std::string> file; // the MP4; null: this song has none
+};
+
 // The words of the playing song (service/lyrics.hpp).
 struct Lyrics
 {
@@ -210,6 +217,7 @@ struct Request
         home,     // every page closed
         reload,   // the page on top (card.uri) could not be loaded: try again
         lyrics,   // fetch the lyrics of uris[0] (the playing track)
+        canvas,   // fetch the Canvas of uris[0] (likewise)
         search,   // search for `query`; the answer is Model::search
         remember_search, // `query` was used: keep it in Model::recent_searches
         clear_searches,  // forget the recent searches
@@ -235,6 +243,7 @@ struct Settings
     bool card = true;             // with it: Spot5's card in the Control Center
     bool repeat = false;          // a list that ends starts again (Now Playing's button)
     bool lyrics = false;          // look for lyrics: two services get the song's name (service/lyrics.hpp)
+    bool canvas = false;          // Spotify's moving cover in the cover's place, where a song has one
     bool share = false;           // the playing song as a note for other homebrew (service/now_note.hpp)
     std::string device_name = "PS5";
     bool reduced_motion = false;
@@ -279,6 +288,7 @@ struct Model
     std::shared_ptr<const ArtistPage> artist; // the artist last opened
     std::shared_ptr<const Queue> queue;       // null when nothing is queued
     std::shared_ptr<const Lyrics> lyrics;     // the ones asked for last
+    std::shared_ptr<const Canvas> canvas;     // likewise
     std::shared_ptr<const SearchPage> search; // the newest search answer
     std::vector<std::string> recent_searches; // newest first
     bool home_loading = false;            // a fetch is running

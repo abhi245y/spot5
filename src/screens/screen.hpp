@@ -54,6 +54,12 @@ struct Art
 };
 
 // Long-lived things every screen needs.
+struct Clip // a picture of it
+{
+    std::uint32_t texture = 0;
+    float w = 0.0f, h = 0.0f;
+};
+
 struct Context
 {
     const ui::Fonts &fonts;
@@ -62,6 +68,9 @@ struct Context
     // Covers by URL: returns what is loaded and asks for the rest. Cheap to
     // call every frame for every visible card.
     std::function<Art(const std::string &url)> art;
+    // Plays a Canvas while it is called every frame, and returns its picture now (no texture: none
+    // yet, or it cannot be shown). A null file ends it.
+    std::function<Clip(const std::shared_ptr<const std::string> &file, bool playing)> clip;
     std::vector<Request> requests; // added by screens; the app sends them on, then clears
     // The Spot5 mark (assets/logo): arcs top to bottom, then the white shine
     // silhouette. 0 where a file was missing.

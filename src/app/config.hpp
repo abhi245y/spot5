@@ -44,7 +44,7 @@ struct Config
 bool load_config(Config &config, std::string &error);
 
 // Control Room's settings; defaults for anything missing or unreadable.
-screens::Settings load_settings();
+screens::Settings load_settings(const std::string &path = paths::kSettings);
 // Written to a temporary file and renamed, so a crash never leaves half a file.
 bool save_settings(const screens::Settings &settings);
 

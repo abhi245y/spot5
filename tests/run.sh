@@ -8,7 +8,7 @@ cxx=${CXX:-clang++-18}
 cspot=third_party/cspot/cspot
 bell=$cspot/bell
 h=.deps/src/harfbuzz-11.2.1/src # text only; `make deps` fetches it
-[ $# -gt 0 ] || set -- shell_link library search home palette resampler connect playback now_note list_loop lyrics text
+[ $# -gt 0 ] || set -- shell_link library search home palette resampler connect playback now_note list_loop lyrics mp4 text
 jobs=()
 for name in "$@"; do
     sources=("tests/${name}_test.cpp")
@@ -17,6 +17,7 @@ for name in "$@"; do
     library | search) sources+=(src/service/library.cpp) ;;
     home) sources+=(src/service/home.cpp) ;;
     lyrics) sources+=(src/service/lyrics.cpp) ;;
+    shell_link) sources+=(src/app/config.cpp) ;;
     now_note)
         sources+=(src/service/now_note.cpp)
         flags+=(-Ithird_party/cspot/cspot/include)
@@ -28,9 +29,12 @@ for name in "$@"; do
         ;;
     text)
         flags+=(-isystem $h -DHB_NO_MT)
-        clang=${cxx/++/}
+        case $cxx in
+        *clang++*) cc=${CC:-${cxx/clang++/clang}} ;;
+        *) cc=${CC:-${cxx/g++/gcc}} ;;
+        esac
         "$cxx" -std=c++17 -O1 -w -fno-exceptions -fno-rtti -DHB_NO_MT -c $h/harfbuzz.cc -o build/tests/hb.o
-        "$clang" -O1 -Isrc -w -c src/third_party/stb/truetype.c -o build/tests/stbtt.o
+        "$cc" -O1 -Isrc -w -c src/third_party/stb/truetype.c -o build/tests/stbtt.o
         sources+=(src/gfx/font.cpp src/gfx/shaper.cpp build/tests/hb.o build/tests/stbtt.o)
         ;;
     esac

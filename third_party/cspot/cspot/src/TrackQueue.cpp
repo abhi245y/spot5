@@ -342,7 +342,9 @@ void QueuedTrack::stepLoadCDNUrl(const std::string& accessKey) {
       throw std::runtime_error("The reply is not JSON");
     }
     for (auto& url : jsonResult["cdnurl"]) {
-      cdnUrls.push_back(url.get<std::string>());
+      if (url.is_string() && cdnUrls.size() < 8) {  // one try each
+        cdnUrls.push_back(url.get<std::string>());
+      }
     }
 #endif
 

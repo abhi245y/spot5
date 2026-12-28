@@ -45,7 +45,7 @@ class CoreEngine : public Engine
     int phone_volume() const override { return state_.phone_volume; }
     std::vector<std::string> queue(int &index) const override;
     std::string queue_context() const override { return state_.context; }
-    int volume() const override { return state_.volume; }
+    int volume() const override;
 
     void set_quality(int quality) override;
     void set_volume(int level, bool follow_phone) override;
@@ -82,6 +82,8 @@ class CoreEngine : public Engine
     int fd_ = -1;
     std::string in_, build_, credentials_;
     State state_;
+    int asked_volume_ = -1; // set by the user, and the core has not said so yet
+    std::int64_t asked_until_us_ = 0;
     std::optional<cspot::TrackFailure> failure_;
     std::int64_t position_at_us_ = 0; // when state_.now.position_ms was true
     int next_id_ = 1, reply_id_ = 0;

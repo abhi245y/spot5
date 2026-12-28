@@ -38,10 +38,8 @@ struct StableInjectionResult {
     bool thread_start_requested = false;
     bool pthread_create_ok = false;
     bool registers_restored = true;
-    bool target_left_stopped = false;
+    bool target_ended = false; // its state could not be proven: ended, the system starts a new one
     bool detached = false;
-    bool trace_continue_seen = false;
-    bool trace_stop_seen = false;
     bool trampoline_pool_ready = false;
     int pthread_create_rc = -1;
     unsigned imports_resolved = 0;

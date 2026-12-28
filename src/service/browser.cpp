@@ -22,6 +22,8 @@
 #include "app/config.hpp"
 #include "nlohmann/json.hpp"
 #include "service/library.hpp"
+#include "service/protobuf.hpp"
+#include "service/reply_json.hpp"
 #include "platform/ps5/system.hpp"
 
 namespace service
@@ -276,6 +278,17 @@ void Browser::lyrics(service::lyrics::Song song)
     wake_.notify_all();
 }
 
+void Browser::canvas(const std::string &uri)
+{
+    Job job;
+    job.kind = Job::Kind::canvas;
+    job.uri = uri;
+    std::scoped_lock guard(lock_);
+    std::erase_if(jobs_, [](const Job &queued) { return queued.kind == Job::Kind::canvas; });
+    jobs_.push_back(std::move(job));
+    wake_.notify_all();
+}
+
 void Browser::allow_lyrics(bool on)
 {
     lyrics_allowed_ = on;
@@ -425,6 +438,12 @@ std::shared_ptr<const screens::Lyrics> Browser::take_lyrics()
     return std::exchange(lyrics_, nullptr);
 }
 
+std::shared_ptr<const screens::Canvas> Browser::take_canvas()
+{
+    std::scoped_lock guard(lock_);
+    return std::exchange(canvas_, nullptr);
+}
+
 std::shared_ptr<const screens::SearchPage> Browser::take_search()
 {
     std::scoped_lock guard(lock_);
@@ -563,6 +582,9 @@ void Browser::work(Job job)
         case Job::Kind::lyrics:
             fetch_lyrics(job.song);
             break;
+        case Job::Kind::canvas:
+            fetch_canvas(job.uri);
+            break;
         case Job::Kind::search:
             fetch_search(job.uri);
             break;
@@ -594,6 +616,12 @@ void Browser::work(Job job)
             lyrics->loading = false;
             lyrics->failed = true;
             lyrics_ = std::move(lyrics);
+        }
+        else if (job.kind == Job::Kind::canvas)
+        {
+            auto none = std::make_shared<screens::Canvas>();
+            none->uri = job.uri;
+            canvas_ = std::move(none);
         }
         else if (job.kind == Job::Kind::search)
         {
@@ -769,12 +797,13 @@ void Browser::fetch_library()
 
 void Browser::fetch_lyrics(const service::lyrics::Song &song)
 {
-    static std::atomic<std::int64_t> quiet_until{0}; // a service asked for less (HTTP 429)
+    static std::atomic<std::int64_t> quiet_lrclib{0}, quiet_lastwave{0}; // one asked for less (HTTP 429)
     auto found = std::make_shared<screens::Lyrics>();
     found->uri = song.uri;
     found->loading = false;
     // 200 and 404 are answers; anything else leaves the question open.
     const auto ask = [&](const std::string &url, auto read) {
+        auto &quiet_until = url.find("//lrclib.net/") != std::string::npos ? quiet_lrclib : quiet_lastwave;
         if (!lyrics_allowed_ || now_ms() < quiet_until)
         {
             found->failed = true;
@@ -822,6 +851,34 @@ void Browser::fetch_lyrics(const service::lyrics::Song &song)
                   found->source.empty() ? "" : ", from ", found->source.c_str());
     std::scoped_lock guard(lock_);
     lyrics_ = std::move(found);
+}
+
+// ponytail: the clip (about 2 MB) loads on this thread, so a page opened in that second waits for it.
+// A thread of its own if that is felt.
+void Browser::fetch_canvas(const std::string &uri)
+{
+    constexpr std::size_t kMaxClip = 16 << 20; // the largest of three seen had 7 MB
+    auto canvas = std::make_shared<screens::Canvas>();
+    canvas->uri = uri;
+    std::string song, request;
+    pb::put_bytes_field(song, 1, uri);
+    pb::put_bytes_field(request, 1, song);
+    const Reply reply = call(*keys_, "canvaz-cache/v0/canvases", "application/protobuf", &request);
+    std::string url;
+    pb::Reader reader(reply.status == 200 ? std::string_view(reply.body) : std::string_view());
+    for (pb::Field field; url.empty() && reader.next(field);)
+        if (field.number == 1 && field.wire == 2)
+            url = pb::first(field.bytes, 2);
+    if (url.rfind("https://", 0) == 0) // some are still pictures: those the clip reader refuses
+    {
+        const auto file = bell::HTTPClient::get(url, {});
+        const std::size_t size = file->contentLength();
+        if (file->statusCode() == 200 && size > 0 && size <= kMaxClip)
+            canvas->file = std::make_shared<const std::string>(file->body());
+        hui::sys::log("[HOME] canvas: HTTP %d, %zu bytes", file->statusCode(), size);
+    }
+    std::scoped_lock guard(lock_);
+    canvas_ = std::move(canvas);
 }
 
 void Browser::fetch_search(const std::string &query)
@@ -912,7 +969,7 @@ Resolved Browser::fetch_radio(const std::string &track_uri)
     // generated playlist, shown as a page and played from there.
     const Reply reply =
         call(*keys_, "inspiredby-mix/v2/seed_to_playlist/" + track_uri + "?response-format=json", "application/json");
-    const auto json = nlohmann::json::parse(reply.body, nullptr, false);
+    const auto json = parse_reply(reply.body);
     std::string mix;
     if (reply.status == 200 && json.is_object() && json.contains("mediaItems"))
         for (const auto &item : json["mediaItems"])
@@ -955,7 +1012,7 @@ Resolved Browser::fetch_tracks(const screens::PlayRequest &request)
     resolved.shuffle = request.shuffle;
     // Artists and similar resolve to their top tracks / radio on the server.
     const Reply reply = call(*keys_, "context-resolve/v1/" + resolved.context_uri, nullptr);
-    const auto json = nlohmann::json::parse(reply.body, nullptr, false);
+    const auto json = parse_reply(reply.body);
     if (reply.status == 200 && json.is_object() && json.contains("pages"))
     {
         for (const auto &page : json["pages"])

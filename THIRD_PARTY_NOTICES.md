@@ -34,10 +34,18 @@ SceShellUI part it carries.
 
 | Component | Upstream | Licence |
 | --- | --- | --- |
-| Control Center card and its loader (`shell/`) | adapted from Dcord's `control-center/`, same author | GPL-3.0-or-later |
-| `shell/src/hook.hpp`, `log_rotation.hpp`, `shellui_lock.hpp` | Dcord's `overlay/src/core/`, same author | AGPL-3.0-or-later (combined under GPLv3 section 13) |
 | SceShellUI loader (`shell/vendor/shellui-loader/`) | https://github.com/erickdavestech/ps5-dualsense-overlay and https://github.com/ps5-payload-dev/shsrv, John Törnblom | GPL-3.0-or-later (`COPYING` and `SOURCES.md` there) |
 | `helper/kernel_1423_shim.c` | written for ps5-payload-dev/sdk v0.50 | MIT (its header) |
+
+## Video decoder (in the app)
+
+How the console's video decoder is called in `src/platform/ps5/clip_player.cpp` (struct layouts, codec
+numbers, order of the calls) follows PS5 React, https://github.com/half144/ps5-react (GPL-3.0-or-later
+with an attribution term), which credits ProsperoLight (https://github.com/blackbearreloaded/ProsperoLight)
+and EVO Player (https://github.com/sainsaji/EVO-PLAYER-PS5), both GPL-3.0:
+
+> PS5 React — created by half144 and PS5 React contributors.
+> https://github.com/half144/ps5-react
 
 ## Libraries fetched and built at build time (linked into the app)
 
@@ -110,12 +118,8 @@ included.
 | Patrick Hand | (c) 2010-2012 Patrick Wagesreiter | SIL Open Font License 1.1 (`assets/fonts/PatrickHand-LICENSE.txt`) |
 
 `assets/fonts/*.huifont` are distance-field renderings of these typefaces;
-the `assets/fonts/*.ttf` files are drawn at runtime, copied as they are from the
-Dcord app by the same author. The licence texts ship beside them. Japanese,
+the `assets/fonts/*.ttf` files are drawn at runtime. The licence texts ship beside them. Japanese,
 Chinese, Korean and Thai text uses the console's own fonts; none are shipped.
-
-The right-to-left ordering in `src/gfx/font.cpp` is taken from the same file of
-the Dcord app (GPL-3.0-or-later, as ps5-homebrew-ui's header there says).
 
 ## Certificates and artwork
 
