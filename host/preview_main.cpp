@@ -141,6 +141,8 @@ std::shared_ptr<const screens::Lyrics> fixture_lyrics(const Model &m, bool some)
     lyrics->uri = m.queue->tracks[static_cast<std::size_t>(m.queue->playing)].uri;
     lyrics->loading = false;
     lyrics->synced = true;
+    if (some)
+        lyrics->source = "LRCLIB \xC2\xB7 lrclib.net";
     static const char *kLines[] = {"The evening train is late again", "I count the lights along the shore", "",
                                    "And every window that goes by has someone else's kitchen in it", "Leave a lamp on for me",
                                    "Leave a lamp on", "I am nearly there", "The river keeps the city's time",
@@ -527,7 +529,8 @@ const std::vector<Beat> &script()
         {0.6f, nullptr, action_bit(Action::menu), "08c2-queue-song-menu"},
         {0.6f, nullptr, action_bit(Action::back)},
         {0.4f, nullptr, action_bit(Action::back)},              // back to the transport
-        {0.8f, nullptr, action_bit(Action::west), "08d1-lyrics-loading"},
+        {0.8f, nullptr, action_bit(Action::west), "08d0-lyrics-off"},
+        {0.4f, [](Model &) { g_settings->lyrics = true; }, 0, "08d1-lyrics-loading"},
         {1.5f, [](Model &m) { m.lyrics = fixture_lyrics(m, true); }, 0, "08d2-lyrics"},
         {0.3f, nullptr, 0, nullptr, Direction::up},             // scrubber
         {0.3f, nullptr, 0, nullptr, Direction::up},             // lyrics

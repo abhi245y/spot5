@@ -796,8 +796,6 @@ void Browser::fetch_lyrics(const service::lyrics::Song &song)
         if (!found->synced)
             ask(service::lyrics::lastwave_get(song), service::lyrics::read_lastwave);
     }
-    else if (song.title.empty())
-        found->failed = true; // its row is still empty: asked again with the next look
     if (!found->lines.empty())
         found->failed = false;
     hui::sys::log("[HOME] lyrics: %zu lines%s%s%s", found->lines.size(), found->synced ? ", timed" : "",

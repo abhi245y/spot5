@@ -631,7 +631,9 @@ class NowPlaying final : public Screen
         const std::string uri = playing >= 0 && playing < static_cast<int>(queue_ptr_->tracks.size())
                                     ? queue_ptr_->tracks[static_cast<std::size_t>(playing)].uri
                                     : std::string();
-        if (side() == Side::lyrics && context_.settings.lyrics && !uri.empty() && uri != lyrics_asked_)
+        // Asked for by title: wait until the row has it.
+        if (side() == Side::lyrics && context_.settings.lyrics && !uri.empty() && uri != lyrics_asked_ &&
+            !queue_ptr_->tracks[static_cast<std::size_t>(playing)].title.empty())
         {
             lyrics_asked_ = uri;
             Request request;
