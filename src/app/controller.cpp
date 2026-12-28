@@ -639,13 +639,15 @@ void Controller::step_browser()
         if (artist->card.uri == artist_uri_)
         {
             std::scoped_lock guard(lock_);
-            if (!artist->error.empty() && status_.artist)
+            const bool waiting = status_.artist && status_.artist->loading; // a second answer changes nothing
+            if (waiting && !artist->error.empty())
             {
                 auto named = std::make_shared<screens::ArtistPage>(*artist);
                 named->card = status_.artist->card; // the page says so, under the name it had
                 artist = std::move(named);
             }
-            status_.artist = std::move(artist);
+            if (waiting)
+                status_.artist = std::move(artist);
         }
     }
     // Library a minute after the launch is done (Home's calls first, so the
@@ -665,7 +667,7 @@ void Controller::step_browser()
     // A page's track list, then details as they arrive.
     if (std::optional<service::Resolved> opened = browser.take_opened())
     {
-        if (opened->context_uri == page_.card.uri)
+        if (opened->context_uri == page_.card.uri && page_.loading) // else: another page's, or a second answer
         {
             // A song radio's page becomes Spotify's radio playlist (keeping
             // the song's cover and name until the playlist has its own).
@@ -816,7 +818,11 @@ void Controller::handle_request(const screens::Request &request)
     }
     case Kind::reload:
         if (request.card.uri == page_.card.uri)
+        {
+            if (request.card.uri.rfind("spotify:track:", 0) == 0)
+                radio_seed_ = request.card.uri; // a radio that failed: it still plays when it arrives
             load_page();
+        }
         else if (request.card.uri == artist_uri_)
             load_artist(request.card);
         break;
@@ -825,6 +831,7 @@ void Controller::handle_request(const screens::Request &request)
         {
             Visit visit = std::move(visits_.back());
             visits_.pop_back();
+            radio_seed_.clear();
             if (visit.artist)
             {
                 artist_uri_ = visit.artist_uri;
