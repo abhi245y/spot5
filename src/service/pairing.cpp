@@ -129,7 +129,7 @@ std::unique_ptr<Pairing> Pairing::start(const std::string &device_name, std::str
         hui::sys::log("[APP] pairing: %s", error.c_str());
         return nullptr;
     }
-    fcntl(pairing->control_, F_SETFL, fcntl(pairing->control_, F_GETFL) | O_NONBLOCK);
+    bell::setBlocking(pairing->control_, false);
     hui::sys::log("[APP] pairing: \"%s\" served by the helper", device_name.c_str());
     return pairing;
 }

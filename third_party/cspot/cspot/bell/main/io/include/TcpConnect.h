@@ -55,13 +55,23 @@ inline std::vector<const addrinfo*> connectOrder(const addrinfo* list) {
   return live;
 }
 
+// A PS5 app may not use fcntl for this (EACCES); the console's own option works there.
+inline void setBlocking(int fd, bool blocking) {
+  const int flags = fcntl(fd, F_GETFL, 0);
+  if (fcntl(fd, F_SETFL,
+            blocking ? flags & ~O_NONBLOCK : flags | O_NONBLOCK) != 0) {
+    constexpr int kNonBlocking = 0x1200;  // SO_NBIO
+    const int on = !blocking;
+    setsockopt(fd, SOL_SOCKET, kNonBlocking, &on, sizeof(on));
+  }
+}
+
 // A connected blocking socket with I/O time limits, or -1 with errno set.
 inline int connectAddress(const addrinfo* a, int ms) {
   const int fd = socket(a->ai_family, a->ai_socktype, a->ai_protocol);
   if (fd < 0)
     return -1;
-  const int flags = fcntl(fd, F_GETFL, 0);
-  fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+  setBlocking(fd, false);
   int error = 0;
   if (::connect(fd, a->ai_addr, a->ai_addrlen) != 0) {
     error = errno;
@@ -81,7 +91,7 @@ inline int connectAddress(const addrinfo* a, int ms) {
     errno = error;
     return -1;
   }
-  fcntl(fd, F_SETFL, flags);
+  setBlocking(fd, true);
   timeval limit = {};
   limit.tv_sec = kIoSeconds;
   setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof(limit));

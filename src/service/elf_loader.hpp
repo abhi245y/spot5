@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 
 #include "TcpConnect.h"
@@ -33,8 +34,7 @@ inline bool send_to_loader(const void *data, std::size_t length, bool &listens)
     setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on);
     // Until all is sent, closing resets the connection: at an end of file the loader would start half a payload.
     linger cut{1, 0};
-    bool ok = setsockopt(fd, SOL_SOCKET, SO_LINGER, &cut, sizeof cut) == 0 &&
-              fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK) == 0;
+    bool ok = setsockopt(fd, SOL_SOCKET, SO_LINGER, &cut, sizeof cut) == 0;
     const std::int64_t until = hui::sys::monotonic_us() + 10 * 1000000;
     const auto *at = static_cast<const char *>(data);
     while (ok && length > 0)
@@ -42,8 +42,9 @@ inline bool send_to_loader(const void *data, std::size_t length, bool &listens)
         const std::int64_t left_ms = (until - hui::sys::monotonic_us()) / 1000;
         pollfd room{fd, POLLOUT, 0};
         ok = left_ms > 0 && poll(&room, 1, static_cast<int>(left_ms)) > 0;
-        const ssize_t sent = ok ? send(fd, at, length, 0) : -1;
-        if (sent < 0 && (errno == EINTR || (ok && errno == EAGAIN)))
+        // At most what is surely free when poll says there is room (SO_SNDLOWAT): never blocks.
+        const ssize_t sent = ok ? send(fd, at, std::min<std::size_t>(length, 2048), 0) : -1;
+        if (sent < 0 && errno == EINTR)
         {
             ok = left_ms > 0;
             continue;
@@ -52,6 +53,8 @@ inline bool send_to_loader(const void *data, std::size_t length, bool &listens)
         at += ok ? sent : 0;
         length -= ok ? static_cast<std::size_t>(sent) : 0;
     }
+    if (!ok)
+        hui::sys::log("[APP] the ELF loader did not take a payload: %zu bytes left (error %d)", length, errno);
     cut.l_onoff = 0;
     ok = ok && setsockopt(fd, SOL_SOCKET, SO_LINGER, &cut, sizeof cut) == 0;
     close(fd);
