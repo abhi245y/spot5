@@ -252,6 +252,7 @@ void Browser::refresh_library()
     Job job;
     job.kind = Job::Kind::library;
     std::scoped_lock guard(lock_);
+    std::erase_if(jobs_, [](const Job &queued) { return queued.kind == Job::Kind::library; });
     jobs_.push_back(std::move(job));
     wake_.notify_all();
 }
@@ -521,7 +522,7 @@ void Browser::run()
                 fetch_details(std::move(job));
                 break;
             case Job::Kind::library:
-                fetch_library();
+                fetch_library(job.tries);
                 break;
             case Job::Kind::artist:
                 fetch_artist(job.uri);
@@ -655,31 +656,34 @@ void Browser::fetch_home()
 
 // Your Library, a page of 50 at a time (spaced out), then the wide art for
 // items not seen before (the same metadata call Home uses).
-void Browser::fetch_library()
+void Browser::fetch_library(int interrupted)
 {
     constexpr int kMaxItems = 1000; // ponytail: a bigger library shows its first 1000
     screens::Library fresh;
     int total = 0;
     for (int offset = 0; offset < kMaxItems; offset += library::kPageSize)
     {
+        if (offset > 0)
+            hui::sys::sleep_us(300000);
         {
             std::scoped_lock guard(lock_);
             if (stop_)
                 return;
-            // Somebody opened a page or searches: that goes first, and this starts again after it.
-            if (offset > 0 && std::any_of(jobs_.begin(), jobs_.end(), [](const Job &job) {
+            // Somebody opened a page or searches: that goes first, and this starts again after
+            // it. Three times at most, so that it gets done.
+            if (offset > 0 && interrupted < 3 && std::any_of(jobs_.begin(), jobs_.end(), [](const Job &job) {
                     return job.kind != Job::Kind::refresh && job.kind != Job::Kind::library &&
                            job.kind != Job::Kind::describe;
                 }))
             {
                 Job again;
                 again.kind = Job::Kind::library;
+                again.tries = interrupted + 1;
+                std::erase_if(jobs_, [](const Job &queued) { return queued.kind == Job::Kind::library; });
                 jobs_.push_back(std::move(again));
                 return;
             }
         }
-        if (offset > 0)
-            hui::sys::sleep_us(300000);
         const Reply reply = graphql("libraryV3", library::kLibraryV3, library::library_variables(offset));
         const std::size_t before = fresh.items.size();
         if (reply.status != 200 || !library::parse_library_page(reply.body, fresh.items, total))
