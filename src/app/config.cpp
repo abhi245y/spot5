@@ -56,6 +56,7 @@ screens::Settings load_settings()
     settings.background = json.value("background", settings.background);
     settings.card = json.value("card", settings.card);
     settings.share = json.value("share", settings.share);
+    settings.repeat = json.value("repeat", settings.repeat);
     settings.device_name = json.value("device_name", settings.device_name);
     if (settings.device_name.empty() || settings.device_name.size() > 64)
         settings.device_name = "PS5";
@@ -76,6 +77,7 @@ bool save_settings(const screens::Settings &settings)
                                  {"background", settings.background},
                                  {"card", settings.card},
                                  {"share", settings.share},
+                                 {"repeat", settings.repeat},
                                  {"device_name", settings.device_name},
                                  {"reduced_motion", settings.reduced_motion},
                                  {"resolution", settings.resolution},

@@ -119,6 +119,7 @@ class Browser
         std::string uri;                    // open (a track's URI for radio), artist, lyrics; search: the words
         bool radio = false;                 // open: the song radio of `uri`
         std::vector<std::string> uris;      // describe
+        int tries = 0;                      // describe: failed so far
     };
 
     static void *entry(void *self);
@@ -142,7 +143,7 @@ class Browser
     };
     static void *ids_entry(void *argument);
     std::string operation_id(const char *name, const char *built_in) const;
-    void fetch_details(const std::vector<std::string> &uris);
+    void fetch_details(Job job);
     void fetch_library();
     void fetch_artist(const std::string &uri);
     void fetch_lyrics(const std::string &uri);

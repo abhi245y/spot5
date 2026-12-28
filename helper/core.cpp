@@ -344,6 +344,12 @@ class Core
                 engine_->set_share(command.value("on", false));
             return true;
         }
+        if (name == "repeat")
+        {
+            if (engine_)
+                engine_->set_repeat(command.value("on", false));
+            return true;
+        }
         if (name == "volume")
         {
             volume_ = std::clamp(command.value("level", 10), 0, 10);
@@ -414,6 +420,7 @@ class Core
         config.volume = std::clamp(command.value("volume", 10), 0, 10);
         config.hold_ms = command.value("hold_ms", 0u);
         config.share = command.value("share", false);
+        config.repeat = command.value("repeat", false);
         config.phone_volume = phone_volume_ = command.value("phone_volume", true);
         show_card(command.value("card", true));
         if (command.value("retry_sound", false))
@@ -428,6 +435,7 @@ class Core
             hui::sys::log("[CORE] already signed in: going on");
             engine_->set_quality(config.quality);
             engine_->set_share(config.share);
+            engine_->set_repeat(config.repeat);
             // volume_ stays: the card may have changed it, and the app takes it from the state.
             engine_->set_volume(volume_, phone_volume_);
             if (config.hold_ms > 0)

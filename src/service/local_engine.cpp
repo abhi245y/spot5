@@ -88,6 +88,7 @@ std::unique_ptr<LocalEngine> LocalEngine::start(const EngineConfig &config,
         return nullptr;
     }
     engine->player_->set_volume(config.volume, config.phone_volume);
+    engine->player_->set_repeat(config.repeat);
     engine->note_.set_path(note_path);
     engine->note_.set_on(config.share);
     if (config.hold_ms > 0)
@@ -113,6 +114,11 @@ std::string LocalEngine::credentials() const
 
 void LocalEngine::pump(int wait_ms)
 {
+    // Repeat. Here and not at the end itself, so that it stays in order with the commands, and
+    // before the phone's next word is read: that one counts.
+    if (player_->take_ended())
+        list_ended();
+
     ctx_->session->handlePacket(wait_ms);
     note_.update(player_->now_playing(), hui::sys::monotonic_us(), std::time(nullptr));
 
@@ -145,6 +151,25 @@ void LocalEngine::pump(int wait_ms)
     hui::sys::log("[APP] queued more tracks, %zu still to come", rest_.size());
 }
 
+void LocalEngine::list_ended()
+{
+    if (player_->now_playing().paused || !player_->repeats()) // in the last moment
+    {
+        handler_->notifyAudioEnded();
+        return;
+    }
+    hui::sys::log("[APP] the list starts again");
+    // The queue holds only a part of a long list. One that a phone started is known by its
+    // queue alone; it can have the same name as ours, in another order.
+    int index = 0;
+    const std::vector<std::string> queued = queue(index);
+    if (!list_.tracks.empty() && !queued.empty() && handler_->contextUri() == list_.context_uri &&
+        queued.back() == list_.tracks.back())
+        play(PlayList(list_), 0);
+    else
+        handler_->jumpTo(0);
+}
+
 void LocalEngine::set_quality(int quality)
 {
     // AudioFormat_OGG_VORBIS_96/160/320 are 0/1/2, the same as the setting.
@@ -174,6 +199,8 @@ std::string LocalEngine::account_type() const
 
 bool LocalEngine::play(const PlayList &list, std::size_t start)
 {
+    player_->forget_end();
+    list_ = list;
     // The window starts a little before `start` so Previous still works.
     const std::size_t count = list.tracks.size();
     start = std::min(start, count == 0 ? 0 : count - 1);
@@ -192,6 +219,7 @@ void LocalEngine::seek(std::uint32_t ms)
 
 bool LocalEngine::jump(int index)
 {
+    player_->forget_end();
     return index >= 0 && handler_->jumpTo(static_cast<std::uint32_t>(index));
 }
 
@@ -230,6 +258,7 @@ void LocalEngine::next()
 
 void LocalEngine::previous()
 {
+    player_->forget_end();
     handler_->previousSong();
 }
 

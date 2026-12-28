@@ -230,6 +230,7 @@ struct Settings
     bool phone_volume = true;     // the phone's volume buttons control this console
     bool background = false;      // the music goes on in games and with the app closed (service/core_engine.hpp)
     bool card = true;             // with it: Spot5's card in the Control Center
+    bool repeat = false;          // a list that ends starts again (Now Playing's button)
     bool share = false;           // the playing song as a note for other homebrew (service/now_note.hpp)
     std::string device_name = "PS5";
     bool reduced_motion = false;

@@ -522,6 +522,11 @@ const std::vector<Beat> &script()
         {2.0f, nullptr, 0, nullptr},
         {0.2f, [](Model &m) { m.track.id = "long"; m.track.title = "The Pink Panther Theme - From \"The Pink Panther\", Remastered, with the Whole Orchestra and a Choir"; }, 0, nullptr},
         {1.5f, nullptr, 0, "11-playing-long-title"},
+        {0.3f, nullptr, 0, nullptr, Direction::right},
+        {0.4f, nullptr, 0, "11b-repeat-focus", Direction::right},
+        {0.6f, nullptr, action_bit(Action::confirm), "11c-repeat-on"},
+        {0.3f, nullptr, 0, nullptr, Direction::left},
+        {0.6f, nullptr, 0, "11d-repeat-on-play", Direction::left},
         {1.5f, [](Model &m) { m.connection = Connection::reconnecting; }, 0, "12-reconnecting"},
         {0.5f, [](Model &m) { m.connection = Connection::ready; }},
         // Control Room: Options opens it over Now Playing.

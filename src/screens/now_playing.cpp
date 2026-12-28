@@ -93,9 +93,10 @@ enum Control
     kPrevious,
     kPlay,
     kNext,
+    kRepeat,
     kControls,
 };
-constexpr float kControlOffset[kControls] = {-114.0f, 0.0f, 114.0f};
+constexpr float kControlOffset[kControls] = {-114.0f, 0.0f, 114.0f, 214.0f};
 
 
 // A triangle pointing left (dir -1) or right (dir 1): three thick lines, so
@@ -384,6 +385,11 @@ class NowPlaying final : public Screen
             feedback.play(audio::Cue::tab, 1.0f, 0.4f);
             next_travel_ = 1.0f;
             commands.push_back(Command::next);
+            break;
+        case kRepeat:
+            context_.settings.repeat = !context_.settings.repeat;
+            context_.settings_changed = true;
+            feedback.play(audio::Cue::toggle, context_.settings.repeat ? 1.0f : 0.9f, pan);
             break;
         default:
             break;
@@ -887,6 +893,26 @@ class NowPlaying final : public Screen
         list.line(cx + dir * 12.0f, cy - 9, cx + dir * 12.0f, cy + 9, 4.5f, c);
     }
 
+    // Two arrows round a list. On: a dot under it, and in the song's colour unless it is in focus.
+    void draw_repeat_icon(gfx::DrawList &list, float cx, float cy, Color c) const
+    {
+        const bool on = context_.settings.repeat;
+        if (on)
+        {
+            if (button_ != kRepeat)
+                c = gfx::mix(accent_.value(), kWhite, 0.3f);
+            list.circle(cx, cy + 21, 2.5f, c);
+        }
+        for (const float d : {-1.0f, 1.0f}) // above to the right, below to the left
+        {
+            const float y = cy + d * 7.0f;
+            list.line(cx + d * 12, y, cx - d * 10, y, 3.5f, c);
+            list.line(cx + d * 12, y, cx + d * 12, cy + d * 1.5f, 3.5f, c);
+            list.line(cx - d * 11, y, cx - d * 6, y - 5, 3.5f, c);
+            list.line(cx - d * 11, y, cx - d * 6, y + 5, 3.5f, c);
+        }
+    }
+
     void draw_transport(gfx::DrawList &list) const
     {
         const float in = appear(5);
@@ -924,7 +950,10 @@ class NowPlaying final : public Screen
                 list.circle(cx, y, kButtonRadius, kWhite.with_alpha(focused ? 0.18f : 0.08f));
                 list.ring(cx, y, kButtonRadius, 1.5f, kWhite.with_alpha(0.16f));
                 const Color c = focused ? kWhite : Color::rgb(0xd4d7e2);
-                draw_skip_icon(list, cx, y, i == kNext ? 1.0f : -1.0f, c);
+                if (i == kRepeat)
+                    draw_repeat_icon(list, cx, y, c);
+                else
+                    draw_skip_icon(list, cx, y, i == kNext ? 1.0f : -1.0f, c);
             }
             list.pop_transform();
         }
@@ -1111,7 +1140,8 @@ class NowPlaying final : public Screen
             return;
         const ui::Fonts &fonts = context_.fonts;
         const ui::GlyphStyle glyphs = style::hint_style();
-        constexpr const char *kLabels[kControls] = {"Previous", "Play", "Next"};
+        constexpr const char *kLabels[kControls] = {"Previous", "Play", "Next", nullptr};
+        const char *repeat = context_.settings.repeat ? "Turn repeat off" : "Repeat this list";
         const char *play = playing_ ? "Pause" : "Play";
         const Side after = next_side();
         const char *square = after == Side::queue ? "Up next" : after == Side::lyrics ? "Lyrics" : "Cover only";
@@ -1126,7 +1156,9 @@ class NowPlaying final : public Screen
             hints[count++] = {ui::Button::circle, "Back"};
             break;
         case Zone::transport:
-            hints[count++] = {ui::Button::cross, button_ == kPlay ? play : kLabels[button_]};
+            hints[count++] = {ui::Button::cross, button_ == kPlay     ? play
+                                                         : button_ == kRepeat ? repeat
+                                                                              : kLabels[button_]};
             hints[count++] = {ui::Button::l2, "Seek 15 s", ui::Button::r2};
             hints[count++] = {ui::Button::circle, "Back"};
             break;
