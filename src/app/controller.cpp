@@ -872,7 +872,12 @@ void Controller::handle_request(const screens::Request &request)
                     break; // here already
                 status_.lyrics = std::move(waiting);
             }
-            browser.lyrics(request.uris.front());
+            // From the row and not from what is heard: around a song change that can be another one.
+            service::lyrics::Song song{request.uris.front(), {}, {}, {}, 0};
+            if (const auto found = details_.find(song.uri); found != details_.end())
+                song = {song.uri, found->second.title, found->second.artists, found->second.album,
+                        found->second.duration_ms};
+            browser.lyrics(std::move(song));
         }
         break;
     case Kind::search:

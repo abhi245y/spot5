@@ -55,6 +55,7 @@ screens::Settings load_settings()
     settings.phone_volume = json.value("phone_volume", settings.phone_volume);
     settings.background = json.value("background", settings.background);
     settings.card = json.value("card", settings.card);
+    settings.lyrics = json.value("lyrics", settings.lyrics);
     settings.share = json.value("share", settings.share);
     settings.repeat = json.value("repeat", settings.repeat);
     settings.device_name = json.value("device_name", settings.device_name);
@@ -76,6 +77,7 @@ bool save_settings(const screens::Settings &settings)
                                  {"phone_volume", settings.phone_volume},
                                  {"background", settings.background},
                                  {"card", settings.card},
+                                 {"lyrics", settings.lyrics},
                                  {"share", settings.share},
                                  {"repeat", settings.repeat},
                                  {"device_name", settings.device_name},

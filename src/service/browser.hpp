@@ -26,6 +26,7 @@
 
 #include "screens/model.hpp"
 #include "service/home.hpp"
+#include "service/lyrics.hpp"
 
 namespace cspot
 {
@@ -85,7 +86,7 @@ class Browser
     // An artist's page (take_artist()).
     void artist(const std::string &uri);
     // A track's lyrics (take_lyrics()).
-    void lyrics(const std::string &track_uri);
+    void lyrics(lyrics::Song song);
     // Search (take_search()). It goes ahead of everything queued, and
     // replaces a search still waiting.
     void search(const std::string &query);
@@ -116,7 +117,8 @@ class Browser
         enum class Kind { refresh, resolve, open, describe, library, artist, lyrics, search } kind = Kind::refresh;
         bool forget = false;                // refresh
         screens::PlayRequest play;          // resolve
-        std::string uri;                    // open (a track's URI for radio), artist, lyrics; search: the words
+        std::string uri;                    // open (a track's URI for radio), artist; search: the words
+        service::lyrics::Song song;         // lyrics
         bool radio = false;                 // open: the song radio of `uri`
         std::vector<std::string> uris;      // describe
         int tries = 0;                      // describe: failed so far
@@ -149,7 +151,7 @@ class Browser
     void fetch_details(Job job);
     void fetch_library();
     void fetch_artist(const std::string &uri);
-    void fetch_lyrics(const std::string &uri);
+    void fetch_lyrics(const service::lyrics::Song &song);
     void fetch_search(const std::string &query);
 
     std::shared_ptr<cspot::Context> ctx_;

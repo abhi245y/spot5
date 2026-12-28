@@ -105,7 +105,7 @@ struct Queue
     std::string from; // the name of the list they come from; empty when not known
 };
 
-// The words of the playing song (Spotify's color-lyrics).
+// The words of the playing song (service/lyrics.hpp).
 struct Lyrics
 {
     struct Line
@@ -117,7 +117,7 @@ struct Lyrics
     bool loading = true; // asked for, not here yet
     bool synced = false; // the lines have times
     bool failed = false; // no answer; asked again when the song or the view comes back
-    bool refused = false; // Spotify said no, for every song
+    std::string source;   // who they come from, shown with them
     std::vector<Line> lines; // none and not loading: this song has no lyrics
 };
 
@@ -233,6 +233,7 @@ struct Settings
     bool background = false;      // the music goes on in games and with the app closed (service/core_engine.hpp)
     bool card = true;             // with it: Spot5's card in the Control Center
     bool repeat = false;          // a list that ends starts again (Now Playing's button)
+    bool lyrics = false;          // look for lyrics: two services get the song's name (service/lyrics.hpp)
     bool share = false;           // the playing song as a note for other homebrew (service/now_note.hpp)
     std::string device_name = "PS5";
     bool reduced_motion = false;

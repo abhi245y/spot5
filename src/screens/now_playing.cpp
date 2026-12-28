@@ -631,7 +631,7 @@ class NowPlaying final : public Screen
         const std::string uri = playing >= 0 && playing < static_cast<int>(queue_ptr_->tracks.size())
                                     ? queue_ptr_->tracks[static_cast<std::size_t>(playing)].uri
                                     : std::string();
-        if (side() == Side::lyrics && !uri.empty() && uri != lyrics_asked_)
+        if (side() == Side::lyrics && context_.settings.lyrics && !uri.empty() && uri != lyrics_asked_)
         {
             lyrics_asked_ = uri;
             Request request;
@@ -1023,7 +1023,10 @@ class NowPlaying final : public Screen
         if (lyrics > 0.01f)
         {
             list.push_opacity(lyrics);
-            ui::text(list, fonts.semibold, "Lyrics", x, kSideTitleY, 30, kWhite);
+            const float title = ui::text(list, fonts.semibold, "Lyrics", x, kSideTitleY, 30, kWhite);
+            if (lyrics_ && !lyrics_->source.empty())
+                ui::text(list, fonts.regular, "from " + lyrics_->source, x + title + 16, kSideTitleY, 24,
+                         kWhite.with_alpha(0.65f));
             draw_lyrics(list, x);
             list.pop_opacity();
         }
@@ -1041,6 +1044,13 @@ class NowPlaying final : public Screen
     void draw_lyrics(gfx::DrawList &list, float x) const
     {
         const ui::Fonts &fonts = context_.fonts;
+        if (!context_.settings.lyrics)
+        {
+            ui::text(list, fonts.semibold, "Lyrics are off", x, kSideY + 90, kLyricSize, kWhite.with_alpha(0.6f));
+            ui::text(list, fonts.regular, "Turn them on in Settings > Playback.", x, kSideY + 140, 28,
+                     kWhite.with_alpha(0.6f));
+            return;
+        }
         if (!lyrics_ || lyrics_->loading)
         {
             const float breathe = 0.05f + 0.05f * ui::breathe(clock_);
@@ -1052,9 +1062,7 @@ class NowPlaying final : public Screen
         }
         if (lines_.empty())
         {
-            const char *line = lyrics_->refused  ? "Spotify won't share lyrics with Spot5"
-                               : lyrics_->failed ? "Couldn't load the lyrics"
-                                                 : "No lyrics for this song";
+            const char *line = lyrics_->failed ? "Couldn't load the lyrics" : "No lyrics for this song";
             ui::text(list, fonts.semibold, line, x, kSideY + 90, kLyricSize, kWhite.with_alpha(0.6f));
             return;
         }

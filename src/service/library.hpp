@@ -46,8 +46,6 @@ void remember_search(std::vector<std::string> &recent, const std::string &query)
 // ... and their cache file (searches.json). A broken file is an empty list.
 std::string recents_to_json(const std::vector<std::string> &recent);
 std::vector<std::string> recents_from_json(const std::string &text);
-// A color-lyrics reply. False if it is not one.
-bool parse_lyrics(const std::string &reply, screens::Lyrics &lyrics);
 
 // Liked Songs appears as spotify:collection:tracks; playback needs the user's URI.
 std::string playable_uri(const std::string &uri, const std::string &username);
