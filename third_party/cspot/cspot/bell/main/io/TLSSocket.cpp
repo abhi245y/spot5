@@ -72,7 +72,8 @@ void bell::TLSSocket::open(const std::string& hostUrl, uint16_t port) {
   while ((ret = mbedtls_ssl_handshake(&ssl)) != 0) {
     if (ret != MBEDTLS_ERR_SSL_WANT_READ && ret != MBEDTLS_ERR_SSL_WANT_WRITE) {
       BELL_LOG(error, "http_tls", "failed! config returned %d\n", ret);
-      throw std::runtime_error("mbedtls_ssl_handshake error");
+      // spot5: the code says why (logs above may go nowhere on a console).
+      throw std::runtime_error("mbedtls_ssl_handshake error " + std::to_string(ret));
     }
   }
 }

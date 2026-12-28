@@ -166,6 +166,13 @@ void Shell::update(const Model &model, const InputFrame &input, float dt, ui::Fe
     }
     if ((current_ != Id::page && current_ != Id::artist) || picking || menu_open_)
         back_held_ = -1.0f;
+    // L3 (left stick click): play / pause from any screen.
+    if (model.has_track && input.is_pressed(Action::l3))
+    {
+        commands.push_back(Command::play_pause);
+        feedback.play(audio::Cue::select);
+        feedback.rumble(0.3f, 0.06f);
+    }
     if (!model.has_track)
         playing_open_ = false;
 

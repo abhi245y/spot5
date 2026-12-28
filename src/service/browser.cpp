@@ -10,6 +10,11 @@
 #include <map>
 #include <random>
 
+#include <arpa/inet.h>
+#include <netdb.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+
 #include "AccessKeyFetcher.h"
 #include "CSpotContext.h"
 #include "HTTPClient.h"
@@ -33,12 +38,6 @@ std::int64_t now_ms()
     using namespace std::chrono;
     return duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
 }
-
-struct Reply
-{
-    int status = 0;
-    std::string body;
-};
 
 // One authorised spclient call. Status 0 means it never got an answer.
 Reply call(cspot::AccessKeyFetcher &keys, const std::string &path, const char *accept,
@@ -76,9 +75,44 @@ Reply call(cspot::AccessKeyFetcher &keys, const std::string &path, const char *a
     return reply;
 }
 
+// web-player-ids.json, kept current by the web-player-ids workflow.
+constexpr const char *kIdsUrl = "https://raw.githubusercontent.com/abhi245y/spot5/web-player-ids/web-player-ids.json";
+constexpr std::int64_t kIdsRetryMs = 10LL * 60 * 1000; // a 401 re-reads it at most this often
+
+// {"operations": {name: 64 hex}} -> the valid entries (anything else is ignored).
+std::map<std::string, std::string> parse_ids(const std::string &text)
+{
+    std::map<std::string, std::string> ids;
+    const auto json = nlohmann::json::parse(text, nullptr, false);
+    if (!json.is_object() || !json.contains("operations") || !json["operations"].is_object())
+        return ids;
+    for (const auto &[name, value] : json["operations"].items())
+    {
+        if (!value.is_string() || name.empty() || name.size() > 64)
+            continue;
+        const std::string id = value.get<std::string>();
+        const bool hex = id.size() == 64 && std::all_of(id.begin(), id.end(), [](char c) {
+                             return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+                         });
+        if (hex)
+            ids[name] = id;
+    }
+    return ids;
+}
+
+// What the user is told when pathfinder no longer knows an operation id.
+std::string outdated(const char *what)
+{
+    return std::string("Spotify changed its web player, so Spot5 can't ") + what +
+           " yet. It catches up by itself, usually within a day.";
+}
+
 // One pathfinder query (the web player's GraphQL service): our login5 token,
 // the client-token and the web player's app-platform header.
-Reply pathfinder(cspot::AccessKeyFetcher &keys, const std::string &body)
+// Operations are named by the web player's persisted-query ids (sha256). An
+// id Spotify has retired answers HTTP 401 with an empty body, though the token
+// is good: callers tell the user with outdated().
+Reply pathfinder(cspot::AccessKeyFetcher &keys, const char *operation, const std::string &body)
 {
     Reply reply;
     try
@@ -101,8 +135,11 @@ Reply pathfinder(cspot::AccessKeyFetcher &keys, const std::string &body)
     {
         hui::sys::log("[HOME] pathfinder: %s", e.what());
     }
-    if (reply.status != 200)
-        hui::sys::log("[HOME] pathfinder -> HTTP %d", reply.status);
+    if (reply.status == 401)
+        hui::sys::log("[HOME] pathfinder %s -> HTTP 401: Spotify no longer knows this operation id "
+                      "(web player updated); Spot5 needs the new id", operation);
+    else if (reply.status != 200)
+        hui::sys::log("[HOME] pathfinder %s -> HTTP %d", operation, reply.status);
     return reply;
 }
 
@@ -112,6 +149,7 @@ Browser::Browser(std::shared_ptr<cspot::Context> ctx, std::string timezone)
     : ctx_(std::move(ctx)), timezone_(std::move(timezone))
 {
     keys_ = std::make_unique<cspot::AccessKeyFetcher>(ctx_);
+    ids_ = parse_ids(app::read_file(app::paths::kWebPlayerIds)); // the last ones read, if any
     {
         screens::Library cached;
         long long fetched = 0;
@@ -222,6 +260,112 @@ void Browser::forget_library()
     library_fetched_ms_ = 0;
     // library_kept_ belongs to the worker; a fresh fetch replaces it, and its
     // wide art is still valid (only URLs).
+}
+
+std::string Browser::operation_id(const char *name, const char *built_in) const
+{
+    const auto found = ids_.find(name);
+    return found != ids_.end() ? found->second : built_in;
+}
+
+// The file from GitHub, on a thread of its own: a slow or failing connection
+// must never hold up the worker (playlists wait behind it).
+void *Browser::ids_entry(void *argument)
+{
+    const std::unique_ptr<std::shared_ptr<IdsFetch>> fetch(static_cast<std::shared_ptr<IdsFetch> *>(argument));
+    const std::int64_t start = now_ms();
+    std::string text;
+    // Where the console reaches GitHub (some networks redirect it).
+    addrinfo hints{};
+    hints.ai_socktype = SOCK_STREAM;
+    addrinfo *found = nullptr;
+    if (getaddrinfo("raw.githubusercontent.com", "443", &hints, &found) == 0 && found != nullptr)
+    {
+        char address[INET6_ADDRSTRLEN] = "?";
+        const void *raw = found->ai_family == AF_INET6
+                              ? static_cast<const void *>(&reinterpret_cast<sockaddr_in6 *>(found->ai_addr)->sin6_addr)
+                              : static_cast<const void *>(&reinterpret_cast<sockaddr_in *>(found->ai_addr)->sin_addr);
+        inet_ntop(found->ai_family, raw, address, sizeof(address));
+        hui::sys::log("[HOME] web player ids: raw.githubusercontent.com is %s", address);
+        freeaddrinfo(found);
+    }
+    try
+    {
+        auto response = bell::HTTPClient::get(kIdsUrl, {{"Accept", "application/json"}});
+        if (response->statusCode() == 200)
+            text = std::string(response->body());
+        else
+            hui::sys::log("[HOME] web player ids -> HTTP %d", response->statusCode());
+    }
+    catch (const std::exception &e)
+    {
+        hui::sys::log("[HOME] web player ids: %s after %lld ms", e.what(),
+                      static_cast<long long>(now_ms() - start));
+    }
+    std::scoped_lock guard((*fetch)->lock);
+    (*fetch)->text = std::move(text);
+    (*fetch)->running = false;
+    return nullptr;
+}
+
+void Browser::fetch_ids()
+{
+    const std::int64_t at = now_ms();
+    if (ids_read_ms_ != 0 && at - ids_read_ms_ < kIdsRetryMs)
+        return;
+    {
+        std::scoped_lock guard(ids_fetch_->lock);
+        if (ids_fetch_->running)
+            return;
+        ids_fetch_->running = true;
+    }
+    ids_read_ms_ = at;
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, 1 << 20); // TLS handshake
+    pthread_t thread;
+    auto *argument = new std::shared_ptr<IdsFetch>(ids_fetch_);
+    if (pthread_create(&thread, &attr, &Browser::ids_entry, argument) == 0)
+        pthread_detach(thread);
+    else
+    {
+        delete argument;
+        std::scoped_lock guard(ids_fetch_->lock);
+        ids_fetch_->running = false;
+    }
+    pthread_attr_destroy(&attr);
+}
+
+void Browser::adopt_ids()
+{
+    std::string text;
+    {
+        std::scoped_lock guard(ids_fetch_->lock);
+        text.swap(ids_fetch_->text);
+    }
+    std::map<std::string, std::string> fresh = parse_ids(text);
+    if (fresh.empty() || fresh == ids_)
+        return;
+    ids_ = std::move(fresh);
+    hui::sys::log("[HOME] web player ids: %zu read, some changed", ids_.size());
+    if (!app::write_file(app::paths::kWebPlayerIds, text))
+        hui::sys::log("[HOME] note: could not save %s", app::paths::kWebPlayerIds.c_str());
+}
+
+Reply Browser::graphql(const char *name, const char *built_in, const std::string &variables_json)
+{
+    adopt_ids(); // ids fetched since the last call, if any
+    Reply reply = pathfinder(*keys_, name, library::query(name, operation_id(name, built_in).c_str(), variables_json));
+    // A retired id: ask GitHub for the new one; the next call uses it.
+    if (reply.status == 401)
+        fetch_ids();
+    return reply;
+}
+
+std::string Browser::take_notice()
+{
+    std::scoped_lock guard(lock_);
+    return std::exchange(notice_, std::string());
 }
 
 std::shared_ptr<const screens::Library> Browser::take_library()
@@ -445,11 +589,17 @@ void Browser::fetch_library()
         }
         if (offset > 0)
             hui::sys::sleep_us(300000);
-        const Reply reply = pathfinder(*keys_, library::query("libraryV3", library::kLibraryV3,
-                                                              library::library_variables(offset)));
+        const Reply reply = graphql("libraryV3", library::kLibraryV3, library::library_variables(offset));
         const std::size_t before = fresh.items.size();
         if (reply.status != 200 || !library::parse_library_page(reply.body, fresh.items, total))
+        {
+            if (reply.status == 401)
+            {
+                std::scoped_lock guard(lock_);
+                notice_ = outdated("update Your Library");
+            }
             return; // keep what we have; never cache a partial error
+        }
         if (offset + library::kPageSize >= total || fresh.items.size() == before)
             break;
     }
@@ -500,12 +650,12 @@ void Browser::fetch_artist(const std::string &uri)
 {
     auto page = std::make_shared<screens::ArtistPage>();
     page->card.uri = uri;
-    const Reply reply = pathfinder(*keys_, library::query("queryArtistOverview", library::kArtistOverview,
-                                                          library::artist_variables(uri)));
+    const Reply reply = graphql("queryArtistOverview", library::kArtistOverview, library::artist_variables(uri));
     if (reply.status != 200 || !library::parse_artist(reply.body, *page))
     {
         page->loading = false;
-        page->error = "Couldn't load this artist. Try again in a moment.";
+        page->error = reply.status == 401 ? outdated("open artist pages")
+                                          : "Couldn't load this artist. Try again in a moment.";
     }
     hui::sys::log("[HOME] artist %s: %zu top tracks, header %s", uri.c_str(), page->top.size(),
                   page->card.wide.empty() ? "none" : "yes");

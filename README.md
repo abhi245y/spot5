@@ -93,6 +93,8 @@ Spot5 needs no configuration file. To override the Spotify client ID it uses, pl
 |---|---|---|
 | Anywhere | Touchpad (tap) | Open / close Settings |
 | Anywhere | Touchpad (hold 3 s) | Quit Spot5 |
+| Anywhere | L3 (press the left stick) | Play / pause |
+| Any song | Options | Song menu: song radio, go to album or artist, details |
 | Home, Library | L1 / R1 | Switch between Home and Your Library |
 | Home, Library | R3 | Refresh |
 | Home, Library, pages | △ | Open Now Playing |
@@ -103,6 +105,7 @@ Spot5 needs no configuration file. To override the Spotify client ID it uses, pl
 | Now Playing | □ | Show / hide the queue |
 | Settings | L2 / R2 | Previous / next category |
 | Everywhere | ◯ | Back |
+| Playlist, album, artist pages | ◯ (hold) | Straight to Home |
 
 ### Settings
 

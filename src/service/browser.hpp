@@ -19,6 +19,7 @@
 #include <deque>
 #include <memory>
 #include <mutex>
+#include <map>
 #include <optional>
 #include <string>
 #include <vector>
@@ -36,6 +37,13 @@ namespace service
 {
 
 // A track list ready for Session::play, or why there is none.
+// One HTTP answer; status 0 means none came.
+struct Reply
+{
+    int status = 0;
+    std::string body;
+};
+
 struct Resolved
 {
     std::string context_uri;
@@ -84,6 +92,8 @@ class Browser
     std::optional<Resolved> take_opened();
     std::vector<screens::TrackRow> take_described();
     std::shared_ptr<const screens::Library> take_library();
+    // Something to tell the user once (a failure with no page to show it on).
+    std::string take_notice();
     std::shared_ptr<const screens::ArtistPage> take_artist();
     long long library_fetched_ms();
     bool busy();
@@ -106,6 +116,22 @@ class Browser
     void fetch_home();
     Resolved fetch_tracks(const screens::PlayRequest &request);
     Resolved fetch_radio(const std::string &track_uri);
+    // One pathfinder operation by name, with its id from web-player-ids.json
+    // when one was saved, else `built_in`. A 401 (a retired id) starts
+    // reading the file from GitHub; the calls after it use the new ids.
+    Reply graphql(const char *name, const char *built_in, const std::string &variables_json);
+    // Starts reading web-player-ids.json from GitHub on its own thread (at
+    // most every ten minutes); adopt_ids() takes the result.
+    void fetch_ids();
+    void adopt_ids();
+    struct IdsFetch
+    {
+        std::mutex lock;
+        bool running = false;
+        std::string text; // the file, when a fetch has finished and nobody took it yet
+    };
+    static void *ids_entry(void *argument);
+    std::string operation_id(const char *name, const char *built_in) const;
     void fetch_details(const std::vector<std::string> &uris);
     void fetch_library();
     void fetch_artist(const std::string &uri);
@@ -133,6 +159,13 @@ class Browser
     std::shared_ptr<const screens::ArtistPage> artist_;
     long long library_fetched_ms_ = 0;
     screens::Library library_kept_; // worker thread only: the last library, for its wide art
+    std::string notice_;            // under lock_ (take_notice)
+    // Worker thread only: operation ids from web-player-ids.json (saved, so
+    // they last across launches), and when it was last read.
+    std::map<std::string, std::string> ids_;
+    std::int64_t ids_read_ms_ = 0;
+    // Shared with the fetch thread, which may outlive this browser.
+    std::shared_ptr<IdsFetch> ids_fetch_ = std::make_shared<IdsFetch>();
     std::int64_t fetched_ms_ = 0;
 };
 
