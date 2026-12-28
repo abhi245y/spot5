@@ -363,16 +363,13 @@ class ArtistScreen final : public Screen
         const float in = tween::stagger(age_, 1, 0.08f, 0.6f);
         const float rise = context_.settings.reduced_motion ? 0.0f : 20.0f * (1.0f - in);
         list.push_opacity(in);
-        ui::text(list, fonts.semibold, "ARTIST", kMargin, kNameBaseline - 130 + rise, 20, palette_[3].value(),
-                 gfx::Align::left, 4.0f);
-        const float size = fonts.display.measure(page.card.title, 110) <= 1500 ? 110.0f : 76.0f;
-        ui::text(list, fonts.display, fonts.display.font->fit(page.card.title, size, 1600), kMargin - 6,
+        const float size = fonts.semibold.measure(page.card.title, 110) <= 1500 ? 110.0f : 76.0f;
+        ui::text(list, fonts.semibold, fonts.semibold.font->fit(page.card.title, size, 1600), kMargin - 6,
                  kNameBaseline + rise, size, kWhite);
         ui::text(list, fonts.semibold, page.loading ? std::string("Loading\xE2\x80\xA6") : page.listeners, kMargin,
                  kNameBaseline + 52 + rise, 26, kWhite.with_alpha(0.82f));
         // Spotify's green Play, then Shuffle.
         const Rect play = action_rect(0);
-        list.glow(play, play.h * 0.5f, 22, kGreen.with_alpha(0.35f));
         list.rounded_rect(play, play.h * 0.5f, kGreen);
         list.triangle({play.x + 38, play.cy() - 13, 24, 26}, kBlack, 0.0f, 1.5708f);
         ui::text(list, fonts.semibold, "Play", play.x + 80, play.cy() + 10, 28, kBlack);
@@ -480,10 +477,7 @@ class ArtistScreen final : public Screen
         const float in = tween::stagger(age_, 2, 0.08f, 0.6f);
         list.push_opacity(in);
         if (zone_ == Zone::popular)
-        {
-            list.rounded_rect(ring, 18, kWhite.with_alpha(0.14f));
-            list.bordered_rect(ring, 18, Color::rgb(0, 0.0f), 1.5f, kWhite.with_alpha(0.3f));
-        }
+            style::focus_plate(list, ring, 16, 1.0f);
         else
             list.bordered_rect(ring, zone_ == Zone::actions ? ring.h * 0.5f : 20.0f, Color::rgb(0, 0.0f), 3.5f, kWhite);
         list.pop_opacity();

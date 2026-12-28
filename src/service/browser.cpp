@@ -39,9 +39,10 @@ std::int64_t now_ms()
     return duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
 }
 
-// One authorised spclient call. Status 0 means it never got an answer.
+// One authorised spclient call. Status 0 means it never got an answer. `web`: a service
+// that answers only Spotify's own players, so it is asked as the web player.
 Reply call(cspot::AccessKeyFetcher &keys, const std::string &path, const char *accept,
-           const std::string *post_body = nullptr)
+           const std::string *post_body = nullptr, bool web = false)
 {
     Reply reply;
     try
@@ -52,6 +53,11 @@ Reply call(cspot::AccessKeyFetcher &keys, const std::string &path, const char *a
         bell::HTTPClient::Headers headers = {{"Authorization", "Bearer " + token}};
         if (accept)
             headers.push_back({"Accept", accept});
+        if (web)
+        {
+            headers.push_back({"client-token", keys.getClientToken()});
+            headers.push_back({"app-platform", "WebPlayer"});
+        }
         std::unique_ptr<bell::HTTPClient::Response> response;
         if (post_body)
         {
@@ -253,6 +259,16 @@ void Browser::artist(const std::string &uri)
     wake_.notify_all();
 }
 
+void Browser::lyrics(const std::string &track_uri)
+{
+    Job job;
+    job.kind = Job::Kind::lyrics;
+    job.uri = track_uri;
+    std::scoped_lock guard(lock_);
+    jobs_.push_front(std::move(job)); // somebody is waiting to sing
+    wake_.notify_all();
+}
+
 void Browser::forget_library()
 {
     std::scoped_lock guard(lock_);
@@ -380,6 +396,12 @@ std::shared_ptr<const screens::ArtistPage> Browser::take_artist()
     return std::exchange(artist_, nullptr);
 }
 
+std::shared_ptr<const screens::Lyrics> Browser::take_lyrics()
+{
+    std::scoped_lock guard(lock_);
+    return std::exchange(lyrics_, nullptr);
+}
+
 long long Browser::library_fetched_ms()
 {
     std::scoped_lock guard(lock_);
@@ -479,6 +501,9 @@ void Browser::run()
             case Job::Kind::artist:
                 fetch_artist(job.uri);
                 break;
+            case Job::Kind::lyrics:
+                fetch_lyrics(job.uri);
+                break;
             }
         }
         catch (const std::exception &e)
@@ -499,6 +524,14 @@ void Browser::run()
                 page->loading = false;
                 page->error = "Couldn't load this artist. Try again in a moment.";
                 artist_ = std::move(page);
+            }
+            else if (job.kind == Job::Kind::lyrics)
+            {
+                auto lyrics = std::make_shared<screens::Lyrics>();
+                lyrics->uri = job.uri;
+                lyrics->loading = false;
+                lyrics->failed = true;
+                lyrics_ = std::move(lyrics);
             }
         }
         std::scoped_lock guard(lock_);
@@ -644,6 +677,25 @@ void Browser::fetch_library()
     std::scoped_lock guard(lock_);
     library_ = std::make_shared<screens::Library>(std::move(fresh));
     library_fetched_ms_ = now;
+}
+
+void Browser::fetch_lyrics(const std::string &uri)
+{
+    auto lyrics = std::make_shared<screens::Lyrics>();
+    lyrics->uri = uri;
+    lyrics->loading = false;
+    const std::string kTrack = "spotify:track:";
+    if (uri.rfind(kTrack, 0) == 0) // a podcast has none
+    {
+        const Reply reply = call(*keys_, "color-lyrics/v2/track/" + uri.substr(kTrack.size()) +
+                                             "?format=json&vocalRemoval=false&market=from_token",
+                                 "application/json", nullptr, true);
+        // 404: this song has none.
+        lyrics->failed = reply.status != 404 && (reply.status != 200 || !library::parse_lyrics(reply.body, *lyrics));
+    }
+    hui::sys::log("[HOME] lyrics: %zu lines%s", lyrics->lines.size(), lyrics->synced ? ", timed" : "");
+    std::scoped_lock guard(lock_);
+    lyrics_ = std::move(lyrics);
 }
 
 void Browser::fetch_artist(const std::string &uri)

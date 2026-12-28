@@ -2,22 +2,23 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // Adapted from ps5-homebrew-ui src/concepts/player.cpp (GPL-3.0-or-later,
-// BlackBearReloaded). Kept: layout numbers, the pseudo-spectrum, artwork as
-// play state, slide-through track change, the focus ring that glides between
-// the transport and the scrubber's thumb, the spring scrubber with its time
-// bubble, the frosted queue that slides away while the layout re-centres.
-// Changed: data comes from the Model; buttons, seeks and queue picks go to
-// the session (seeks are sent once the user stops stepping); no shuffle /
-// repeat / favourite buttons (cspot has no such state to show yet).
+// BlackBearReloaded). Kept: artwork as play state, slide-through track change, the focus
+// ring that glides between the transport and the scrubber's thumb, the spring scrubber
+// with its time bubble.
+//
+// A stage: the cover and what it is on the left, one side view on the right (what comes
+// next, or the lyrics; Square changes it or clears the stage), the controls along the
+// bottom. Seeks are sent once the user stops stepping.
 
 #include "screens/now_playing.hpp"
 
 #include <algorithm>
-#include <array>
 #include <cmath>
 #include <cstdio>
+#include <memory>
 #include <set>
 #include <string>
+#include <vector>
 
 #include "core/tween.hpp"
 #include "screens/style.hpp"
@@ -33,39 +34,40 @@ namespace
 using gfx::Color;
 using gfx::Rect;
 using style::kClear;
-using style::kGreen;
 using style::kNight;
 
 const Color kWhite = Color::rgb(0xffffff);
 const Color kInk = Color::rgb(0x0b0d16); // icons on the white play button
 
-// ---- layout (player.cpp) ----
+// ---- layout ----
 constexpr float kMargin = 96.0f;
-constexpr float kWideMargin = 218.0f; // side margin when the queue is hidden
-constexpr float kArt = 520.0f;
-constexpr float kArtY = 172.0f;
-constexpr float kArtRadius = 40.0f;
-constexpr float kPausedScale = 0.94f;
-constexpr float kColumnGap = 84.0f;
+constexpr float kArtY = 92.0f;
+constexpr float kArt = 500.0f;     // beside a side view
+constexpr float kArtAlone = 560.0f; // alone on the stage
+constexpr float kArtRadius = 28.0f;
+constexpr float kPausedScale = 0.95f;
+constexpr float kTextW = 700.0f; // the title and artist under the cover
 
-constexpr int kBars = 32;
-constexpr float kBarsBase = 640.0f;
-constexpr float kBarsHeight = 204.0f;
-
-constexpr float kScrubY = 772.0f;
-constexpr float kTransportY = 888.0f;
+constexpr float kScrubY = 818.0f;
+constexpr float kScrubW = gfx::kVirtualWidth - 2.0f * kMargin;
+constexpr float kTransportY = 916.0f;
 constexpr float kPlayRadius = 46.0f;
 constexpr float kButtonRadius = 32.0f;
 constexpr float kSoft = 10.0f;
 
-constexpr float kQueueX = 1404.0f;
-constexpr float kQueueY = 96.0f;
-constexpr float kQueueW = 420.0f;
-constexpr float kQueueH = 856.0f;
-constexpr float kQueueRadius = 36.0f;
-constexpr float kQueueListTop = 104.0f; // from the panel's top to the first row
-constexpr float kQueueRow = 72.0f;
-constexpr float kQueueThumb = 46.0f;
+// The side view.
+constexpr float kSideX = 880.0f;
+constexpr float kSideW = gfx::kVirtualWidth - kMargin - kSideX;
+constexpr float kSideTitleY = 122.0f; // baseline of its name
+constexpr float kSideY = 152.0f;      // the list under it...
+constexpr float kSideH = 604.0f;      // ... down to the scrubber
+constexpr float kQueueRow = 76.0f;
+constexpr float kQueueThumb = 56.0f;
+constexpr float kLyricSize = 44.0f;
+constexpr float kLyricLine = 56.0f; // baseline to baseline inside one line of the song
+constexpr float kLyricGap = 24.0f;  // between two of them
+constexpr float kLyricAnchor = 0.36f; // where in the view the line being sung sits
+constexpr float kLyricLead = 0.25f;   // seconds a line lights up before it is sung
 
 constexpr float kSeekStep = 5.0f;    // left / right on the scrubber
 constexpr float kSeekJump = 15.0f;   // L2 / R2 from anywhere
@@ -76,7 +78,14 @@ enum class Zone
 {
     scrubber,
     transport,
+    side,
+};
+// What stands beside the cover. Square goes through them in this order.
+enum class Side
+{
     queue,
+    lyrics,
+    none,
 };
 enum Control
 {
@@ -116,6 +125,7 @@ class NowPlaying final : public Screen
     {
         play_.snap(0.0f);
         morph_.snap(0.0f);
+        side_.snap(1.0f);
         ring_.snap(ring_target());
     }
 
@@ -165,6 +175,7 @@ class NowPlaying final : public Screen
         duration_ = std::max(1.0f, static_cast<float>(model.track.duration_ms) / 1000.0f);
         playing_ = !model.paused;
         queue_ptr_ = model.queue.get();
+        update_lyrics(model, dt);
         // While a seek is on its way, show where it goes, not where the
         // session still is.
         const float session = static_cast<float>(model.position_ms) / 1000.0f;
@@ -188,8 +199,11 @@ class NowPlaying final : public Screen
         case Zone::transport:
             update_transport(input, feedback, commands);
             break;
-        case Zone::queue:
-            update_queue(input, feedback);
+        case Zone::side:
+            if (side() == Side::lyrics)
+                update_lyrics_focus(input, feedback);
+            else
+                update_queue(input, feedback);
             break;
         }
         if (seek_send_in_ > 0.0f)
@@ -204,7 +218,6 @@ class NowPlaying final : public Screen
             }
         }
         ask_for_details();
-        update_spectrum(dt);
 
         const float glide = reduced ? 40.0f : kSoft;
         shown_.target = tween::clamp01(position_ / duration_);
@@ -213,18 +226,20 @@ class NowPlaying final : public Screen
         play_.update(dt, glide);
         morph_.target = play_.target;
         morph_.update(dt, reduced ? 40.0f : 16.0f);
-        glow_.target = energy_;
-        glow_.update(dt, 9.0f);
         swap_.update(dt);
         for (ui::SpringColor &colour : palette_)
             colour.update(dt, 3.5f);
         accent_.update(dt, 4.0f);
         body_.update(dt, 4.0f);
-        queue_.target = queue_open_ && queue_ptr_ ? 1.0f : 0.0f;
-        queue_.update(dt, reduced ? 40.0f : 11.0f);
+        side_.target = side() == Side::none ? 0.0f : 1.0f;
+        side_.update(dt, reduced ? 40.0f : 9.0f);
+        // The view that shows; the other one has faded out before it comes.
+        if (side() != Side::none)
+            lyrics_in_.target = side() == Side::lyrics ? 1.0f : 0.0f;
+        lyrics_in_.update(dt, reduced ? 40.0f : 12.0f);
         scrub_focus_.target = zone_ == Zone::scrubber ? 1.0f : 0.0f;
         scrub_focus_.update(dt, 16.0f);
-        queue_focus_.target = zone_ == Zone::queue ? 1.0f : 0.0f;
+        queue_focus_.target = zone_ == Zone::side ? 1.0f : 0.0f;
         queue_focus_.update(dt, 16.0f);
         ring_.target(ring_target());
         ring_.update(dt, 18.0f);
@@ -233,8 +248,8 @@ class NowPlaying final : public Screen
         // The list keeps the focused row in view; left alone it follows the
         // track that is playing.
         const int rows = queue_ptr_ ? static_cast<int>(queue_ptr_->tracks.size()) : 0;
-        const float row = static_cast<float>(zone_ == Zone::queue ? queue_row_index_ : std::max(0, playing_row()));
-        queue_scroll_.reveal(row * kQueueRow, (row + 1.0f) * kQueueRow, queue_view_height(), kQueueRow,
+        const float row = static_cast<float>(zone_ == Zone::side ? queue_row_index_ : std::max(0, playing_row()));
+        queue_scroll_.reveal(row * kQueueRow, (row + 1.0f) * kQueueRow, kSideH, kQueueRow,
                              static_cast<float>(rows) * kQueueRow);
         queue_scroll_.update(dt, 12.0f);
         seek_.update(dt, 6.0f);
@@ -246,27 +261,22 @@ class NowPlaying final : public Screen
             press.update(dt, 10.0f);
     }
 
-    void draw(const Model &model, Frame &frame) const override
+    void draw(const Model &, Frame &frame) const override
     {
-        frame.backdrop.mode = gfx::BackdropMode::bokeh;
+        frame.backdrop.mode = gfx::BackdropMode::aurora; // as Home and the pages
         for (int i = 0; i < 4; ++i)
             frame.backdrop.colors[i] = palette_[i].value();
         frame.backdrop.time = drift_;
 
         gfx::DrawList &list = frame.scene;
-        draw_header(list, model);
+        list.gradient_rect({0, 540, gfx::kVirtualWidth, 540}, 0, kClear, Color::rgb(0x000000, 0.45f));
         draw_artwork(list);
         draw_info(list);
-        draw_visualizer(list);
+        draw_side(list);
         draw_focus_ring(list, true);
         draw_scrubber(list);
         draw_transport(list);
         draw_focus_ring(list, false);
-        if (queue_.value > 0.01f)
-        {
-            frame.glass = true;
-            draw_queue(frame.overlay, frame.glass_texture);
-        }
         draw_hints(frame.overlay);
     }
 
@@ -276,32 +286,18 @@ class NowPlaying final : public Screen
     }
 
   private:
-    // Where the main block sits. With the queue open it keeps to the left;
-    // when the queue slides away the block widens and re-centres.
-    struct Layout
+    // Beside a side view the cover keeps to the left; alone it moves to the middle.
+    Rect art_rect() const
     {
-        float x = 0.0f;  // left edge of the artwork, the scrubber and the header
-        float w = 0.0f;  // width of the scrubber
-        float cx = 0.0f; // centre of the transport row
-        float column_x = 0.0f; // the text and the visualizer
-        float column_w = 0.0f;
-    };
-
-    Layout layout() const
-    {
-        const float q = queue_.value;
-        Layout l;
-        l.x = tween::lerp(kWideMargin, kMargin, q);
-        l.w = tween::lerp(gfx::kVirtualWidth - 2.0f * kWideMargin, kQueueX - 64.0f - kMargin, q);
-        l.cx = l.x + l.w * 0.5f;
-        l.column_x = l.x + kArt + kColumnGap;
-        l.column_w = l.w - kArt - kColumnGap;
-        return l;
+        const float size = tween::lerp(kArtAlone, kArt, side_.value);
+        const float alone = (gfx::kVirtualWidth - kArtAlone) * 0.5f;
+        return {tween::lerp(alone, kMargin, side_.value), kArtY, size, size};
     }
 
-    float queue_view_height() const
+    // The view beside the cover now: what was chosen, or nothing if there is none of it.
+    Side side() const
     {
-        return kQueueH - kQueueListTop - 20.0f;
+        return choice_ == Side::queue && !queue_ptr_ ? Side::none : choice_;
     }
 
     int playing_row() const
@@ -316,16 +312,12 @@ class NowPlaying final : public Screen
         return context_.settings.reduced_motion ? 0.0f : distance * (1.0f - in);
     }
 
-    // The focus ring's target as a circle: x relative to the transport's
-    // centre (it rides along when the layout re-centres), y the centre, w the
-    // diameter. On the scrubber it locks onto the thumb.
+    // The focus ring's target as a circle: x relative to the middle of the screen,
+    // y the centre, w the diameter. On the scrubber it locks onto the thumb.
     Rect ring_target() const
     {
         if (zone_ == Zone::scrubber)
-        {
-            const Layout l = layout();
-            return {(position_ / duration_ - 0.5f) * l.w, kScrubY, 52.0f, 52.0f};
-        }
+            return {(position_ / duration_ - 0.5f) * kScrubW, kScrubY, 52.0f, 52.0f};
         const float radius = (button_ == kPlay ? kPlayRadius : kButtonRadius) + 9.0f;
         return {kControlOffset[button_], kTransportY, radius * 2.0f, radius * 2.0f};
     }
@@ -369,8 +361,7 @@ class NowPlaying final : public Screen
 
     void activate(int control, ui::Feedback &feedback, std::vector<Command> &commands)
     {
-        const Layout l = layout();
-        const float pan = ui::pan_for_x(l.cx + kControlOffset[control]);
+        const float pan = ui::pan_for_x(style::kCentreX + kControlOffset[control]);
         press_[control].trigger();
         switch (control)
         {
@@ -397,9 +388,12 @@ class NowPlaying final : public Screen
     void set_zone(Zone zone, ui::Feedback &feedback)
     {
         zone_ = zone;
-        if (zone == Zone::queue)
+        if (zone == Zone::side)
+        {
             queue_row_index_ = std::max(0, playing_row()); // starts on the playing track
-        feedback.play(audio::Cue::focus, zone == Zone::scrubber ? 1.1f : zone == Zone::queue ? 0.94f : 1.0f);
+            lyric_index_ = std::max(0, sung_);             // ... or the line being sung
+        }
+        feedback.play(audio::Cue::focus, zone == Zone::scrubber ? 1.1f : zone == Zone::side ? 0.94f : 1.0f);
     }
 
     // Buttons that work from every zone.
@@ -410,12 +404,10 @@ class NowPlaying final : public Screen
         {
             const int rows = queue_ptr_ ? static_cast<int>(queue_ptr_->tracks.size()) : 0;
             const int playing = playing_row();
-            if (zone_ == Zone::queue && queue_row_index_ < rows)
+            if (zone_ == Zone::side && side() == Side::queue && queue_row_index_ < rows)
             {
-                const Rect row{kQueueX + 14,
-                               kQueueY + kQueueListTop - queue_scroll_.offset() +
-                                   static_cast<float>(queue_row_index_) * kQueueRow + 3,
-                               kQueueW - 28, kQueueRow - 6};
+                const Rect row{kSideX, kSideY - queue_scroll_.offset() + static_cast<float>(queue_row_index_) * kQueueRow,
+                               kSideW, kQueueRow};
                 context_.song_pick = Context::SongPick{queue_ptr_->tracks[static_cast<std::size_t>(queue_row_index_)], row};
             }
             else if (model.has_track)
@@ -432,20 +424,20 @@ class NowPlaying final : public Screen
                     song.duration_ms = model.track.duration_ms;
                     song.image = model.track.image_url;
                 }
-                const Layout l = layout();
                 // A pop-up over the big title looks lost: this one is always the panel.
-                context_.song_pick = Context::SongPick{song, {l.column_x - 20, 230, l.column_w + 40, 140}, true};
+                context_.song_pick = Context::SongPick{song, art_rect(), true};
             }
         }
-        if (input.is_pressed(Action::west) && queue_ptr_)
+        if (input.is_pressed(Action::west))
         {
-            queue_open_ = !queue_open_;
-            feedback.play(queue_open_ ? audio::Cue::open : audio::Cue::modal_close, 1.0f, 0.4f);
-            if (!queue_open_ && zone_ == Zone::queue)
-                zone_ = Zone::transport; // the focus never stays on something hidden
+            choice_ = next_side();
+            feedback.play(choice_ == Side::none ? audio::Cue::modal_close : audio::Cue::tab, 1.0f, 0.4f);
+            lyric_index_ = std::max(0, sung_);
+            if (choice_ == Side::lyrics)
+                lyrics_asked_.clear();
         }
-        if (!queue_ptr_ && zone_ == Zone::queue)
-            zone_ = Zone::transport;
+        if (side() == Side::none && zone_ == Zone::side)
+            zone_ = Zone::transport; // the focus never stays on something hidden
         if (input.is_pressed(Action::jump_prev))
             seek(-kSeekJump, false, feedback);
         if (input.is_pressed(Action::jump_next))
@@ -454,7 +446,6 @@ class NowPlaying final : public Screen
 
     void update_transport(const InputFrame &input, ui::Feedback &feedback, std::vector<Command> &commands)
     {
-        const Layout l = layout();
         switch (input.nav)
         {
         case Direction::left:
@@ -465,13 +456,13 @@ class NowPlaying final : public Screen
             if (next >= 0 && next < kControls)
             {
                 button_ = next;
-                feedback.play(audio::Cue::focus, 1.0f, ui::pan_for_x(l.cx + kControlOffset[next]));
+                feedback.play(audio::Cue::focus, 1.0f, ui::pan_for_x(style::kCentreX + kControlOffset[next]));
             }
             else if (!input.nav_repeat)
             {
-                // Past the last button lies the queue, when it is showing.
-                if (step > 0 && queue_open_ && queue_ptr_)
-                    set_zone(Zone::queue, feedback);
+                // Past the last button lies the side view, when there is one.
+                if (step > 0 && side() != Side::none)
+                    set_zone(Zone::side, feedback);
                 else
                     refuse(feedback, static_cast<float>(step));
             }
@@ -481,9 +472,7 @@ class NowPlaying final : public Screen
             set_zone(Zone::scrubber, feedback);
             break;
         case Direction::down:
-            if (queue_open_ && queue_ptr_)
-                set_zone(Zone::queue, feedback);
-            else if (!input.nav_repeat)
+            if (!input.nav_repeat)
                 refuse(feedback, 0.0f);
             break;
         case Direction::none:
@@ -511,7 +500,9 @@ class NowPlaying final : public Screen
             set_zone(Zone::transport, feedback);
             break;
         case Direction::up:
-            if (!input.nav_repeat)
+            if (side() != Side::none)
+                set_zone(Zone::side, feedback);
+            else if (!input.nav_repeat)
                 refuse(feedback, 0.0f);
             break;
         case Direction::none:
@@ -539,8 +530,10 @@ class NowPlaying final : public Screen
             {
                 queue_row_index_ = next;
                 feedback.play(audio::Cue::focus, 1.08f - 0.012f * static_cast<float>(std::min(next, 20)),
-                              ui::pan_for_x(kQueueX + kQueueW * 0.5f));
+                              0.4f);
             }
+            else if (next >= rows && !input.nav_repeat)
+                set_zone(Zone::scrubber, feedback);
             else if (!input.nav_repeat)
                 refuse(feedback, 0.0f);
             break;
@@ -562,7 +555,7 @@ class NowPlaying final : public Screen
             request.index = queue_ptr_->first + queue_row_index_;
             context_.requests.push_back(request);
             next_travel_ = queue_row_index_ >= playing_row() ? 1.0f : -1.0f;
-            feedback.play(audio::Cue::select, 1.0f, ui::pan_for_x(kQueueX + kQueueW * 0.5f));
+            feedback.play(audio::Cue::select, 1.0f, 0.4f);
         }
         if (input.is_pressed(Action::back))
         {
@@ -586,9 +579,8 @@ class NowPlaying final : public Screen
         seek_wait_ = 0.0f;
         seek_send_in_ = kSeekSendAfter;
         const float fraction = position_ / duration_;
-        const Layout l = layout();
         // The tick rises as the track fills and sits where the thumb is.
-        feedback.play(audio::Cue::slider, 0.85f + 0.4f * fraction, ui::pan_for_x(l.x + fraction * l.w));
+        feedback.play(audio::Cue::slider, 0.85f + 0.4f * fraction, ui::pan_for_x(kMargin + fraction * kScrubW));
         seek_.trigger();
         seek_hold_ = 1.1f;
     }
@@ -596,7 +588,7 @@ class NowPlaying final : public Screen
     // Queue rows on screen without details yet: ask once.
     void ask_for_details()
     {
-        if (!queue_ptr_ || queue_.value < 0.01f)
+        if (side() != Side::queue)
             return;
         const int first = std::max(0, static_cast<int>(queue_scroll_.offset() / kQueueRow) - 1);
         const int last = std::min(static_cast<int>(queue_ptr_->tracks.size()), first + 16);
@@ -612,63 +604,109 @@ class NowPlaying final : public Screen
             context_.requests.push_back(request);
     }
 
-    // A believable spectrum without analysing audio (player.cpp
-    // update_spectrum): sines per bar, a beat on the low end, fast attack and
-    // slow decay, peak caps. The tempo is fixed per album.
-    void update_spectrum(float dt)
+    // ---- lyrics ----
+
+    Side next_side() const
     {
-        const float t = position_;
-        const float seed = current_.palette.accent.r * 7.0f;
-        const float bpm = 92.0f + 36.0f * current_.palette.accent.g;
-        const float beat = t * bpm / 60.0f;
-        const float kick = std::exp(-5.0f * (beat - std::floor(beat)));
-        const float off = beat + 0.5f;
-        const float snare = std::exp(-7.0f * (off - std::floor(off)));
-        float bass = 0.0f;
-        for (int i = 0; i < kBars; ++i)
+        const Side next = side() == Side::queue ? Side::lyrics : side() == Side::lyrics ? Side::none : Side::queue;
+        return next == Side::queue && !queue_ptr_ ? Side::lyrics : next;
+    }
+
+    // Asks for the playing song's lyrics while they are to be seen, and lays them out when
+    // they come.
+    void update_lyrics(const Model &model, float dt)
+    {
+        const int playing = playing_row();
+        const std::string uri = playing >= 0 && playing < static_cast<int>(queue_ptr_->tracks.size())
+                                    ? queue_ptr_->tracks[static_cast<std::size_t>(playing)].uri
+                                    : std::string();
+        if (side() == Side::lyrics && !uri.empty() && uri != lyrics_asked_)
         {
-            const float fi = static_cast<float>(i);
-            const float u = fi / static_cast<float>(kBars - 1);
-            float wanted = 0.0f;
-            if (playing_)
-            {
-                const float shape = 1.0f - 0.62f * std::pow(u, 0.7f);
-                const float slow =
-                    0.5f + 0.5f * std::sin(t * (1.9f + 0.31f * fi) + fi * 1.7f + seed);
-                const float fast = 0.5f + 0.5f * std::sin(t * (5.3f + 0.17f * fi) + fi * 0.6f);
-                const float air = 0.5f + 0.5f * std::sin(t * (10.0f + 0.9f * std::fmod(fi, 5.0f)) +
-                                                         fi * 2.3f + seed);
-                const float low = tween::clamp01(1.0f - u * 3.2f);
-                const float mid = std::exp(-(u - 0.45f) * (u - 0.45f) / 0.03f);
-                wanted = tween::clamp01(shape * (0.12f + 0.46f * slow + 0.34f * fast * air) +
-                                        0.42f * kick * low + 0.22f * snare * mid);
-            }
-            float &level = levels_[static_cast<std::size_t>(i)];
-            const float rate = wanted > level ? 30.0f : 7.0f;
-            level += (wanted - level) * (1.0f - std::exp(-rate * dt));
-            float &peak = peaks_[static_cast<std::size_t>(i)];
-            peak = std::max(level, peak - 0.7f * dt);
-            if (i < 6)
-                bass += level;
+            lyrics_asked_ = uri;
+            Request request;
+            request.kind = Request::Kind::lyrics;
+            request.uris.push_back(uri);
+            context_.requests.push_back(request);
         }
-        energy_ = bass / 6.0f;
+        const std::shared_ptr<const Lyrics> lyrics = model.lyrics && model.lyrics->uri == uri ? model.lyrics : nullptr;
+        if (lyrics != lyrics_)
+        {
+            lyrics_ = lyrics;
+            lines_.clear();
+            float y = 0.0f;
+            for (const Lyrics::Line &line : lyrics_ ? lyrics_->lines : std::vector<Lyrics::Line>{})
+            {
+                LaidOut laid;
+                laid.y = y;
+                const bool gap = line.text.empty() || line.text == "\xE2\x99\xAA"; // a note: only music here
+                if (!gap)
+                    laid.rows = context_.fonts.semibold.font->wrap(line.text, kLyricSize, kSideW - 48.0f);
+                laid.h = kLyricLine * static_cast<float>(std::max<std::size_t>(1, laid.rows.size()));
+                y += laid.h + kLyricGap;
+                lines_.push_back(std::move(laid));
+            }
+            lyric_index_ = 0;
+            lyric_scroll_.snap(0.0f);
+        }
+        sung_ = -1;
+        if (lyrics_ && lyrics_->synced)
+            for (std::size_t i = 0; i < lyrics_->lines.size(); ++i)
+                if (static_cast<float>(lyrics_->lines[i].at_ms) / 1000.0f <= position_ + kLyricLead)
+                    sung_ = static_cast<int>(i);
+        // It follows the song; with the focus on it, the chosen line; without times, the hand only.
+        const int shown = zone_ == Zone::side || !lyrics_ || !lyrics_->synced ? lyric_index_ : std::max(0, sung_);
+        if (shown < static_cast<int>(lines_.size()))
+        {
+            const LaidOut &line = lines_[static_cast<std::size_t>(shown)];
+            lyric_scroll_.target = std::max(0.0f, line.y + line.h * 0.5f - kSideH * kLyricAnchor);
+        }
+        lyric_scroll_.update(dt, context_.settings.reduced_motion ? 40.0f : 7.0f);
+    }
+
+    void update_lyrics_focus(const InputFrame &input, ui::Feedback &feedback)
+    {
+        const int count = static_cast<int>(lines_.size());
+        switch (input.nav)
+        {
+        case Direction::up:
+        case Direction::down:
+        {
+            const int step = input.nav == Direction::down ? 1 : -1;
+            int next = lyric_index_ + step;
+            while (next >= 0 && next < count && lines_[static_cast<std::size_t>(next)].rows.empty())
+                next += step; // over the gaps
+            if (next >= 0 && next < count)
+            {
+                lyric_index_ = next;
+                feedback.play(audio::Cue::focus, 1.0f, 0.4f);
+            }
+            else if (next >= count && !input.nav_repeat)
+                set_zone(Zone::scrubber, feedback);
+            else if (!input.nav_repeat)
+                refuse(feedback, 0.0f);
+            break;
+        }
+        case Direction::left:
+            set_zone(Zone::transport, feedback);
+            break;
+        case Direction::right:
+            if (!input.nav_repeat)
+                refuse(feedback, 1.0f);
+            break;
+        case Direction::none:
+            break;
+        }
+        if (input.is_pressed(Action::confirm) && lyrics_ && lyrics_->synced && lyric_index_ < count)
+            seek(static_cast<float>(lyrics_->lines[static_cast<std::size_t>(lyric_index_)].at_ms) / 1000.0f - position_,
+                 false, feedback);
+        if (input.is_pressed(Action::back))
+        {
+            zone_ = Zone::transport;
+            feedback.play(audio::Cue::back);
+        }
     }
 
     // ---- drawing ----
-
-    void draw_header(gfx::DrawList &list, const Model &model) const
-    {
-        const Layout l = layout();
-        const ui::Fonts &fonts = context_.fonts;
-        const float in = appear(0);
-        list.push_opacity(in);
-        const float y = 116.0f - slide(in, 12.0f);
-        const float w = ui::text(list, fonts.display, "Playing on " + model.device_name, l.x, y, 32, kWhite);
-        constexpr const char *kKbps[] = {"96 kbps", "160 kbps", "320 kbps"};
-        const int quality = std::clamp(context_.settings.quality, 0, 2);
-        ui::text(list, fonts.regular, kKbps[quality], l.x + w + 24, y, 22, kWhite.with_alpha(0.6f));
-        list.pop_opacity();
-    }
 
     // A cover made from the album's palette and name, until real artwork is
     // decoded: a soft gradient, two orbits and the name at the foot.
@@ -713,20 +751,14 @@ class NowPlaying final : public Screen
 
     void draw_artwork(gfx::DrawList &list) const
     {
-        const Layout l = layout();
         const bool reduced = context_.settings.reduced_motion;
         const float in = appear(1);
         const float live = play_.value;
-        const float pulse = glow_.value;
-        Rect art{l.x, kArtY, kArt, kArt};
+        Rect art = art_rect();
         art.x -= slide(in, 36.0f);
-        const float scale =
-            tween::lerp(kPausedScale, 1.0f, live) + (reduced ? 0.0f : 0.008f * pulse);
+        const float scale = tween::lerp(kPausedScale, 1.0f, live);
         list.push_opacity(in);
         list.push_transform(scale, art.cx(), art.cy(), 0, 0);
-        const float lit = (0.14f + 0.36f * pulse) * (0.3f + 0.7f * live);
-        list.glow(art.inset(-4), kArtRadius + 4, 90.0f + 60.0f * pulse,
-                  gfx::mix(accent_.value(), body_.value(), 0.25f).with_alpha(lit));
         if (swap_.running)
         {
             const float t = swap_.progress();
@@ -748,41 +780,29 @@ class NowPlaying final : public Screen
 
     void draw_track_text(gfx::DrawList &list, const Shown &track, float alpha, float dx) const
     {
-        const Layout l = layout();
         if (alpha <= 0.01f)
             return;
         const ui::Fonts &fonts = context_.fonts;
-        const float x = l.column_x + dx;
+        // Under the cover: from its left edge beside a side view, centred when alone.
+        const Rect art = art_rect();
+        const float q = side_.value;
+        const float y = art.y + art.h;
         list.push_opacity(alpha);
+        const auto line = [&](const ui::FontRef &font, const std::string &text, float baseline, float size, float ink) {
+            const std::string fitted = font.font->fit(text, size, kTextW);
+            const float centred = style::kCentreX - font.measure(fitted, size) * 0.5f;
+            ui::text(list, font, fitted, tween::lerp(centred, art.x, q) + dx, y + baseline, size, kWhite.with_alpha(ink));
+        };
         // A long title first drops a size, then takes an ellipsis.
-        const float size = fonts.display.measure(track.title, 76) <= l.column_w ? 76.0f : 60.0f;
-        ui::text(list, fonts.display, fonts.display.font->fit(track.title, size, l.column_w), x - 3,
-                 306, size, kWhite);
-        ui::text(list, fonts.semibold, fonts.semibold.font->fit(track.artist, 30, l.column_w), x, 356,
-                 30, kWhite.with_alpha(0.92f));
-        ui::text(list, fonts.regular, fonts.regular.font->fit(track.album, 24, l.column_w), x, 396,
-                 24, kWhite.with_alpha(0.62f));
+        line(fonts.semibold, track.title, 70, fonts.semibold.measure(track.title, 48) <= kTextW ? 48.0f : 38.0f, 1.0f);
+        line(fonts.regular, track.artist, 116, 30, 0.75f);
         list.pop_opacity();
     }
 
     void draw_info(gfx::DrawList &list) const
     {
-        const Layout l = layout();
-        const ui::Fonts &fonts = context_.fonts;
         const float in = appear(2);
-        const float live = play_.value;
-        const Color accent = gfx::mix(accent_.value(), kWhite, 0.3f);
         list.push_opacity(in);
-        const float enter = slide(in, 30.0f);
-        const float label_y = 206.0f;
-        const float x = l.column_x + enter;
-        if (live > 0.01f)
-            ui::text(list, fonts.semibold, "NOW PLAYING", x, label_y + 8.0f * (1.0f - live), 18,
-                     accent.with_alpha(live), gfx::Align::left, 4.0f);
-        if (live < 0.99f)
-            ui::text(list, fonts.semibold, "PAUSED", x, label_y - 8.0f * live, 18,
-                     kWhite.with_alpha(0.7f * (1.0f - live)), gfx::Align::left, 4.0f);
-
         if (swap_.running)
         {
             const float t = swap_.progress();
@@ -796,60 +816,26 @@ class NowPlaying final : public Screen
         }
         else
         {
-            draw_track_text(list, current_, 1.0f, enter);
-        }
-        list.pop_opacity();
-    }
-
-    void draw_visualizer(gfx::DrawList &list) const
-    {
-        const Layout l = layout();
-        const float in = appear(3);
-        const Color top = gfx::mix(accent_.value(), kWhite, 0.4f);
-        const Color bottom = gfx::mix(body_.value(), accent_.value(), 0.45f);
-        const float width = l.column_w / static_cast<float>(kBars) * 0.56f;
-        const float pitch = (l.column_w - width) / static_cast<float>(kBars - 1);
-        list.push_opacity(in);
-        for (int i = 0; i < kBars; ++i)
-        {
-            const float grow = tween::stagger(age_, i, 0.012f, 0.5f);
-            const float level = levels_[static_cast<std::size_t>(i)] * grow;
-            const float h = width + level * (kBarsHeight - width);
-            const float x = l.column_x + static_cast<float>(i) * pitch;
-            const Color tip = gfx::mix(bottom, top, 0.35f + 0.65f * level);
-            list.gradient_rect({x, kBarsBase - h, width, h}, width * 0.5f, tip, bottom);
-            const float mirror = width + (h - width) * 0.42f;
-            list.gradient_rect({x, kBarsBase + 8.0f, width, mirror}, width * 0.5f,
-                               bottom.with_alpha(0.3f), bottom.with_alpha(0.0f));
-            const float peak = peaks_[static_cast<std::size_t>(i)] * grow;
-            const float lifted = peak - level;
-            if (lifted > 0.02f)
-            {
-                const float y = kBarsBase - width - peak * (kBarsHeight - width) - 8.0f;
-                list.rounded_rect(
-                    {x, y, width, 3.0f}, 1.5f,
-                    top.with_alpha(tween::clamp01(lifted * 8.0f) * 0.55f * play_.value));
-            }
+            draw_track_text(list, current_, 1.0f, slide(in, 30.0f));
         }
         list.pop_opacity();
     }
 
     void draw_scrubber(gfx::DrawList &list) const
     {
-        const Layout l = layout();
         const ui::Fonts &fonts = context_.fonts;
         const float in = appear(4);
         const float focus = scrub_focus_.value;
-        const float thumb = l.x + tween::clamp01(shown_.value) * l.w;
+        const float thumb = kMargin + tween::clamp01(shown_.value) * kScrubW;
         const Color accent = gfx::mix(accent_.value(), kWhite, 0.25f);
         char text[16];
         list.push_opacity(in);
         const float y = kScrubY + slide(in, 24.0f);
         // The track thickens when the scrubber has the focus...
         const float thick = 8.0f + 4.0f * focus;
-        const Rect bar{l.x, y - thick * 0.5f, l.w, thick};
+        const Rect bar{kMargin, y - thick * 0.5f, kScrubW, thick};
         list.rounded_rect(bar, thick * 0.5f, kWhite.with_alpha(0.16f + 0.06f * focus));
-        const float filled = std::max(thick, thumb - l.x);
+        const float filled = std::max(thick, thumb - kMargin);
         list.glow({bar.x, bar.y, filled, bar.h}, thick * 0.5f, 10.0f + 8.0f * focus,
                   accent.with_alpha(0.22f + 0.2f * focus));
         list.gradient_rect_h({bar.x, bar.y, filled, bar.h}, thick * 0.5f, gfx::mix(body_.value(), accent, 0.5f),
@@ -860,14 +846,14 @@ class NowPlaying final : public Screen
                     Color::rgb(0x000000, 0.45f));
         list.circle(thumb, y, radius, kWhite);
         style::format_time(text, sizeof(text), position_);
-        ui::text(list, fonts.mono, text, l.x, y + 46, 22, kWhite.with_alpha(0.86f));
+        ui::text(list, fonts.mono, text, kMargin, y + 46, 22, kWhite.with_alpha(0.86f));
         style::format_time(text, sizeof(text), duration_);
-        ui::text(list, fonts.mono, text, l.x + l.w, y + 46, 22, kWhite.with_alpha(0.6f), gfx::Align::right);
+        ui::text(list, fonts.mono, text, kMargin + kScrubW, y + 46, 22, kWhite.with_alpha(0.6f), gfx::Align::right);
         // While seeking, the time rides above the thumb.
         const float bubble = tween::clamp01(bubble_.value);
         if (bubble > 0.01f)
         {
-            const float cx = std::clamp(thumb, l.x + 44.0f, l.x + l.w - 44.0f);
+            const float cx = std::clamp(thumb, kMargin + 44.0f, kMargin + kScrubW - 44.0f);
             const Rect pill{cx - 44, y - 66 + 8.0f * (1.0f - bubble), 88, 36};
             list.push_opacity(bubble);
             list.shadow({pill.x, pill.y + 6, pill.w, pill.h}, 18, 14, Color::rgb(0x000000, 0.4f));
@@ -887,22 +873,16 @@ class NowPlaying final : public Screen
 
     void draw_transport(gfx::DrawList &list) const
     {
-        const Layout l = layout();
         const float in = appear(5);
-        const Color accent = gfx::mix(accent_.value(), kWhite, 0.3f);
         list.push_opacity(in);
         const float y = kTransportY + slide(in, 28.0f);
         for (int i = 0; i < kControls; ++i)
         {
-            const float cx = l.cx + kControlOffset[i];
+            const float cx = style::kCentreX + kControlOffset[i];
             const bool focused = i == button_;
             list.push_transform(1.0f - 0.08f * press_[i].value, cx, y, 0, 0);
             if (i == kPlay)
             {
-                const float live = play_.value;
-                list.glow({cx - kPlayRadius, y - kPlayRadius, kPlayRadius * 2, kPlayRadius * 2},
-                          kPlayRadius, 22.0f + 14.0f * glow_.value,
-                          accent.with_alpha(0.2f + 0.3f * glow_.value * live));
                 list.shadow(
                     {cx - kPlayRadius, y - kPlayRadius + 8, kPlayRadius * 2, kPlayRadius * 2},
                     kPlayRadius, 18, Color::rgb(0x000000, 0.4f));
@@ -937,14 +917,13 @@ class NowPlaying final : public Screen
 
     void draw_focus_ring(gfx::DrawList &list, bool light) const
     {
-        const Layout l = layout();
-        const float alpha = appear(5);
+        const float alpha = appear(5) * (1.0f - queue_focus_.value); // the side view shows its own
         if (alpha <= 0.01f)
             return;
         const Rect ring = ring_.value();
         const bool sideways = nudge_direction_ != 0.0f;
         const float cx =
-            l.cx + ring.x +
+            style::kCentreX + ring.x +
             (sideways ? ui::shake(nudge_.value, clock_, 12.0f) * nudge_direction_ : 0.0f);
         const float cy = ring.y + slide(appear(5), 28.0f);
         const float radius = ring.w * 0.5f;
@@ -962,110 +941,149 @@ class NowPlaying final : public Screen
         list.pop_opacity();
     }
 
-    // The three bars that mark the playing row: they read three bars of
-    // the big visualizer, so the whole screen moves to one beat.
+    // The three bars that mark the playing row: "this one", not a picture of the sound.
     void draw_equalizer(gfx::DrawList &list, float cx, float cy, Color color) const
     {
-        constexpr int kSource[3] = {2, 9, 17};
         for (int i = 0; i < 3; ++i)
         {
-            const float h = 5.0f + 17.0f * levels_[static_cast<std::size_t>(kSource[i])];
-            list.rounded_rect({cx - 10.0f + static_cast<float>(i) * 8.0f, cy + 10.0f - h, 5, h}, 2.5f, color);
+            const float fi = static_cast<float>(i);
+            const float wave = 0.5f + 0.5f * std::sin(drift_ * (5.0f + 1.3f * fi) + fi * 2.1f);
+            const float h = 5.0f + 17.0f * play_.value * (0.25f + 0.75f * wave);
+            list.rounded_rect({cx - 10.0f + fi * 8.0f, cy + 10.0f - h, 5, h}, 2.5f, color);
         }
     }
 
-    void draw_queue(gfx::DrawList &list, std::uint32_t glass) const
+    void draw_side(gfx::DrawList &list) const
     {
-        if (!queue_ptr_)
+        const float shown = tween::clamp01(side_.value * 1.6f - 0.6f) * appear(3);
+        if (shown <= 0.01f)
             return;
+        // One fades out before the other comes in.
+        const float lyrics = tween::clamp01(lyrics_in_.value * 2.0f - 1.0f);
+        const float queue = tween::clamp01(1.0f - lyrics_in_.value * 2.0f);
+        const float x = kSideX + (context_.settings.reduced_motion ? 0.0f : 80.0f * (1.0f - side_.value));
+        const ui::Fonts &fonts = context_.fonts;
+        list.push_opacity(shown);
+        if (queue > 0.01f && queue_ptr_)
+        {
+            list.push_opacity(queue);
+            ui::text(list, fonts.semibold, "Up next", x, kSideTitleY, 30, kWhite);
+            draw_queue(list, x);
+            list.pop_opacity();
+        }
+        if (lyrics > 0.01f)
+        {
+            list.push_opacity(lyrics);
+            ui::text(list, fonts.semibold, "Lyrics", x, kSideTitleY, 30, kWhite);
+            draw_lyrics(list, x);
+            list.pop_opacity();
+        }
+        list.pop_opacity();
+    }
+
+    // How visible something at y..y+h is: lists fade out at their ends instead of being cut.
+    static float edge_fade(float y, float h)
+    {
+        constexpr float kFade = 56.0f;
+        return tween::clamp01((y + h * 0.5f - kSideY) / kFade + 0.35f) *
+               tween::clamp01((kSideY + kSideH - (y + h * 0.5f)) / kFade + 0.35f);
+    }
+
+    void draw_lyrics(gfx::DrawList &list, float x) const
+    {
+        const ui::Fonts &fonts = context_.fonts;
+        if (!lyrics_ || lyrics_->loading)
+        {
+            const float breathe = 0.05f + 0.05f * ui::breathe(clock_);
+            constexpr float kWidths[] = {0.7f, 0.5f, 0.8f, 0.6f};
+            for (int i = 0; i < 4; ++i)
+                list.rounded_rect({x, kSideY + 40.0f + static_cast<float>(i) * 80.0f, kSideW * kWidths[i], 34}, 10,
+                                  kWhite.with_alpha(breathe));
+            return;
+        }
+        if (lines_.empty())
+        {
+            ui::text(list, fonts.semibold, lyrics_->failed ? "Couldn't load the lyrics" : "No lyrics for this song", x, kSideY + 90, kLyricSize, kWhite.with_alpha(0.6f));
+            return;
+        }
+        const bool choosing = zone_ == Zone::side && lyrics_->synced;
+        list.push_clip({x - 24, kSideY - 10, kSideW + 48, kSideH + 20});
+        for (std::size_t i = 0; i < lines_.size(); ++i)
+        {
+            const LaidOut &line = lines_[i];
+            const float y = kSideY + line.y - lyric_scroll_.value;
+            const float fade = edge_fade(y, line.h);
+            if (fade <= 0.01f || y > kSideY + kSideH)
+                continue;
+            const int index = static_cast<int>(i);
+            const float ink = !lyrics_->synced ? 0.9f : index == sung_ ? 1.0f : index < sung_ ? 0.34f : 0.5f;
+            if (choosing && index == lyric_index_)
+                style::focus_plate(list, {x - 20, y - 8, kSideW + 20, line.h + 12}, 16, queue_focus_.value * fade);
+            for (std::size_t row = 0; row < line.rows.size(); ++row)
+                ui::text(list, fonts.semibold, line.rows[row], x, y + 42.0f + kLyricLine * static_cast<float>(row),
+                         kLyricSize, kWhite.with_alpha(ink * fade));
+            if (line.rows.empty() && index == sung_) // only music: three dots, breathing
+                for (int dot = 0; dot < 3; ++dot)
+                    list.circle(x + 10.0f + 30.0f * static_cast<float>(dot), y + 28.0f, 7.0f,
+                                kWhite.with_alpha(fade * (0.4f + 0.6f * ui::breathe(clock_ - 0.25f * static_cast<float>(dot)))));
+        }
+        list.pop_clip();
+    }
+
+    void draw_queue(gfx::DrawList &list, float x) const
+    {
         const Queue &queue = *queue_ptr_;
         const ui::Fonts &fonts = context_.fonts;
-        const float in = appear(6);
-        const float open = queue_.value * (context_.settings.reduced_motion ? 1.0f : in);
         const Color accent = gfx::mix(accent_.value(), kWhite, 0.3f);
-        // The panel slides in from beyond the right edge.
-        const Rect panel{kQueueX + (1.0f - open) * (kQueueW + kMargin + 60.0f), kQueueY, kQueueW, kQueueH};
-        list.push_opacity(tween::clamp01(queue_.value * 1.5f) * in);
-        list.shadow({panel.x, panel.y + 20, panel.w, panel.h}, kQueueRadius, 56, Color::rgb(0x000000, 0.42f));
-        // Frosted glass: the blurred screen, a tint in the album's dark tone,
-        // then a hairline of light.
-        list.glass(glass, panel, kQueueRadius, kWhite);
-        list.rounded_rect(panel, kQueueRadius, gfx::mix(palette_[0].value(), Color::rgb(0x0b0d16), 0.4f).with_alpha(0.5f));
-        list.bordered_rect(panel, kQueueRadius, kClear, 1.5f, kWhite.with_alpha(0.2f));
-
-        ui::text(list, fonts.semibold, "QUEUE", panel.x + 32, panel.y + 56, 18, accent, gfx::Align::left, 4.0f);
-        const int after = static_cast<int>(queue.tracks.size()) - 1 - queue.playing;
-        const std::string count = after > 0 ? std::to_string(after) + (after >= 50 ? "+ up next" : " up next")
-                                            : std::string("Last track");
-        ui::text(list, fonts.regular, count, panel.x + panel.w - 32, panel.y + 56, 20, kWhite.with_alpha(0.6f),
-                 gfx::Align::right);
-        list.rounded_rect({panel.x + 32, panel.y + 84, panel.w - 64, 1.5f}, 0.75f, kWhite.with_alpha(0.12f));
-
-        const float top = panel.y + kQueueListTop - 20.0f;
-        const float view = queue_view_height() + 20.0f;
-        const float origin = panel.y + kQueueListTop - queue_scroll_.offset();
-        list.push_clip({panel.x, top, panel.w, view});
-
-        // The highlight springs between rows while the queue has the focus;
-        // the playing row keeps a faint plate of its own.
-        const float inset = 14.0f;
-        const float focus = queue_focus_.value;
-        if (queue.playing >= 0)
-            list.rounded_rect({panel.x + inset, origin + static_cast<float>(queue.playing) * kQueueRow + 3,
-                               panel.w - 2 * inset, kQueueRow - 6},
-                              18, kWhite.with_alpha(0.07f));
-        if (focus > 0.01f)
+        const float origin = kSideY - queue_scroll_.offset();
+        list.push_clip({x - 24, kSideY - 6, kSideW + 48, kSideH + 12});
+        if (side() == Side::queue)
         {
-            Rect row{panel.x + inset, origin + queue_row_.value * kQueueRow + 3, panel.w - 2 * inset, kQueueRow - 6};
+            Rect row{x - 16, origin + queue_row_.value * kQueueRow + 2, kSideW + 16, kQueueRow - 4};
             row.y += ui::shake(nudge_.value, clock_, 7.0f, 9.0f) * (nudge_direction_ == 0.0f ? 1.0f : 0.0f);
-            list.glow(row, 18, 14, accent.with_alpha(0.22f * focus));
-            list.rounded_rect(row, 18, kWhite.with_alpha(0.16f * focus));
-            list.bordered_rect(row, 18, kClear, 2.5f, kWhite.with_alpha(focus));
+            style::focus_plate(list, row, 16, queue_focus_.value);
         }
-
         for (int i = 0; i < static_cast<int>(queue.tracks.size()); ++i)
         {
             const float y = origin + static_cast<float>(i) * kQueueRow;
-            // Rows fade under the edges of the list instead of being cut.
-            const float alpha = tween::clamp01((y - top + 24.0f) / 36.0f) *
-                                tween::clamp01((top + view - (y + kQueueRow) + 24.0f) / 36.0f);
-            if (alpha <= 0.01f)
+            if (y + kQueueRow < kSideY || y > kSideY + kSideH)
                 continue;
             const TrackRow &track = queue.tracks[static_cast<std::size_t>(i)];
             const bool current = i == queue.playing;
-            const bool focused = zone_ == Zone::queue && i == queue_row_index_;
             const float cy = y + kQueueRow * 0.5f;
-            list.push_opacity(alpha);
-            if (current)
-                draw_equalizer(list, panel.x + 46, cy, accent);
-            else
-                ui::text(list, fonts.mono, std::to_string(queue.first + i + 1), panel.x + 46, cy + 7, 18,
-                         kWhite.with_alpha(0.45f), gfx::Align::center);
-            const Rect thumb{panel.x + 72, cy - kQueueThumb * 0.5f, kQueueThumb, kQueueThumb};
+            list.push_opacity(edge_fade(y, kQueueRow) * (i < queue.playing ? 0.5f : 1.0f));
+            const Rect thumb{x, cy - kQueueThumb * 0.5f, kQueueThumb, kQueueThumb};
             const Art art = context_.art && !track.image.empty() ? context_.art(track.image) : Art{};
             if (art.texture)
                 list.image(art.texture, thumb, gfx::kFullUv, kWhite, 8);
             else
                 list.rounded_rect(thumb, 8, kWhite.with_alpha(0.08f));
-            const float tx = thumb.x + thumb.w + 16;
-            const float room = panel.x + panel.w - 30 - tx;
+            if (current)
+            {
+                list.rounded_rect(thumb, 8, Color::rgb(0x000000, 0.6f));
+                draw_equalizer(list, thumb.cx() + 0.5f, thumb.cy(), accent);
+            }
+            const float tx = thumb.x + thumb.w + 22;
+            const float right = x + kSideW - 20;
+            const float room = right - 110 - tx;
             if (track.title.empty())
             {
-                list.rounded_rect({tx, cy - 16, room * 0.6f, 13}, 6.5f, kWhite.with_alpha(0.08f));
-                list.rounded_rect({tx, cy + 6, room * 0.4f, 11}, 5.5f, kWhite.with_alpha(0.06f));
+                list.rounded_rect({tx, cy - 18, room * 0.5f, 15}, 7.5f, kWhite.with_alpha(0.08f));
+                list.rounded_rect({tx, cy + 8, room * 0.3f, 12}, 6.0f, kWhite.with_alpha(0.06f));
             }
             else
             {
-                const ui::FontRef &face = current ? fonts.semibold : fonts.regular;
-                ui::text(list, face, face.font->fit(track.title, 22, room), tx, cy - 2, 22,
-                         kWhite.with_alpha(current || focused ? 1.0f : 0.85f));
-                ui::text(list, fonts.regular, fonts.regular.font->fit(track.artists, 18, room), tx, cy + 22, 18,
-                         kWhite.with_alpha(0.55f));
+                char length[16];
+                style::format_time(length, sizeof(length), static_cast<float>(track.duration_ms) / 1000.0f);
+                ui::text(list, fonts.semibold, fonts.semibold.font->fit(track.title, 26, room), tx, cy - 3, 26,
+                         current ? accent : kWhite);
+                ui::text(list, fonts.regular, fonts.regular.font->fit(track.artists, 22, room), tx, cy + 25, 22,
+                         kWhite.with_alpha(0.65f));
+                ui::text(list, fonts.regular, length, right, cy + 8, 22, kWhite.with_alpha(0.65f), gfx::Align::right);
             }
             list.pop_opacity();
         }
         list.pop_clip();
-        list.pop_opacity();
     }
 
     void draw_hints(gfx::DrawList &list) const
@@ -1076,7 +1094,8 @@ class NowPlaying final : public Screen
         const ui::GlyphStyle glyphs = style::hint_style();
         constexpr const char *kLabels[kControls] = {"Previous", "Play", "Next"};
         const char *play = playing_ ? "Pause" : "Play";
-        const char *queue = queue_open_ ? "Hide queue" : "Show queue";
+        const Side after = next_side();
+        const char *square = after == Side::queue ? "Up next" : after == Side::lyrics ? "Lyrics" : "Cover only";
         list.push_opacity(appear(8));
         ui::Hint hints[6];
         int count = 0;
@@ -1092,14 +1111,16 @@ class NowPlaying final : public Screen
             hints[count++] = {ui::Button::l2, "Seek 15 s", ui::Button::r2};
             hints[count++] = {ui::Button::circle, "Back"};
             break;
-        case Zone::queue:
-            hints[count++] = {ui::Button::cross, "Play track"};
+        case Zone::side:
+            if (side() == Side::queue)
+                hints[count++] = {ui::Button::cross, "Play"};
+            else if (lyrics_ && lyrics_->synced)
+                hints[count++] = {ui::Button::cross, "Play from here"};
             hints[count++] = {ui::Button::circle, "Back"};
             break;
         }
+        hints[count++] = {ui::Button::square, square};
         hints[count++] = {ui::Button::options, "More"};
-        if (queue_ptr_)
-            hints[count++] = {ui::Button::square, queue};
         ui::draw_hints(list, fonts, glyphs, hints, count, 1824, true, style::hint_layout());
         list.pop_opacity();
     }
@@ -1121,7 +1142,7 @@ class NowPlaying final : public Screen
 
     // ---- queue and seeking ----
     const Queue *queue_ptr_ = nullptr; // this frame's model.queue
-    bool queue_open_ = true;
+    Side choice_ = Side::queue;
     int queue_row_index_ = 0;
     float seek_target_ = -1.0f;  // seconds; >= 0 while a seek is pending or on its way
     float seek_send_in_ = 0.0f;  // > 0: the seek is sent when this runs out
@@ -1129,15 +1150,25 @@ class NowPlaying final : public Screen
     float seek_hold_ = 0.0f;     // keeps the time bubble up after L2 / R2
     std::set<std::string> asked_; // queue rows whose details were asked for
 
+    // ---- lyrics ----
+    struct LaidOut // one line of the song
+    {
+        std::vector<std::string> rows; // as wrapped; none: only music
+        float y = 0.0f, h = 0.0f;      // from the first line's top
+    };
+    std::shared_ptr<const Lyrics> lyrics_; // the playing song's, if they are here
+    std::string lyrics_asked_;
+    std::vector<LaidOut> lines_;
+    int sung_ = -1;       // the line being sung
+    int lyric_index_ = 0; // the line with the focus
+    tween::Spring lyric_scroll_;
+    tween::Spring lyrics_in_; // 0: Up next shows, 1: the lyrics
+
     // ---- animation ----
     float age_ = 0.0f;
     float clock_ = 0.0f;
     float drift_ = 0.0f;
-    std::array<float, kBars> levels_{};
-    std::array<float, kBars> peaks_{};
-    float energy_ = 0.0f;
     tween::Spring art_in_; // the real cover fading in over the generated one
-    tween::Spring glow_;
     tween::Spring shown_;
     tween::Spring play_;
     tween::Spring morph_;
@@ -1149,7 +1180,7 @@ class NowPlaying final : public Screen
     ui::Pulse nudge_;
     float nudge_direction_ = 0.0f;
     ui::Pulse press_[kControls];
-    tween::Spring queue_;
+    tween::Spring side_; // 1: a side view is open
     tween::Spring scrub_focus_;
     tween::Spring queue_focus_;
     tween::Spring queue_row_;

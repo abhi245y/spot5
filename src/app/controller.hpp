@@ -63,6 +63,7 @@ struct Status
     std::shared_ptr<const screens::HomePage> home; // kept across reconnects
     std::shared_ptr<const screens::PlaylistPage> page;
     std::shared_ptr<const screens::Queue> queue;
+    std::shared_ptr<const screens::Lyrics> lyrics;
     std::shared_ptr<const screens::Library> library; // kept across reconnects
     bool library_loading = false;
     std::shared_ptr<const screens::ArtistPage> artist;

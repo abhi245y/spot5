@@ -346,7 +346,6 @@ class Playlist final : public Screen
         const float radius = page.card.round ? kCover.w * 0.5f : 28.0f;
         list.push_opacity(in);
         list.push_transform(1.0f + breathe - 0.03f * (1.0f - in), kCover.cx(), kCover.cy(), 0, 0);
-        list.glow(kCover.inset(40), radius, 110, accent().with_alpha(0.28f + 0.12f * breath_.value));
         list.shadow({kCover.x, kCover.y + 30, kCover.w, kCover.h}, radius, 50, Color::rgb(0x000000, 0.55f));
         const Art art = cover_art(page);
         if (art.texture)
@@ -370,11 +369,10 @@ class Playlist final : public Screen
         const std::size_t dot = subtitle.find(" \xC2\xB7 ");
         const std::string type = subtitle.substr(0, dot);
         const std::string owner = dot == std::string::npos ? std::string() : subtitle.substr(dot + 4);
-        ui::text(list, fonts.semibold, ui::upper(type), x, 196, 20, accent(), gfx::Align::left, 4.0f);
-        ui::text(list, fonts.display, fonts.display.font->fit(page.card.title, 64, kColumnW), x - 3, 270, 64,
+        ui::text(list, fonts.semibold, fonts.semibold.font->fit(page.card.title, 64, kColumnW), x - 3, 232, 64,
                  kWhite);
 
-        std::string line = owner;
+        std::string line = type + (owner.empty() ? "" : "  \xC2\xB7  " + owner);
         if (!page.loading && !page.tracks.empty())
         {
             std::uint64_t total = 0;
@@ -388,8 +386,8 @@ class Playlist final : public Screen
             if (all)
                 line += "  \xC2\xB7  " + length_text(total);
         }
-        ui::text(list, fonts.semibold, line, x, 320, 26, kWhite.with_alpha(0.85f));
-        ui::paragraph(list, fonts.regular, plain_text(page.card.description), x, 372, 24, kColumnW, 34,
+        ui::text(list, fonts.regular, line, x, 286, 26, kWhite.with_alpha(0.8f));
+        ui::paragraph(list, fonts.regular, plain_text(page.card.description), x, 342, 24, kColumnW, 34,
                       kWhite.with_alpha(0.72f), 2);
         list.pop_opacity();
     }
@@ -410,7 +408,6 @@ class Playlist final : public Screen
         list.push_opacity(in);
         // Spotify's green Play, then Shuffle.
         const Rect play = action_rect(0);
-        list.glow(play, play.h * 0.5f, 22, kGreen.with_alpha(0.35f));
         list.rounded_rect(play, play.h * 0.5f, kGreen);
         list.triangle({play.x + 38, play.cy() - 13, 24, 26}, kBlack, 0.0f, 1.5708f);
         ui::text(list, fonts.semibold, "Play", play.x + 80, play.cy() + 10, 28, kBlack);
@@ -458,9 +455,7 @@ class Playlist final : public Screen
         list.push_clip({kColumnX - 40, kListTop - 10, kColumnW + 80, kListBottom - kListTop + 20});
         if (zone_ == Zone::list)
         {
-            const Rect pill = pill_.value();
-            list.rounded_rect(pill, 18, kWhite.with_alpha(0.16f));
-            list.bordered_rect(pill, 18, Color::rgb(0x000000, 0.0f), 1.5f, kWhite.with_alpha(0.3f));
+            style::focus_plate(list, pill_.value(), 16, 1.0f);
         }
         const int first = std::max(0, static_cast<int>(scroll_.value) - 1);
         const int last = std::min(static_cast<int>(page.tracks.size()), first + visible_rows() + 3);
