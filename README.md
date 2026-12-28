@@ -5,65 +5,75 @@
 <h1 align="center">Spot5</h1>
 
 <p align="center">
-  An unofficial, native, standalone Spotify app for jailbroken PlayStation 5 consoles.<br>
-  Browse and play your music on the TV with the controller — no PSN, and no phone needed after the first login.
+  An unofficial Spotify app for jailbroken PlayStation 5 consoles. Not affiliated with Spotify or Sony.<br>
+  Play your music on the TV with the controller, and keep it playing while you play games.
+</p>
+
+<p align="center">
+  <b><a href="https://discord.gg/khgDKpG7tZ">Join our Discord</a></b> for early updates, test versions and faster help (shared with Dcord).
 </p>
 
 <p align="center">
   <img src="https://img.shields.io/badge/platform-PS5%20(homebrew)-1ed760" alt="Platform: PS5 homebrew">
-  <img src="https://img.shields.io/badge/output-native%204K-1ed760" alt="Native 4K">
+  <img src="https://img.shields.io/badge/firmware-up%20to%2014.42-1ed760" alt="Firmware up to 14.42">
   <img src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue" alt="License: GPL-3.0-or-later">
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/home.jpg" alt="Spot5 Home screen" width="900">
+  <img src="docs/screenshots/now-playing.jpg" alt="Spot5 Now Playing screen" width="900">
 </p>
 
 ---
 
 ## Features
 
-**Your music, on the TV**
-- **Home** — your personal shelves, mixes and recently played, with full-bleed artist artwork and morning/evening shelves in your time zone.
-- **Your Library** — playlists, albums and artists (Liked Songs pinned first), filterable and sortable.
-- **Playlist and album pages** — the full track list; play from any song, or shuffle.
-- **Artist pages** — wide header art, popular tracks, biography, albums and singles.
-- **Now Playing** — large artwork, a live visualiser, seeking with the D-pad and triggers, and the queue beside it.
+**Background play**
+- Music goes on in games, on the home screen, and also when you close Spot5 there. Turn it on in **Settings › Playback › Background play** (off by default). It needs the ELF loader on port 9021.
+- **Control Center card:** press the PS button and open Spot5's entry. Cover, play/pause, next, previous, volume and stop.
+- Works beside [Dcord](https://github.com/abhi245y/dcord), our Discord app for PS5.
+- Quitting from inside Spot5 (hold the touchpad, or **Settings › Quit**) stops the music.
 
-**Built for the couch**
-- A standalone app driven entirely by the controller, like any other app on the console.
-- Native 4K rendering (or 1440p / 1080p), designed for a controller from the ground up.
-- A mini player that follows you between screens and docks under the cover on playlist pages.
-- Streams at 96, 160 or 320 kbps; covers and Home are cached, so the app opens instantly.
-- Hold the touchpad for 3 seconds on any screen to quit; a reduced-motion mode calms every animation.
-- Registers as a media app on the console's home screen.
+**Your music**
+- **Home**, **Your Library**, playlist, album and artist pages.
+- **Search** for songs, artists, albums and playlists, with recent searches.
+- **Now Playing** with the queue, seeking and repeat for the whole list.
+- **Lyrics** in time with the song. Choose a line to jump there. Off by default.
+- **Canvas:** the short looping video some songs have, in the cover's place. Off by default.
+- **Song menu** on any song: song radio, go to album or artist, details.
+- Names in many scripts, including Japanese, Chinese, Korean, Thai, Arabic, Hebrew and Indian scripts.
 
-**Sign in once, then forget the phone**
-- The first time, [sign in](#signing-in) from the Spotify app on your phone, or with a code on Spotify's own page. Spot5 keeps the login and signs in by itself from then on.
-
-**Spotify Connect as a bonus**
-- Spot5 also appears as a speaker in Spotify on your phone, tablet or computer, so you can start or control music from there when you like.
+**Easy to use**
+- Everything works with the controller. No PSN.
+- [Sign in](#signing-in) once, from the Spotify app on your phone or with a code. Spot5 remembers you.
+- Spot5 also shows up as a speaker in Spotify on your phone, tablet or computer.
+- Streams at 96, 160 or 320 kbps.
 
 ## Screenshots
 
 | | |
 |:---:|:---:|
-| <img src="docs/screenshots/launch.jpg" alt="Launch screen"> | <img src="docs/screenshots/pairing.jpg" alt="Pairing with a phone"> |
-| Launch | First-time pairing |
-| <img src="docs/screenshots/playlist.jpg" alt="Playlist page"> | <img src="docs/screenshots/now-playing.jpg" alt="Now Playing"> |
-| Playlist page | Now Playing with the queue |
-| <img src="docs/screenshots/library.jpg" alt="Your Library"> | <img src="docs/screenshots/artist.jpg" alt="Artist page"> |
-| Your Library | Artist page |
-| <img src="docs/screenshots/settings.jpg" alt="Settings"> | <img src="docs/screenshots/home.jpg" alt="Home"> |
-| Settings | Home |
+| <img src="docs/screenshots/control-center.jpg" alt="Control Center card"> | <img src="docs/screenshots/lyrics.jpg" alt="Lyrics"> |
+| Control Center card | Lyrics |
+| <img src="docs/screenshots/canvas.jpg" alt="Canvas"> | <img src="docs/screenshots/home.jpg" alt="Home"> |
+| Canvas | Home |
+| <img src="docs/screenshots/search.jpg" alt="Search"> | <img src="docs/screenshots/library.jpg" alt="Your Library"> |
+| Search | Your Library |
+| <img src="docs/screenshots/playlist.jpg" alt="Playlist page"> | <img src="docs/screenshots/artist.jpg" alt="Artist page"> |
+| Playlist page | Artist page |
+| <img src="docs/screenshots/song-menu.jpg" alt="Song menu"> | <img src="docs/screenshots/sign-in.jpg" alt="First sign-in"> |
+| Song menu | First sign-in |
+| <img src="docs/screenshots/settings.jpg" alt="Settings"> | <img src="docs/screenshots/now-playing.jpg" alt="Now Playing"> |
+| Settings | Now Playing |
+
+The songs, covers and names in these pictures are made up, except in the Control Center picture: "Sneaky Snitch" by Kevin MacLeod.
 
 ## Requirements
 
-- A jailbroken PS5 that can run homebrew apps (tested on firmware 13.00), with:
+- A jailbroken PS5 that runs homebrew apps, firmware up to 14.42. Tested on 13.00 and 14.42; other versions are expected to work, and reports are welcome. You also need:
   - a homebrew launcher that registers apps from `/data/homebrew` (for example etaHEN or ShadowMountPlus);
-  - an ELF loader listening on port **9021** — Spot5 uses it to start its small pairing helper when you sign in from the Spotify app;
+  - an ELF loader listening on port **9021**, for Background play and for signing in from the Spotify app;
   - FTP access to the console, to copy the app across.
-- A **Spotify Premium** account.
+- A **Spotify Premium** account. Free accounts do not work.
 - To sign in: a phone or computer with the Spotify app on the **same network** as the PS5, or any phone or computer with a web browser ([sign in with a code](#signing-in)).
 
 ## Installation
@@ -98,7 +108,8 @@ Spot5 needs no configuration file. To override the Spotify client ID it uses, pl
 Spot5 writes a log. Fetch it from the console over FTP:
 
 - `/data/homebrew/PPSA99061/logs/app.log` — the run before the current one: start Spot5 once more after a problem, then fetch it;
-- `/mnt/sandbox/PPSA99061_000/download0/spt/app.log` — the current run, only while Spot5 is open.
+- `/mnt/sandbox/PPSA99061_000/download0/spt/app.log` — the current run, only while Spot5 is open;
+- `/data/spot5/logs/` — Background play (`core.log`, `shell-worker.log`, `shell-loader.log`). Attach these too if the problem is with Background play or the card.
 
 Open an [issue](../../issues) and attach the log of the run with the problem, with your firmware version, the homebrew launcher and ELF loader you use, the Spot5 version (Settings › About) and the message on screen. The log holds no password or login, but it does name your Spotify user, the console's name and the songs you played: remove what you would rather not post.
 
@@ -110,69 +121,56 @@ Open an [issue](../../issues) and attach the log of the run with the problem, wi
 | Anywhere | Touchpad (hold 3 s) | Quit Spot5 |
 | Anywhere | L3 (press the left stick) | Play / pause |
 | Any song | Options | Song menu: song radio, go to album or artist, details |
-| Home, Library | L1 / R1 | Switch between Home and Your Library |
+| Home, Library, Search | L1 / R1 | Move between Home, Your Library and Search |
 | Home, Library | R3 | Refresh |
-| Home, Library, pages | △ | Open Now Playing |
+| Home, Library, Search, pages | △ | Open Now Playing |
 | Your Library | L2 / R2, □ | Filter, sort |
 | Playlist page | ✕ / L1, R1 | Play from the selected song / scroll a page |
-| Now Playing | ✕ | Play / pause |
-| Now Playing | ← / →, L2 / R2 | Seek 5 s, 15 s |
-| Now Playing | □ | Show / hide the queue |
+| Now Playing | ✕ | Press the selected button: previous, play / pause, next, repeat the list |
+| Now Playing, progress bar | ← / → | Seek 5 s |
+| Now Playing | L2 / R2 | Seek 15 s |
+| Now Playing | □ | Switch between Up next, Lyrics and cover only |
+| Now Playing, timed lyrics | ✕ | Jump to the selected line |
 | Settings | L2 / R2 | Previous / next category |
 | Everywhere | ◯ | Back |
 | Playlist, album, artist pages | ◯ (hold) | Straight to Home |
 
 ### Settings
 
-- **Playback** — audio quality, volume, and whether your phone's volume buttons control the console.
-- **Device** — the name shown in Spotify's device list, and the time zone for Home (automatic from the console, or chosen from a list).
-- **Account** — who is signed in, and *Forget this login*.
-- **Display** — resolution (1080p, 1440p, 4K) and reduce motion.
+- **Playback** — audio quality, volume, whether your phone's volume buttons control the console, **Background play** (off by default; switching stops the song), **Control Center card** (on by default, used with Background play) and **Lyrics** (off by default).
+- **Device** — the name shown in Spotify's device list, and the time zone for Home.
+- **Account** — who is signed in, *Forget this login*, and *Song note* (off by default; a note of the current song for other apps on the console).
+- **Display** — resolution (1080p, 1440p, 4K), reduce motion, **Canvas** (off by default; also off while Reduce motion is on) and how the song menu opens.
 - **About** — version details, *Clear cache* and *Reset all settings*.
+- **Quit** — stop the music and close Spot5.
+
+Lyrics come from [LRCLIB](https://lrclib.net) and Lastwave Lyrics. When Lyrics is on, LRCLIB gets the song's title, artist, album and length; Lastwave Lyrics gets the same without the album.
 
 ## Known limitations
 
-- Music stops when you start a game: the console suspends media apps while a game runs.
-- Spotify DJ can't be played from the console yet.
-- Names can be shown in Latin, Greek, Cyrillic, Malayalam, Devanagari (Hindi, Marathi), Tamil, Telugu, Kannada, Bengali, Arabic and Hebrew, and, using the PS5's own fonts, Japanese, Chinese, Korean and Thai. Other scripts, and emoji, show `?`. Chinese titles can mix two letter styles.
+- With Background play off, music stops when you start a game.
+- Spotify DJ can't be played.
+- Some consoles had no sound. This should be fixed in 1.2.0; if you still see **No sound output** or hear nothing, please tell us.
+- Emoji, and scripts Spot5 has no letters for, show `?`. Chinese titles can mix two letter styles.
+
+## In the works
+
+- Add songs to Liked Songs and to your playlists
+- More than one Spotify account on one console
+- Quieter music during a Dcord call
 
 ## Roadmap
 
-Spot5 grows in small releases, each tested on a console before it ships. The order puts groundwork first (speed and the shared song menu many later features build on), then the biggest everyday gaps, then the showpieces.
+Spot5 grows in small releases.
 
-### v1.0.0 — first release ✅
-A standalone app in native 4K: Home, Your Library, playlist, album and artist pages, Now Playing with queue and scrubber, settings and hold-to-quit; one-time login from your phone, and Spotify Connect.
-
-### v1.1.0 — Polish and speed ✅
-- [x] Button hints drawn in Spot5's own style on every screen
-- [x] Faster artwork: smarter cover fetching, caching and decoding
-- [x] Accented, Greek, Cyrillic and Malayalam letters in titles and names, with Malayalam's joined letters drawn correctly
-
-### v1.2 — The song menu
-- [ ] An options menu for any song — from playlists, albums, artist pages, the queue and Now Playing
-- [ ] Go to the song's album or artist
-- [ ] Add to Liked Songs, or to one of your playlists
-- [ ] Start a song radio
-- [ ] Song details (album, release date, credits), with links between song, album and artist pages
-
-### v1.3 — Search
-- [ ] Search songs, artists, albums and playlists with the on-screen keyboard
-- [ ] Recent searches and quick results while you type
-
-### v1.4 — Profiles and accounts
-- [ ] Your profile picture across the app
-- [ ] More than one Spotify account on one console, switchable from Settings
-
-### v1.5 — Lyrics
-- [ ] Time-synced lyrics on Now Playing
-
-### v1.6 — Canvas
-- [ ] The short looping videos some songs show, behind Now Playing
+- ✅ **v1.0.0** — first release: Home, Your Library, playlist, album and artist pages, Now Playing, Settings, sign-in from your phone, Spotify Connect.
+- ✅ **v1.1.0** — faster artwork, names in more languages, button hints.
+- ✅ **v1.2.0** — Background play with the Control Center card, sign-in with a code, Search, Lyrics, Canvas, song menu, repeat.
 
 ## Releases and branches
 
 - `main` always holds the latest tested code; every release is a tag on it (`v1.0.0`, `v1.1.0`, ...) with a [GitHub Release](../../releases) carrying the ready-to-install `PPSA99061.zip`.
-- Each roadmap item is built on its own `feature/<name>` branch and merged into `main` through a pull request once it works on a console.
+- Each new feature is built on its own `feature/<name>` branch and merged into `main` through a pull request once it works on a console.
 - Version numbers follow [Semantic Versioning](https://semver.org/): new features raise the minor number, fixes the patch number. The console shows the same version in Settings › About.
 
 ## Building from source
@@ -184,7 +182,7 @@ Spot5 builds on Linux (or WSL) and fetches its PS5 toolchain itself.
 ```sh
 git clone <this repository> spot5
 cd spot5
-make                                   # SDKs, dependencies, app and pairing helper
+make                                   # SDKs, dependencies, app and payloads
 make deploy PS5_HOST=192.168.1.2       # copy to /data/homebrew/PPSA99061 over FTP
 ```
 
@@ -198,9 +196,10 @@ The first `make` downloads the pinned [PS5 payload SDK](https://github.com/ps5-p
 |---|---|
 | `src/app/` | App start-up, the controller thread, configuration and settings |
 | `src/service/` | The Spotify side: session, Home, Library, pages, covers and pairing |
-| `src/screens/` | Every screen: launch, Home, Library, playlist, artist, Now Playing, Settings |
+| `src/screens/` | Every screen: launch, Home, Library, Search, playlist, artist, Now Playing, Settings |
 | `src/ui/`, `src/gfx/`, `src/audio/` | The UI kit, renderer and audio output |
-| `helper/` | The pairing helper, started through the ELF loader during first-time pairing |
+| `helper/` | Payloads started through the ELF loader: the pairing helper and the Background play core |
+| `shell/` | The Background play part inside SceShellUI: sound output and the Control Center card (see `shell/README.md`) |
 | `third_party/cspot/` | The cspot and bell sources Spot5 is built on (see `VERSION`) |
 | `assets/`, `sce_sys/` | Fonts, logo, certificates, icon and the app's `param.json` |
 | `tools/` | Build, deploy, preview and icon scripts |

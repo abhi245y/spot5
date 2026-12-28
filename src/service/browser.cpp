@@ -617,12 +617,6 @@ void Browser::work(Job job)
             lyrics->failed = true;
             lyrics_ = std::move(lyrics);
         }
-        else if (job.kind == Job::Kind::canvas)
-        {
-            auto none = std::make_shared<screens::Canvas>();
-            none->uri = job.uri;
-            canvas_ = std::move(none);
-        }
         else if (job.kind == Job::Kind::search)
         {
             auto page = std::make_shared<screens::SearchPage>();
@@ -864,6 +858,8 @@ void Browser::fetch_canvas(const std::string &uri)
     pb::put_bytes_field(song, 1, uri);
     pb::put_bytes_field(request, 1, song);
     const Reply reply = call(*keys_, "canvaz-cache/v0/canvases", "application/protobuf", &request);
+    if (reply.status != 200 && reply.status != 404)
+        return; // no answer: the screen asks again after a while
     std::string url;
     pb::Reader reader(reply.status == 200 ? std::string_view(reply.body) : std::string_view());
     for (pb::Field field; url.empty() && reader.next(field);)
@@ -872,10 +868,12 @@ void Browser::fetch_canvas(const std::string &uri)
     if (url.rfind("https://", 0) == 0) // some are still pictures: those the clip reader refuses
     {
         const auto file = bell::HTTPClient::get(url, {});
-        const std::size_t size = file->contentLength();
-        if (file->statusCode() == 200 && size > 0 && size <= kMaxClip)
-            canvas->file = std::make_shared<const std::string>(file->body());
-        hui::sys::log("[HOME] canvas: HTTP %d, %zu bytes", file->statusCode(), size);
+        const std::string clip(file->statusCode() == 200 ? std::string(file->body()) : std::string()); // may come without a length
+        hui::sys::log("[HOME] canvas: HTTP %d, %zu bytes", file->statusCode(), clip.size());
+        if (clip.empty())
+            return;
+        if (clip.size() <= kMaxClip)
+            canvas->file = std::make_shared<const std::string>(clip);
     }
     std::scoped_lock guard(lock_);
     canvas_ = std::move(canvas);

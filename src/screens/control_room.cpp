@@ -139,9 +139,9 @@ constexpr Row kPlaybackRows[] = {
      Field::volume},
     {"Phone controls volume", "The volume buttons on your phone also turn this console up and down.",
      Kind::toggle, Field::phone_volume},
-    {"Background play", "Plays on in games and after you close Spot5. Needs the ELF loader. Switching stops the song.",
+    {"Background play", "Music goes on in games and after you close Spot5. Needs an ELF loader. A change stops the song.",
      Kind::toggle, Field::background},
-    {"Control Center card", "With Background play on, press the PS button once to see and control the music.",
+    {"Control Center card", "With Background play on, press PS for music controls. Not there? Restart the PS5.",
      Kind::toggle, Field::card},
     {"Lyrics", "Sends title, artist, length and album to LRCLIB; Lastwave Lyrics may get all but album.",
      Kind::toggle, Field::lyrics},
@@ -987,7 +987,7 @@ class ControlRoom final : public Screen
         const float note_in = tween::stagger(age_, 8, 0.07f, 0.5f);
         list.push_opacity(note_in);
         list.circle(kMargin + 6, 866, 4, kAccent);
-        ui::paragraph(list, context_.fonts.regular, "Changes apply at once and are saved for you.",
+        ui::paragraph(list, context_.fonts.regular, "Settings are saved. A few apply later, as noted.",
                       kMargin + 24, 874, 22, kRailW - 40, 32, kInk.with_alpha(0.55f), 2);
         list.pop_opacity();
     }

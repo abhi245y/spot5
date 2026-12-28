@@ -88,7 +88,8 @@ class Browser
     // A track's lyrics (take_lyrics()).
     void lyrics(lyrics::Song song);
     // Off: no new request to the lyrics services; one on its way at that moment still ends.
-    void allow_lyrics(bool on);
+    // For every session and from any thread: it counts at once, however busy the controller is.
+    static void allow_lyrics(bool on);
     // A track's Canvas (take_canvas()).
     void canvas(const std::string &uri);
     // Search (take_search()). It goes ahead of everything queued, and
@@ -183,7 +184,7 @@ class Browser
     std::vector<screens::TrackRow> described_;
     std::shared_ptr<const screens::Library> library_;
     std::shared_ptr<const screens::ArtistPage> artist_;
-    std::atomic<bool> lyrics_allowed_{false};
+    static inline std::atomic<bool> lyrics_allowed_{false};
     std::shared_ptr<const screens::Lyrics> lyrics_;
     std::shared_ptr<const screens::Canvas> canvas_;
     std::shared_ptr<const screens::SearchPage> search_;
