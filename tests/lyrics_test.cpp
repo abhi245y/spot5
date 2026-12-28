@@ -42,7 +42,7 @@ int main()
     assert(lastwave_get(concert).find("%28Live%29") != std::string::npos);
     // Accents and small letters do not count.
     for (const auto &[title, artist, reply] :
-         {std::array<const char *, 3>{"Oye Cómo Va", "Sérgio", R"({"trackName":"OYE COMO VA (Official Audio)","artistName":"Sergio Mendes","duration":199,"plainLyrics":"one"})"},
+         {std::array<const char *, 3>{"Oye Cómo Va", "Sérgio", R"x({"trackName":"OYE COMO VA (Official Audio)","artistName":"Sergio Mendes","duration":199,"plainLyrics":"one"})x"},
           {"Şımarık", "ROSALÍA", R"({"trackName":"Simarik","artistName":"Rosalía","duration":199,"plainLyrics":"one"})"},
           {"Седая ночь", "Юрий", R"({"trackName":"Седая Ночь","artistName":"юрий","duration":199,"plainLyrics":"one"})"},
           {"夜に駆ける", "YOASOBI", R"({"trackName":"夜に駆ける","artistName":"YOASOBI","duration":199,"plainLyrics":"one"})"}})
