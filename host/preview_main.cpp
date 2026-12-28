@@ -453,7 +453,7 @@ const std::vector<Beat> &script()
         {0.3f, nullptr, 0, nullptr, Direction::down},
         {1.0f, nullptr, 0, "06a3-artist-albums", Direction::right},
         {0.6f, nullptr, action_bit(Action::back)},
-        {0.6f, nullptr, action_bit(Action::page_prev), "06l6-back-home"},
+        {0.6f, nullptr, action_bit(Action::back), "06l6-back-home"},
         {3.5f, [](Model &m) { playing(m, "a", "Amsham - അംശം", "Aksomaniac", "Amsham", 47000, 214000); },
          0, nullptr},
         {0.8f, nullptr, 0, "06g-home-mini-player"},

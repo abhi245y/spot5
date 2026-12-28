@@ -687,7 +687,7 @@ class LibraryScreen final : public Screen
             hints[count++] = {ui::Button::cross, "Open"};
         if (model.has_track)
             hints[count++] = {ui::Button::triangle, "Now Playing"};
-        hints[count++] = {ui::Button::l1, "Home"};
+        hints[count++] = {ui::Button::circle, "Home"};
         hints[count++] = {ui::Button::r1, "Search"};
         hints[count++] = {ui::Button::right_stick, "Refresh"};
         hints[count++] = {ui::Button::touchpad, "Settings \xC2\xB7 Hold to quit"};
