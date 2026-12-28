@@ -149,6 +149,7 @@ struct LibraryItem
 struct Library
 {
     std::vector<LibraryItem> items;
+    bool partial = false; // the first load: more pages are coming
 };
 
 // An artist opened from Library or Home (pathfinder queryArtistOverview).

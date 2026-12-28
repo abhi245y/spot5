@@ -20,6 +20,9 @@ namespace
 using nlohmann::json;
 
 constexpr double kTolerance = 2.0; // seconds
+// More than any song has; a reply must not fill the memory.
+constexpr std::size_t kMaxLines = 2000, kMaxText = 500;
+constexpr double kMaxSeconds = 36000.0;
 
 std::string encode(const std::string &text)
 {
@@ -54,14 +57,68 @@ std::string first_artist(const std::string &artist)
     return artist.substr(0, std::min(artist.find(", "), artist.find(" & ")));
 }
 
-// Letters and digits only, small; other scripts stay as they are.
-std::string key(const std::string &title)
+// Letters and digits only, small and without accents: the services often write "Sergio" for
+// "Sérgio". Other scripts stay as they are, except for small Cyrillic letters.
+std::string key(const std::string &text)
 {
+    // U+00C0 to U+017F
+    static const char kPlain[] = "aaaaaaaceeeeiiiidnooooo*ouuuuytsaaaaaaaceeeeiiiidnooooo*ouuuuyty"
+                                 "aaaaaaccccccccddddeeeeeeeeeegggggggghhhhiiiiiiiiiiiijjkkklllllll"
+                                 "lllnnnnnnnnnoooooooorrrrrrssssssssttttttuuuuuuuuuuuuwwyyyzzzzzzs";
     std::string out;
-    for (const char character : plain_title(title))
-        if (const auto c = static_cast<unsigned char>(character); c >= 0x80 || std::isalnum(c))
-            out += static_cast<char>(c < 0x80 ? std::tolower(c) : c);
+    for (std::size_t i = 0; i < text.size(); ++i)
+    {
+        const auto c = static_cast<unsigned char>(text[i]);
+        const unsigned next = i + 1 < text.size() ? static_cast<unsigned char>(text[i + 1]) : 0;
+        const unsigned code = c >= 0xC3 && c <= 0xDF && (next & 0xC0) == 0x80 ? (c & 31u) << 6 | (next & 63u) : 0;
+        if (c < 0x80)
+        {
+            if (std::isalnum(c))
+                out += static_cast<char>(std::tolower(c));
+            continue;
+        }
+        if (code == 0)
+        {
+            out += text[i];
+            continue;
+        }
+        ++i;
+        if (code < 0x180)
+            out += kPlain[code - 0xC0];
+        else if (code < 0x300 || code > 0x36F) // those are accents on their own
+        {
+            const unsigned small = code >= 0x410 && code <= 0x42F ? code + 0x20 : code >= 0x400 && code <= 0x40F ? code + 0x50 : code;
+            out += static_cast<char>(0xC0 | small >> 6);
+            out += static_cast<char>(0x80 | (small & 63u));
+        }
+    }
     return out;
+}
+
+// What makes it another recording, from the part that plain_title() leaves out: "(Live)" -> "live".
+std::string version(const std::string &title)
+{
+    const std::string rest = key(title.substr(plain_title(title).size()));
+    std::string out;
+    for (const char *word : {"live", "remix", "acoustic", "instrumental", "karaoke", "demo", "unplugged", "cover", "spedup",
+                             "slowed", "acappella", "orchestra"})
+        if (rest.find(word) != std::string::npos)
+            out += word;
+    return out;
+}
+
+// The title to ask for: without "Remastered" and guests, but with what makes it another recording.
+std::string asked_title(const std::string &title)
+{
+    return version(title).empty() ? plain_title(title) : title;
+}
+
+bool same_song(const std::string &title, const std::string &artist, const Song &song)
+{
+    const std::string mine = key(first_artist(song.artist)), theirs = key(artist);
+    return key(plain_title(title)) == key(plain_title(song.title)) && version(title) == version(song.title) &&
+           !mine.empty() && !theirs.empty() &&
+           (theirs.find(mine) != std::string::npos || mine.find(theirs) != std::string::npos);
 }
 
 std::string text_of(const json &from, const char *name)
@@ -80,7 +137,13 @@ bool same_length(const json &from, const char *name, double unit, const Song &so
 std::string trimmed(const std::string &text)
 {
     const auto from = text.find_first_not_of(" \t\r");
-    return from == std::string::npos ? std::string() : text.substr(from, text.find_last_not_of(" \t\r") - from + 1);
+    if (from == std::string::npos)
+        return {};
+    std::size_t length = text.find_last_not_of(" \t\r") - from + 1;
+    if (length > kMaxText)
+        for (length = kMaxText; length > 0 && (static_cast<unsigned char>(text[from + length]) & 0xC0) == 0x80;)
+            --length; // not in the middle of a letter
+    return text.substr(from, length);
 }
 
 // "[01:02.34]" at `at`: its time, and `at` moves behind it. -1: something else.
@@ -94,7 +157,7 @@ long stamp(const std::string &line, std::size_t &at)
     if (colon == std::string::npos)
         return -1;
     const double time = std::strtol(inside.c_str(), nullptr, 10) * 60.0 + std::strtod(inside.c_str() + colon + 1, nullptr);
-    if (!(time >= 0.0 && time < 36000.0))
+    if (!(time >= 0.0 && time < kMaxSeconds))
         return -1;
     at = end + 1;
     return std::lround(time * 1000.0);
@@ -103,14 +166,14 @@ long stamp(const std::string &line, std::size_t &at)
 std::vector<screens::Lyrics::Line> read_lines(const std::string &text, bool timed)
 {
     std::vector<screens::Lyrics::Line> lines;
-    for (std::size_t from = 0; from < text.size();)
+    for (std::size_t from = 0; from < text.size() && lines.size() < kMaxLines;)
     {
         const std::size_t end = std::min(text.find('\n', from), text.size());
         const std::string line = text.substr(from, end - from);
         from = end + 1;
         std::vector<long> times;
         std::size_t at = 0;
-        for (long time = 0; timed && (time = stamp(line, at)) >= 0;)
+        for (long time = 0; timed && times.size() + lines.size() < kMaxLines && (time = stamp(line, at)) >= 0;)
             times.push_back(time);
         if (!timed)
             lines.push_back({0, trimmed(line)});
@@ -142,13 +205,13 @@ std::string lrclib_get(const Song &song)
 
 std::string lrclib_search(const Song &song)
 {
-    return "https://lrclib.net/api/search?track_name=" + encode(plain_title(song.title)) +
+    return "https://lrclib.net/api/search?track_name=" + encode(asked_title(song.title)) +
            "&artist_name=" + encode(first_artist(song.artist));
 }
 
 std::string lastwave_get(const Song &song)
 {
-    return "https://clashgram.org/v1/lyrics?title=" + encode(plain_title(song.title)) +
+    return "https://clashgram.org/v1/lyrics?title=" + encode(asked_title(song.title)) +
            "&artist=" + encode(first_artist(song.artist)) + "&duration=" + seconds(song) + "&tolerance=2";
 }
 
@@ -159,7 +222,7 @@ bool read_lrclib(const std::string &reply, const Song &song, screens::Lyrics &in
     for (const json &found : doc.is_array() ? doc : json::array({doc}))
     {
         if (!found.is_object() || !same_length(found, "duration", 1.0, song) ||
-            key(text_of(found, "trackName")) != key(song.title))
+            !same_song(text_of(found, "trackName"), text_of(found, "artistName"), song))
             continue;
         better |= take(into, read_lines(text_of(found, "syncedLyrics"), true), true, "LRCLIB \xC2\xB7 lrclib.net");
         better |= take(into, read_lines(text_of(found, "plainLyrics"), false), false, "LRCLIB \xC2\xB7 lrclib.net");
@@ -170,12 +233,14 @@ bool read_lrclib(const std::string &reply, const Song &song, screens::Lyrics &in
 bool read_lastwave(const std::string &reply, const Song &song, screens::Lyrics &into)
 {
     const json doc = json::parse(reply, nullptr, false);
-    if (!doc.is_object() || !same_length(doc, "durationMs", 0.001, song) || !doc.contains("lines") ||
+    if (!doc.is_object() || !same_length(doc, "durationMs", 0.001, song) ||
+        !same_song(text_of(doc, "title"), text_of(doc, "artist"), song) || !doc.contains("lines") ||
         !doc["lines"].is_array())
         return false;
     std::vector<screens::Lyrics::Line> lines;
     for (const json &line : doc["lines"])
-        if (line.is_object() && line.contains("start") && line["start"].is_number() && line["start"].get<double>() >= 0.0)
+        if (lines.size() < kMaxLines && line.is_object() && line.contains("start") && line["start"].is_number() &&
+            line["start"].get<double>() >= 0.0 && line["start"].get<double>() < kMaxSeconds * 1000.0)
             lines.push_back({static_cast<std::uint32_t>(line["start"].get<double>()), trimmed(text_of(line, "text"))});
     return take(into, std::move(lines), true, "Lastwave Lyrics \xC2\xB7 clashgram.org");
 }

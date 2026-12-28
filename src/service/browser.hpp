@@ -87,6 +87,8 @@ class Browser
     void artist(const std::string &uri);
     // A track's lyrics (take_lyrics()).
     void lyrics(lyrics::Song song);
+    // Off: nothing more goes to the lyrics services, not even for a request that is under way.
+    void allow_lyrics(bool on);
     // Search (take_search()). It goes ahead of everything queued, and
     // replaces a search still waiting.
     void search(const std::string &query);
@@ -177,9 +179,11 @@ class Browser
     std::vector<screens::TrackRow> described_;
     std::shared_ptr<const screens::Library> library_;
     std::shared_ptr<const screens::ArtistPage> artist_;
+    std::atomic<bool> lyrics_allowed_{false};
     std::shared_ptr<const screens::Lyrics> lyrics_;
     std::shared_ptr<const screens::SearchPage> search_;
     long long library_fetched_ms_ = 0;
+    std::size_t library_shown_ = 0; // worker thread only: items of a first load that show already
     screens::Library library_kept_; // worker thread only: the last library, for its wide art
     std::string notice_;            // under lock_ (take_notice)
     // Worker thread only: operation ids from web-player-ids.json (saved, so

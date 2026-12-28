@@ -599,10 +599,11 @@ class NowPlaying final : public Screen
     // Queue rows on screen without details yet: ask once.
     void ask_for_details()
     {
-        if (side() != Side::queue)
+        if (side() == Side::none || !queue_ptr_)
             return;
-        const int first = std::max(0, static_cast<int>(queue_scroll_.offset() / kQueueRow) - 1);
-        const int last = std::min(static_cast<int>(queue_ptr_->tracks.size()), first + 16);
+        const bool words = side() == Side::lyrics; // then only the playing song counts
+        const int first = std::max(0, words ? playing_row() : static_cast<int>(queue_scroll_.offset() / kQueueRow) - 1);
+        const int last = std::min(static_cast<int>(queue_ptr_->tracks.size()), first + (words ? 1 : 16));
         Request request;
         request.kind = Request::Kind::describe;
         for (int i = first; i < last; ++i)
@@ -641,7 +642,10 @@ class NowPlaying final : public Screen
             request.uris.push_back(uri);
             context_.requests.push_back(request);
         }
-        const std::shared_ptr<const Lyrics> lyrics = model.lyrics && model.lyrics->uri == uri ? model.lyrics : nullptr;
+        if (!context_.settings.lyrics)
+            lyrics_asked_.clear(); // turned on again: asked again
+        const std::shared_ptr<const Lyrics> lyrics =
+            context_.settings.lyrics && model.lyrics && model.lyrics->uri == uri ? model.lyrics : nullptr;
         if (lyrics != lyrics_)
         {
             lyrics_ = lyrics;

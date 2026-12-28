@@ -158,8 +158,9 @@ class LibraryScreen final : public Screen
         clock_ += dt;
         if (model.library != library_)
         {
+            const std::string keep = focused_uri(); // the old rows say nothing about the new items
             library_ = model.library;
-            rebuild(motion_.empty());
+            rebuild(motion_.empty(), keep);
         }
         update_grid(model, input, feedback, commands);
 
@@ -320,10 +321,9 @@ class LibraryScreen final : public Screen
     // Which cards are on the table and where each belongs, after a filter,
     // sort or library change. Nothing moves here: each card gets a target
     // and a delay, and the springs do the travel.
-    void rebuild(bool snap)
+    void rebuild(bool snap, const std::string &keep)
     {
         const bool reduced = context_.settings.reduced_motion;
-        const std::string keep = focused_uri();
         visible_.clear();
         for (int i = 0; i < static_cast<int>(items().size()); ++i)
             if (matches(items()[static_cast<std::size_t>(i)], filter_))
@@ -387,7 +387,7 @@ class LibraryScreen final : public Screen
             filter_ = static_cast<Filter>((static_cast<int>(filter_) + turn + kFilters) % kFilters);
             feedback.play(audio::Cue::tab, 0.94f + 0.04f * static_cast<float>(filter_),
                           ui::pan_for_x(chip_rect(static_cast<int>(filter_)).cx()));
-            rebuild(false);
+            rebuild(false, focused_uri());
             return;
         }
         if (input.is_pressed(Action::west))
@@ -396,7 +396,7 @@ class LibraryScreen final : public Screen
             sort_ = static_cast<Sort>((static_cast<int>(sort_) + 1) % kSorts);
             sort_label_.start(context_.settings.reduced_motion ? 0.12f : 0.36f);
             feedback.play(audio::Cue::flip, 0.96f + 0.05f * static_cast<float>(sort_));
-            rebuild(false);
+            rebuild(false, focused_uri());
             return;
         }
         if (input.is_pressed(Action::r3))

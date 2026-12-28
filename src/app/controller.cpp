@@ -314,6 +314,11 @@ void Controller::apply_settings()
     const bool rezoned = next->timezone != settings_.timezone;
     const bool moved = !first && next->background != settings_.background;
     settings_ = *next;
+    if (!settings_.lyrics)
+    {
+        std::scoped_lock guard(lock_);
+        status_.lyrics = nullptr;
+    }
     if (moved) // chosen by hand: try again, whatever happened before
     {
         core_failures_ = 0;
@@ -334,6 +339,7 @@ void Controller::apply_settings()
         session_->browser().set_timezone(timezone()); // the next Home refresh uses it
     session_->engine().set_card(settings_.card);
     session_->engine().set_share(settings_.share);
+    session_->browser().allow_lyrics(settings_.lyrics);
     session_->engine().set_repeat(settings_.repeat);
     if (renamed || moved)
     {
@@ -619,9 +625,9 @@ void Controller::step_browser()
     if (auto library = browser.take_library())
     {
         std::scoped_lock guard(lock_);
+        status_.library_loading = library->partial;
         status_.library = std::move(library);
         queue_dirty_ = true; // as above
-        status_.library_loading = false;
         status_.library_failed = false;
     }
     if (auto lyrics = browser.take_lyrics())
@@ -862,8 +868,9 @@ void Controller::handle_request(const screens::Request &request)
         visits_.clear();
         break;
     case Kind::lyrics:
-        if (!request.uris.empty())
+        if (settings_.lyrics && !request.uris.empty())
         {
+            browser.allow_lyrics(true); // a new session starts without
             auto waiting = std::make_shared<screens::Lyrics>();
             waiting->uri = request.uris.front();
             {

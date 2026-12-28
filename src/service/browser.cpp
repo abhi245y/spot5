@@ -78,6 +78,7 @@ Reply call(cspot::AccessKeyFetcher &keys, const std::string &path, const char *a
 }
 
 // Both lyrics services ask apps to say who they are, with a link.
+constexpr std::size_t kMaxReply = 2 << 20;
 constexpr const char *kAgent = "Spot5 (https://github.com/abhi245y/spot5)";
 
 // web-player-ids.json, kept current by the web-player-ids workflow.
@@ -271,8 +272,14 @@ void Browser::lyrics(service::lyrics::Song song)
     job.uri = song.uri;
     job.song = std::move(song);
     std::scoped_lock guard(lock_);
+    std::erase_if(jobs_, [](const Job &queued) { return queued.kind == Job::Kind::lyrics; });
     jobs_.push_front(std::move(job)); // somebody is waiting to sing
     wake_.notify_all();
+}
+
+void Browser::allow_lyrics(bool on)
+{
+    lyrics_allowed_ = on;
 }
 
 void Browser::search(const std::string &query)
@@ -697,14 +704,23 @@ void Browser::fetch_library()
                 std::scoped_lock guard(lock_);
                 notice_ = outdated("update Your Library");
             }
+            else if (library_shown_ > 0 && library_kept_.items.empty())
+            {
+                std::scoped_lock guard(lock_);
+                notice_ = "Part of your library is missing. Press R3 to load it again.";
+            }
             return; // keep what we have; never cache a partial error
         }
         for (std::size_t i = before; i < fresh.items.size(); ++i)
             fresh.items[i].recent = static_cast<int>(i);
-        if (library_kept_.items.empty()) // the very first time: show each page as it comes
+        // The very first time each page shows as it comes; a second try waits until it has more.
+        if (library_kept_.items.empty() && fresh.items.size() > library_shown_)
         {
+            library_shown_ = fresh.items.size();
+            auto part = std::make_shared<screens::Library>(fresh);
+            part->partial = true;
             std::scoped_lock guard(lock_);
-            library_ = std::make_shared<screens::Library>(fresh);
+            library_ = std::move(part);
         }
         if (offset + library::kPageSize >= total || fresh.items.size() == before)
             break;
@@ -760,7 +776,7 @@ void Browser::fetch_lyrics(const service::lyrics::Song &song)
     found->loading = false;
     // 200 and 404 are answers; anything else leaves the question open.
     const auto ask = [&](const std::string &url, auto read) {
-        if (now_ms() < quiet_until)
+        if (!lyrics_allowed_ || now_ms() < quiet_until)
         {
             found->failed = true;
             return;
@@ -773,8 +789,11 @@ void Browser::fetch_lyrics(const service::lyrics::Song &song)
             if (status == 429)
             {
                 const std::string wait(response->header("retry-after"));
-                quiet_until = now_ms() + 1000 * std::clamp(std::atol(wait.c_str()), 60L, 3600L);
+                const long seconds = std::atol(wait.c_str()); // 0: a date, or nothing; then an hour
+                quiet_until = now_ms() + 1000 * (seconds > 0 ? std::clamp(seconds, 60L, 7L * 86400L) : 3600L);
             }
+            if (status == 200 && response->contentLength() > kMaxReply)
+                status = 0;
             if (status == 200)
                 read(std::string(response->body()), song, *found);
         }

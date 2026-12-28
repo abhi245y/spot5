@@ -603,9 +603,6 @@ void App::run()
             }
             controller.send(command);
         }
-        for (const screens::Request &request : context.requests)
-            controller.request(request);
-        context.requests.clear();
         // Settings changed in Control Room: apply now, save once the user
         // stops (a held slider writes the file once, not per step).
         if (context.settings_changed)
@@ -614,6 +611,10 @@ void App::run()
             controller.apply(settings);
             save_at = now + 750000;
         }
+        // After the settings: a request can depend on them (lyrics).
+        for (const screens::Request &request : context.requests)
+            controller.request(request);
+        context.requests.clear();
         // Volume changed in the Control Center; not while it is being changed here.
         if (const int volume = controller.status().volume; save_at == 0 && volume >= 0 && volume != settings.volume)
         {
