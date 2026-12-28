@@ -88,7 +88,7 @@ std::unique_ptr<LocalEngine> LocalEngine::start(const EngineConfig &config,
         return nullptr;
     }
     engine->player_->set_volume(config.volume, config.phone_volume);
-    engine->player_->set_repeat(config.repeat);
+    engine->repeat_ = config.repeat;
     engine->note_.set_path(note_path);
     engine->note_.set_on(config.share);
     if (config.hold_ms > 0)
@@ -114,11 +114,6 @@ std::string LocalEngine::credentials() const
 
 void LocalEngine::pump(int wait_ms)
 {
-    // Repeat. Here and not at the end itself, so that it stays in order with the commands, and
-    // before the phone's next word is read: that one counts.
-    if (player_->take_ended())
-        list_ended();
-
     ctx_->session->handlePacket(wait_ms);
     note_.update(player_->now_playing(), hui::sys::monotonic_us(), std::time(nullptr));
 
@@ -137,6 +132,29 @@ void LocalEngine::pump(int wait_ms)
         }
     }
 
+    // Repeat (service/list_loop.hpp).
+    const auto tracks = handler_->getTrackQueue();
+    ListLoop::Queue state;
+    state.load = tracks->loads(state.size, state.index);
+    if (repeat_ && rest_.empty() && loop_.due(state, [this] {
+            int index = 0;
+            std::vector<std::string> uris = queue(index);
+            std::erase(uris, "");
+            return uris;
+        }))
+    {
+        rest_ = loop_.tracks();
+        rest_context_ = handler_->contextUri();
+        hui::sys::log("[APP] repeat: the list comes again");
+    }
+    if (!repeat_ && repeating_)
+        if (const std::size_t end = loop_.cut(state); end > 0)
+        {
+            rest_.clear();
+            tracks->cutTracks(end);
+        }
+    repeating_ = repeat_;
+
     // Queue more of a long list before it runs dry.
     if (rest_.empty() || handler_->getTrackQueue()->tracksRemaining() > kQueueLowWater)
         return;
@@ -149,25 +167,6 @@ void LocalEngine::pump(int wait_ms)
     handler_->appendToContext({rest_.begin(), end});
     rest_.erase(rest_.begin(), end);
     hui::sys::log("[APP] queued more tracks, %zu still to come", rest_.size());
-}
-
-void LocalEngine::list_ended()
-{
-    if (player_->now_playing().paused || !player_->repeats()) // in the last moment
-    {
-        handler_->notifyAudioEnded();
-        return;
-    }
-    hui::sys::log("[APP] the list starts again");
-    // The queue holds only a part of a long list. One that a phone started is known by its
-    // queue alone; it can have the same name as ours, in another order.
-    int index = 0;
-    const std::vector<std::string> queued = queue(index);
-    if (!queued.empty() && queued.size() <= list_.tracks.size() && handler_->contextUri() == list_.context_uri &&
-        std::equal(queued.rbegin(), queued.rend(), list_.tracks.rbegin()))
-        play(PlayList(list_), 0);
-    else
-        handler_->jumpTo(0);
 }
 
 void LocalEngine::set_quality(int quality)
@@ -199,8 +198,6 @@ std::string LocalEngine::account_type() const
 
 bool LocalEngine::play(const PlayList &list, std::size_t start)
 {
-    player_->forget_end();
-    list_ = list;
     // The window starts a little before `start` so Previous still works.
     const std::size_t count = list.tracks.size();
     start = std::min(start, count == 0 ? 0 : count - 1);
@@ -208,8 +205,11 @@ bool LocalEngine::play(const PlayList &list, std::size_t start)
     const auto end = begin + std::min<std::ptrdiff_t>(kQueueWindow, list.tracks.end() - begin);
     rest_.assign(end, list.tracks.end());
     rest_context_ = list.context_uri;
-    return handler_->loadContext(list.context_uri, {begin, end}, static_cast<std::uint32_t>(std::min<std::size_t>(start, 20)),
-                                 list.shuffle);
+    const bool loaded = handler_->loadContext(list.context_uri, {begin, end},
+                                              static_cast<std::uint32_t>(std::min<std::size_t>(start, 20)), list.shuffle);
+    ListLoop::Queue state;
+    loop_.started(list.tracks, handler_->getTrackQueue()->loads(state.size, state.index));
+    return loaded;
 }
 
 void LocalEngine::seek(std::uint32_t ms)
@@ -219,7 +219,6 @@ void LocalEngine::seek(std::uint32_t ms)
 
 bool LocalEngine::jump(int index)
 {
-    player_->forget_end();
     return index >= 0 && handler_->jumpTo(static_cast<std::uint32_t>(index));
 }
 
@@ -263,7 +262,6 @@ void LocalEngine::next()
 
 void LocalEngine::previous()
 {
-    player_->forget_end();
     handler_->previousSong();
 }
 

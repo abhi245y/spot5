@@ -123,6 +123,12 @@ class TrackQueue : public bell::Task {
   // Adds tracks after the current list, without touching what plays now
   // (a device paging in a long context it started itself).
   void appendTracks(const std::vector<TrackReference>& tracks);
+  // spot5: the list ends before the track at `end` again (what was appended
+  // goes), except for a track that is played or decoded already.
+  void cutTracks(size_t end);
+  // spot5: changes whenever a list is loaded or replaced, with its size and
+  // the playing index.
+  unsigned loads(size_t& size, int& index);
   // How many tracks follow the current one.
   size_t tracksRemaining();
   // Starts the track at `index` of the current list (a queue row picked on
@@ -177,6 +183,8 @@ class TrackQueue : public bell::Task {
 
   int16_t currentTracksIndex = -1;
   int haltedIndex = -1;  // spot5: see halt()
+  unsigned loadCount = 0;
+  std::weak_ptr<QueuedTrack> consumed;  // spot5: the decoder took it last
 
   bool isRunning = false;
 

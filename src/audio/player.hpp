@@ -57,12 +57,6 @@ class Player
     // This console's own level (0..10, perceptual: -4 dB per step near the
     // top) on top of the phone's volume, or alone when follow_phone is off.
     void set_volume(int level, bool follow_phone);
-    // On: the end of a list is not told to Spotify but kept for take_ended(), once,
-    // for the engine to start the list again.
-    void set_repeat(bool on) { repeat_ = on; }
-    bool repeats() const { return repeat_; }
-    bool take_ended() { return ended_.exchange(false); }
-    void forget_end(); // something else plays now: the end of the old list no longer counts
 
     // While held, a "play" from Spotify keeps the output paused and is
     // remembered instead: right after a pairing login the phone moves its
@@ -105,7 +99,6 @@ class Player
     std::atomic<int> volume_{65535}; // spirc volume, 0..65535
     std::atomic<float> local_gain_{1.0f};
     std::atomic<bool> follow_phone_{true};
-    std::atomic<bool> repeat_{false}, ended_{false};
     NowPlaying now_playing_;
     // Position of what is heard: base + frames played since it was set.
     // PLAYBACK_START fires when the next track starts *streaming* (seconds

@@ -18,6 +18,7 @@
 
 #include "TrackFailure.h"
 #include "audio/player.hpp"
+#include "service/list_loop.hpp"
 #include "service/now_note.hpp"
 
 namespace cspot
@@ -148,7 +149,7 @@ class LocalEngine : public Engine
     void set_quality(int quality) override;
     void set_volume(int level, bool follow_phone) override;
     void set_share(bool on) override { note_.set_on(on); }
-    void set_repeat(bool on) override { player_->set_repeat(on); }
+    void set_repeat(bool on) override { repeat_ = on; } // pump() does it
     bool play(const PlayList &list, std::size_t start) override;
     void seek(std::uint32_t ms) override;
     bool jump(int index) override;
@@ -159,7 +160,6 @@ class LocalEngine : public Engine
 
   private:
     LocalEngine() = default;
-    void list_ended();
 
     std::shared_ptr<cspot::Context> ctx_;
     std::shared_ptr<cspot::SpircHandler> handler_;
@@ -168,7 +168,8 @@ class LocalEngine : public Engine
     // Tracks of the playing list that are not queued yet, and the list they belong to.
     std::vector<std::string> rest_;
     std::string rest_context_;
-    PlayList list_; // the whole of it, to repeat
+    ListLoop loop_;
+    bool repeat_ = false, repeating_ = false;
     std::int64_t hold_until_us_ = 0;
 };
 

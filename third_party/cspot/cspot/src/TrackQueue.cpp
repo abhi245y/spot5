@@ -508,6 +508,7 @@ std::shared_ptr<QueuedTrack> TrackQueue::consumeTrack(
   if (prevTrack == nullptr) {
     offset = 0;
 
+    consumed = preloadedTracks[0];
     return preloadedTracks[0];
   }
 
@@ -534,6 +535,7 @@ std::shared_ptr<QueuedTrack> TrackQueue::consumeTrack(
   }
 
   // Return the current track
+  consumed = preloadedTracks[offset];
   return preloadedTracks[offset];
 }
 
@@ -725,6 +727,40 @@ TrackQueue::Reached TrackQueue::notifyTrackReached(
 void TrackQueue::appendTracks(const std::vector<TrackReference>& tracks) {
   std::scoped_lock lock(tracksMutex);
   currentTracks.insert(currentTracks.end(), tracks.begin(), tracks.end());
+  // spot5: only a track that becomes READY queues the next. One that was the
+  // last may be READY already.
+  if (!preloadedTracks.empty() && preloadedTracks.size() < MAX_TRACKS_PRELOAD &&
+      preloadedTracks.back()->state == QueuedTrack::State::READY) {
+    queueNextTrack(preloadedTracks.size());
+  }
+}
+
+void TrackQueue::cutTracks(size_t end) {
+  std::scoped_lock lock(tracksMutex);
+  if (currentTracksIndex < 0) {
+    return;
+  }
+  size_t kept = 1;
+  const auto taken = std::find(preloadedTracks.begin(), preloadedTracks.end(),
+                               consumed.lock());
+  if (taken != preloadedTracks.end()) {
+    kept = taken - preloadedTracks.begin() + 1;
+  }
+  end = std::max(end, currentTracksIndex + kept);
+  while (preloadedTracks.size() > 1 &&
+         currentTracksIndex + preloadedTracks.size() > end) {
+    preloadedTracks.pop_back();
+  }
+  if (currentTracks.size() > end) {
+    currentTracks.resize(end);
+  }
+}
+
+unsigned TrackQueue::loads(size_t& size, int& index) {
+  std::scoped_lock lock(tracksMutex);
+  size = currentTracks.size();
+  index = currentTracksIndex;
+  return loadCount;
 }
 
 size_t TrackQueue::tracksRemaining() {
@@ -788,6 +824,7 @@ bool TrackQueue::updateTracks(uint32_t requestedPosition, bool initial) {
   std::scoped_lock lock(tracksMutex);
   bool cleared = true;
   haltedIndex = -1;
+  ++loadCount;
 
   // Copy requested track list
   currentTracks = playbackState->remoteTracks;

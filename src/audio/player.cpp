@@ -52,17 +52,15 @@ Player::Player(std::shared_ptr<cspot::SpircHandler> handler, std::shared_ptr<Aud
             now_playing_.paused = paused_;
             break;
         case Type::DISC: // another device plays now
-            ended_ = playlist_end_ = false;
             paused_ = now_playing_.paused = true;
             clear_locked();
             break;
         case Type::FLUSH:
-            ended_ = playlist_end_ = false;
             clear_locked();
             break;
         case Type::SEEK:
             clear_locked();
-            ended_ = playlist_end_ = false; // the last song is decoded again from there
+            playlist_end_ = false; // the last song is decoded again from there
             base_ms_ = static_cast<std::uint32_t>(std::get<int>(event->data));
             if (play_track_.empty())
                 next_start_ms_ = base_ms_; // not heard yet: its clock starts here, not at 0
@@ -73,7 +71,6 @@ Player::Player(std::shared_ptr<cspot::SpircHandler> handler, std::shared_ptr<Aud
             next_start_ms_ = static_cast<std::uint32_t>(std::get<int>(event->data));
             paused_ = true;
             playlist_end_ = false;
-            ended_ = false;
             clear_locked();
             stream_track_.clear();
             play_track_.clear();
@@ -109,12 +106,6 @@ Player::Player(std::shared_ptr<cspot::SpircHandler> handler, std::shared_ptr<Aud
     if (!started_)
         CSPOT_LOG(error, "audio output thread failed");
     pthread_attr_destroy(&attr);
-}
-
-void Player::forget_end()
-{
-    std::scoped_lock guard(lock_);
-    ended_ = playlist_end_ = false;
 }
 
 Player::~Player()
@@ -202,8 +193,6 @@ void Player::output_loop()
 {
     int16_t grain[kGrain * 2];
     bool failure_logged = false;
-    // A song, since the list last started again: one whose songs all fail does not go round forever.
-    bool heard = false;
     while (running_)
     {
         std::string reached;
@@ -235,17 +224,13 @@ void Player::output_loop()
                 }
                 std::fill(grain + filled, grain + kGrain * 2, int16_t{0});
                 buffered_ -= filled;
-                heard = true;
                 played_frames_ += filled / 2;
                 have = true;
             }
             else if (!paused_ && playlist_end_ && chunks_.empty())
             {
                 playlist_end_ = false;
-                if (repeat_ && std::exchange(heard, false))
-                    ended_ = true; // under the lock: an event that ends this wait comes after it
-                else
-                    ended = true;
+                ended = true;
             }
         }
         // Outside the lock: these call back into spirc.
