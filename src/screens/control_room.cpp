@@ -142,7 +142,7 @@ constexpr Row kPlaybackRows[] = {
      Kind::toggle, Field::background},
     {"Control Center card", "With Background play on, press the PS button once to see and control the music.",
      Kind::toggle, Field::card},
-    {"Lyrics", "Sends song details to LRCLIB and, if needed, Lastwave Lyrics.",
+    {"Lyrics", "Sends title, artist, length and album to LRCLIB; Lastwave Lyrics may get all but album.",
      Kind::toggle, Field::lyrics},
 };
 constexpr Row kDeviceRows[] = {
