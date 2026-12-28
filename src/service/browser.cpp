@@ -666,6 +666,17 @@ void Browser::fetch_library()
             std::scoped_lock guard(lock_);
             if (stop_)
                 return;
+            // Somebody opened a page or searches: that goes first, and this starts again after it.
+            if (offset > 0 && std::any_of(jobs_.begin(), jobs_.end(), [](const Job &job) {
+                    return job.kind != Job::Kind::refresh && job.kind != Job::Kind::library &&
+                           job.kind != Job::Kind::describe;
+                }))
+            {
+                Job again;
+                again.kind = Job::Kind::library;
+                jobs_.push_back(std::move(again));
+                return;
+            }
         }
         if (offset > 0)
             hui::sys::sleep_us(300000);
