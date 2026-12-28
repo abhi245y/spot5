@@ -8,6 +8,7 @@
 //   {"build": "..."}            first message; another build's core is asked to quit
 //   {"state": {...}, "position": ms}   whenever anything but the position changed
 //   {"position": ms}            about once a second while playing
+//   {"failure": {"reason", "name", "repeated"}}   a track was given up (TrackFailure.h)
 //   {"credentials": "..."}      the refreshed login, for the app to save
 //   {"reply": id, "ok": bool}   answers a command that has an "id"
 // App -> core

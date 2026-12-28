@@ -5,6 +5,7 @@
 #include <functional>   // for __base
 #include <memory>       // for shared_ptr, unique_ptr, make_unique
 #include <random>       // for default_random_engine, independent_bi...
+#include <stdexcept>    // for runtime_error
 #include <type_traits>  // for remove_extent_t
 #include <utility>      // for move
 
@@ -57,17 +58,29 @@ void Session::connect(std::unique_ptr<cspot::PlainConnection> connection) {
 
 void Session::connectWithRandomAp() {
   auto apResolver = std::make_unique<ApResolve>("");
-  auto conn = std::make_unique<cspot::PlainConnection>();
-  conn->timeoutHandler = [this]() {
-    return this->triggerTimeout();
-  };
+  const auto addresses = apResolver->fetchApAddresses();
 
-  auto apAddr = apResolver->fetchFirstApAddress();
+  // spot5: the next access point when one cannot be reached
+  for (size_t i = 0; i < addresses.size(); i++) {
+    try {
+      auto conn = std::make_unique<cspot::PlainConnection>();
+      conn->timeoutHandler = [this]() {
+        return this->triggerTimeout();
+      };
 
-  CSPOT_LOG(debug, "Connecting with AP <%s>", apAddr.c_str());
-  conn->connect(apAddr);
-
-  this->connect(std::move(conn));
+      CSPOT_LOG(info, "Connecting with AP <%s>", addresses[i].c_str());
+      conn->connect(addresses[i]);
+      this->connect(std::move(conn));
+      return;
+    } catch (const std::exception& e) {
+      CSPOT_LOG(error, "Access point <%s> failed: %s", addresses[i].c_str(),
+                e.what());
+      if (i + 1 == addresses.size()) {
+        throw;
+      }
+    }
+  }
+  throw std::runtime_error("Spotify named no access point");
 }
 
 std::vector<uint8_t> Session::authenticate(std::shared_ptr<LoginBlob> blob) {
@@ -86,10 +99,21 @@ std::vector<uint8_t> Session::authenticate(std::shared_ptr<LoginBlob> blob) {
       APWelcome welcome;
       CSPOT_LOG(debug, "Authorization successful");
       pbDecode(welcome, APWelcome_fields, packet.data);
-      return std::vector<uint8_t>(welcome.reusable_auth_credentials.bytes,
-                                  welcome.reusable_auth_credentials.bytes +
-                                      welcome.reusable_auth_credentials.size);
-      break;
+      std::vector<uint8_t> reusable(
+          welcome.reusable_auth_credentials.bytes,
+          welcome.reusable_auth_credentials.bytes +
+              welcome.reusable_auth_credentials.size);
+      // spot5: an access token dies within the hour and names no user. Keep
+      // what Spotify gave for it instead, for reconnecting and for saving.
+      if (blob->authType == AuthenticationType_AUTHENTICATION_SPOTIFY_TOKEN) {
+        if (reusable.empty() || welcome.canonical_username[0] == '\0') {
+          return {};
+        }
+        blob->username = welcome.canonical_username;
+        blob->authType = welcome.reusable_auth_credentials_type;
+        blob->authData = reusable;
+      }
+      return reusable;
     }
     case AUTH_DECLINED_COMMAND: {
       CSPOT_LOG(error, "Authorization declined");

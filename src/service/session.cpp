@@ -48,8 +48,9 @@ std::unique_ptr<Session> Session::start(const app::Config &config, const screens
             if (!core->login(engine_config, login->toJson(), error, progress))
                 return nullptr;
             // Tokens for browsing come from the login the core has just refreshed.
-            const auto saved = saved_login(settings.device_name);
-            session->ctx_ = cspot::Context::createFromBlob(saved ? saved : login);
+            if (!core->credentials().empty())
+                login->loadJson(core->credentials());
+            session->ctx_ = cspot::Context::createFromBlob(login);
             session->ctx_->config.clientId = config.client_id;
             session->ctx_->config.username = core->username();
             session->ctx_->config.countryCode = core->country();

@@ -74,9 +74,10 @@ typedef struct _AccountInfoFacebook {
     char machine_id[50]; 
 } AccountInfoFacebook;
 
-typedef PB_BYTES_ARRAY_T(512) LoginCredentials_auth_data_t;
+typedef PB_BYTES_ARRAY_T(2048) LoginCredentials_auth_data_t;
 typedef struct _LoginCredentials { 
-    char username[30]; 
+    bool has_username;
+    char username[64]; 
     AuthenticationType typ; 
     LoginCredentials_auth_data_t auth_data; 
 } LoginCredentials;
@@ -105,7 +106,7 @@ typedef struct _ClientResponseEncrypted {
 typedef PB_BYTES_ARRAY_T(512) APWelcome_reusable_auth_credentials_t;
 typedef PB_BYTES_ARRAY_T(128) APWelcome_lfs_secret_t;
 typedef struct _APWelcome { 
-    char canonical_username[30]; 
+    char canonical_username[64]; 
     AccountType account_type_logged_in; 
     AccountType credentials_type_logged_in; 
     AuthenticationType reusable_auth_credentials_type; 
@@ -143,14 +144,14 @@ extern "C" {
 
 /* Initializer values for message structs */
 #define SystemInfo_init_default                  {_CpuFamily_MIN, _Os_MIN, "", ""}
-#define LoginCredentials_init_default            {"", _AuthenticationType_MIN, {0, {0}}}
+#define LoginCredentials_init_default            {false, "", _AuthenticationType_MIN, {0, {0}}}
 #define ClientResponseEncrypted_init_default     {LoginCredentials_init_default, SystemInfo_init_default, false, ""}
 #define APWelcome_init_default                   {"", _AccountType_MIN, _AccountType_MIN, _AuthenticationType_MIN, {0, {0}}, false, {0, {0}}, false, AccountInfo_init_default, false, AccountInfoFacebook_init_default}
 #define AccountInfo_init_default                 {false, AccountInfoSpotify_init_default, false, AccountInfoFacebook_init_default}
 #define AccountInfoSpotify_init_default          {0}
 #define AccountInfoFacebook_init_default         {false, "", false, ""}
 #define SystemInfo_init_zero                     {_CpuFamily_MIN, _Os_MIN, "", ""}
-#define LoginCredentials_init_zero               {"", _AuthenticationType_MIN, {0, {0}}}
+#define LoginCredentials_init_zero               {false, "", _AuthenticationType_MIN, {0, {0}}}
 #define ClientResponseEncrypted_init_zero        {LoginCredentials_init_zero, SystemInfo_init_zero, false, ""}
 #define APWelcome_init_zero                      {"", _AccountType_MIN, _AccountType_MIN, _AuthenticationType_MIN, {0, {0}}, false, {0, {0}}, false, AccountInfo_init_zero, false, AccountInfoFacebook_init_zero}
 #define AccountInfo_init_zero                    {false, AccountInfoSpotify_init_zero, false, AccountInfoFacebook_init_zero}
@@ -191,7 +192,7 @@ X(a, STATIC,   REQUIRED, STRING,   device_id,       100)
 #define SystemInfo_DEFAULT NULL
 
 #define LoginCredentials_FIELDLIST(X, a) \
-X(a, STATIC,   REQUIRED, STRING,   username,         10) \
+X(a, STATIC,   OPTIONAL, STRING,   username,         10) \
 X(a, STATIC,   REQUIRED, UENUM,    typ,              20) \
 X(a, STATIC,   REQUIRED, BYTES,    auth_data,        30)
 #define LoginCredentials_CALLBACK NULL
@@ -257,12 +258,12 @@ extern const pb_msgdesc_t AccountInfoFacebook_msg;
 #define AccountInfoFacebook_fields &AccountInfoFacebook_msg
 
 /* Maximum encoded size of messages (where known) */
-#define APWelcome_size                           1063
+#define APWelcome_size                           1097
 #define AccountInfoFacebook_size                 181
 #define AccountInfoSpotify_size                  0
 #define AccountInfo_size                         186
-#define ClientResponseEncrypted_size             665
-#define LoginCredentials_size                    550
+#define ClientResponseEncrypted_size             2235
+#define LoginCredentials_size                    2120
 #define SystemInfo_size                          75
 
 #ifdef __cplusplus

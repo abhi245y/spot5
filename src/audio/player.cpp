@@ -26,6 +26,17 @@ Player::Player(std::shared_ptr<cspot::SpircHandler> handler, std::shared_ptr<Aud
             return on_data(data, bytes, std::string(track));
         });
 
+    // Asked every 50 ms. 2 s without progress is a dead output, nothing more will be heard.
+    handler_->getTrackPlayer()->setDrainedCallback([this, last = std::size_t{0}, stuck = 0]() mutable {
+        std::scoped_lock guard(lock_);
+        stuck = paused_ || buffered_ != last ? 0 : stuck + 1;
+        last = buffered_;
+        const bool done = buffered_ < kGrain * 2 || stuck > 40;
+        if (done)
+            stuck = 0;
+        return done;
+    });
+
     handler_->setEventHandler([this](std::unique_ptr<cspot::SpircHandler::Event> event) {
         using Type = cspot::SpircHandler::EventType;
         std::scoped_lock guard(lock_);
@@ -49,6 +60,7 @@ Player::Player(std::shared_ptr<cspot::SpircHandler> handler, std::shared_ptr<Aud
             break;
         case Type::SEEK:
             clear_locked();
+            playlist_end_ = false; // the last song is decoded again from there
             base_ms_ = static_cast<std::uint32_t>(std::get<int>(event->data));
             played_frames_ = 0;
             break;
@@ -66,6 +78,9 @@ Player::Player(std::shared_ptr<cspot::SpircHandler> handler, std::shared_ptr<Aud
             break;
         case Type::VOLUME:
             volume_ = std::get<int>(event->data);
+            break;
+        case Type::TRACK_FAILED:
+            failure_ = std::get<cspot::TrackFailure>(event->data);
             break;
         case Type::TRACK_INFO: {
             auto info = std::get<cspot::TrackInfo>(event->data);
@@ -119,6 +134,12 @@ bool Player::take_held_play()
     return std::exchange(held_play_, false);
 }
 
+std::optional<cspot::TrackFailure> Player::take_failure()
+{
+    std::scoped_lock guard(lock_);
+    return std::exchange(failure_, std::nullopt);
+}
+
 NowPlaying Player::now_playing()
 {
     std::scoped_lock guard(lock_);
@@ -147,6 +168,7 @@ std::size_t Player::on_data(uint8_t *data, std::size_t bytes, const std::string 
     chunk.track = track;
     resampler_.process(reinterpret_cast<const int16_t *>(data), bytes / 4, chunk.pcm);
     buffered_ += chunk.pcm.size();
+    playlist_end_ = false; // songs were added after the last one was decoded
     chunks_.push_back(std::move(chunk));
     return bytes;
 }
@@ -168,6 +190,7 @@ void *Player::output_entry(void *self)
 void Player::output_loop()
 {
     int16_t grain[kGrain * 2];
+    bool failure_logged = false;
     while (running_)
     {
         std::string reached;

@@ -20,23 +20,28 @@ ApResolve::ApResolve(std::string apOverride) {
   this->apOverride = apOverride;
 }
 
-std::string ApResolve::fetchFirstApAddress() {
+std::vector<std::string> ApResolve::fetchApAddresses() {
   if (apOverride != "") {
-    return apOverride;
+    return {apOverride};
   }
 
   auto request = bell::HTTPClient::get("https://apresolve.spotify.com/");
   std::string_view responseStr = request->body();
+  std::vector<std::string> addresses;
 
   // parse json with nlohmann
 #ifdef BELL_ONLY_CJSON
   cJSON* json = cJSON_ParseWithLength(responseStr.data(), responseStr.size());
-  auto ap_string = std::string(
-      cJSON_GetArrayItem(cJSON_GetObjectItem(json, "ap_list"), 0)->valuestring);
+  cJSON* entry = nullptr;
+  cJSON_ArrayForEach(entry, cJSON_GetObjectItem(json, "ap_list")) {
+    addresses.push_back(entry->valuestring);
+  }
   cJSON_Delete(json);
-  return ap_string;
 #else
   auto json = nlohmann::json::parse(responseStr);
-  return json["ap_list"][0];
+  for (auto& entry : json["ap_list"]) {
+    addresses.push_back(entry.get<std::string>());
+  }
 #endif
+  return addresses;
 }

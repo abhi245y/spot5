@@ -1,6 +1,7 @@
 #pragma once
 
 #include <string>  // for string
+#include <vector>  // for vector
 #ifdef BELL_ONLY_CJSON
 #include "cJSON.h"
 #else
@@ -12,10 +13,10 @@ class ApResolve {
   ApResolve(std::string apOverride);
 
   /**
-   * @brief Connects to spotify's servers and returns first valid ap address
-   * @returns std::string Address in form of url:port
+   * @brief Asks spotify for its access points, the preferred one first
+   * @returns Addresses in form of url:port
    */
-  std::string fetchFirstApAddress();
+  std::vector<std::string> fetchApAddresses();
 
  private:
   std::string apOverride;

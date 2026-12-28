@@ -60,6 +60,10 @@ build/mdns-helper.elf: helper/mdns_helper.c helper/kernel_1423_shim.c $(MDNSSVC)
 	@mkdir -p build
 	$(PAYLOAD_CC) -I$(MDNSSVC) $(PAYLOAD_LDFLAGS) -o $@ $^ -lpthread
 
+# What we change of cspot and bell; a new libbell.a and build id follow.
+CSPOT_DIRS := third_party/cspot/cspot/src third_party/cspot/cspot/include $(BELL)/main third_party/cspot/generated \
+	$(addprefix $(BELL)/external/,civetweb tremor) $(wildcard $(BELL)/external/nanopb/pb*)
+
 # Background play: the core payload, with the SceShellUI part (shell/) inside it.
 CORE_SOURCES := helper/core.cpp helper/shell_sink.cpp helper/core_system.cpp \
 	src/service/local_engine.cpp src/audio/player.cpp helper/kernel_1423_shim.c \
@@ -71,7 +75,7 @@ shell: | $(PAYLOAD_SDK_READY)
 # The app and the core tell by this whether they are of the same build.
 build/generated/build_id.h: FORCE
 	@mkdir -p $(@D)
-	@echo "#define SPOT5_BUILD_ID \"$$(find src helper shell/src shell/scripts shell/assets -type f | LC_ALL=C sort | xargs cat | sha256sum | cut -c1-12)\"" > $@.new
+	@echo "#define SPOT5_BUILD_ID \"$$(find $(CSPOT_DIRS) src helper shell/src shell/scripts shell/assets -type f | LC_ALL=C sort | xargs cat | sha256sum | cut -c1-12)\"" > $@.new
 	@cmp -s $@.new $@ || cp $@.new $@
 build/generated/shell_elf.c: shell
 	@mkdir -p $(@D)
@@ -91,7 +95,7 @@ build/spot5-core.elf: $(CORE_OBJECTS) build/deps/libbell.a build/deps/libmbedtls
 	$(PAYLOAD_CXX) $(PAYLOAD_LDFLAGS) -o $@ $^ -lpthread
 deps: | $(SDK_READY)
 	@bash tools/build-deps.sh
-build/deps/libbell.a: | $(SDK_READY)
+build/deps/libbell.a: $(shell find $(CSPOT_DIRS) -type f) tools/build-deps.sh | $(SDK_READY)
 	@bash tools/build-deps.sh
 build/deps/libmbedtls.a: | build/deps/libbell.a # the same script makes both
 	@test -f $@ || bash tools/build-deps.sh

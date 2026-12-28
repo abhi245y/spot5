@@ -49,6 +49,21 @@ int sceNetResolverDestroy(int);
 int sceNetResolverStartNtoa(int, const char*, in_addr_t*, int, int, int);
 int sceNetResolverStartAton(int, const in_addr_t*, char *, int, int, int, int);
 
+// spot5: the kernel's layout for a reply with several records (384 bytes).
+#define MAX_RECORDS 10
+typedef struct {
+  struct {
+    uint8_t addr[16];
+    uint32_t af;
+    uint32_t pad[3];
+  } records[MAX_RECORDS];
+  uint32_t count;
+  uint32_t count_v4;
+  uint32_t pad[14];
+} resolver_info;
+int sceNetResolverStartNtoaMultipleRecords(int, const char*, resolver_info*,
+					   int, int, int);
+
 int *sceNetErrnoLoc(void);
 
 
@@ -144,6 +159,42 @@ resolve_ntoa(const char *hostname, in_addr_t *addr) {
   }
 
   return err;
+}
+
+
+// spot5: every IPv4 address of a name, not just the first: a service has
+// several nodes, and one of them may not be reachable from this network.
+// Returns how many were written to addrs, 0 on failure.
+static int
+resolve_all(const char *hostname, in_addr_t *addrs) {
+  resolver_info info;
+  int pool_handle;
+  int res_handle = -1;
+  int count = 0;
+
+  memset(&info, 0, sizeof(info));
+  if((pool_handle=sceNetPoolCreate("", 0x4000, 0)) >= 0 &&
+     (res_handle=sceNetResolverCreate("", pool_handle, 0)) >= 0 &&
+     sceNetResolverStartNtoaMultipleRecords(res_handle, hostname, &info,
+					    0, 0, 0) >= 0) {
+    for(uint32_t i=0; i<info.count && i<MAX_RECORDS; i++) {
+      if(info.records[i].af == AF_INET) {
+	memcpy(&addrs[count++], info.records[i].addr, sizeof(*addrs));
+      }
+    }
+  }
+  if(res_handle >= 0) {
+    sceNetResolverDestroy(res_handle);
+  }
+  if(pool_handle >= 0) {
+    sceNetPoolDestroy(pool_handle);
+  }
+
+  if(!count && !resolve_ntoa(hostname, addrs)) {
+    count = 1;
+  }
+
+  return count;
 }
 
 
@@ -430,7 +481,9 @@ getaddrinfo(const char *hostname, const char *servname,
   struct addrinfo info_tmpl = {0};
   struct sockaddr_in *sock_addr;
   struct addrinfo *info;
-  in_addr_t ip_addr = 0;
+  struct addrinfo *list = 0;
+  in_addr_t ip_addrs[MAX_RECORDS] = {0};
+  int count = 1;
   int port = 0;
 
   if(!hostname && !servname) {
@@ -524,42 +577,48 @@ getaddrinfo(const char *hostname, const char *servname,
 
     if(info_tmpl.ai_flags & AI_NUMERICHOST) {
       if(inet_aton(hostname, &tmp)) {
-	ip_addr = tmp.s_addr;
+	ip_addrs[0] = tmp.s_addr;
       } else {
 	return EAI_FAIL;
       }
     }
-    else if(resolve_ntoa(hostname, &ip_addr)) {
+    else if(!(count=resolve_all(hostname, ip_addrs))) {
       return EAI_FAIL;
     }
   }
 
-  if(!(sock_addr=malloc(sizeof(struct sockaddr_in)))) {
-    return EAI_MEMORY;
+  // spot5: one entry per address, in the order the resolver gave them.
+  while(count-- > 0) {
+    if(!(sock_addr=malloc(sizeof(struct sockaddr_in)))) {
+      freeaddrinfo(list);
+      return EAI_MEMORY;
+    }
+
+    sock_addr->sin_family = AF_INET;
+    sock_addr->sin_port = htons(port);
+    sock_addr->sin_addr.s_addr = ip_addrs[count];
+
+    if(!(info=malloc(sizeof(struct addrinfo)))) {
+      free(sock_addr);
+      freeaddrinfo(list);
+      return EAI_MEMORY;
+    }
+
+    info->ai_addr = (struct sockaddr *)sock_addr;
+    info->ai_family = sock_addr->sin_family;
+    info->ai_addrlen = sizeof(struct sockaddr_in);
+    info->ai_socktype = info_tmpl.ai_socktype;
+    info->ai_protocol = info_tmpl.ai_protocol;
+    info->ai_canonname = NULL;
+    info->ai_next = list;
+    list = info;
   }
-
-  sock_addr->sin_family = AF_INET;
-  sock_addr->sin_port = htons(port);
-  sock_addr->sin_addr.s_addr = ip_addr;
-
-  if(!(info=malloc(sizeof(struct addrinfo)))) {
-    free(sock_addr);
-    return EAI_MEMORY;
-  }
-
-  info->ai_addr = (struct sockaddr *)sock_addr;
-  info->ai_family = sock_addr->sin_family;
-  info->ai_addrlen = sizeof(struct sockaddr_in);
-  info->ai_socktype = info_tmpl.ai_socktype;
-  info->ai_protocol = info_tmpl.ai_protocol;
-  info->ai_canonname = NULL;
-  info->ai_next = NULL;
 
   if(info_tmpl.ai_flags & AI_CANONNAME) {
-    info->ai_canonname = strdup(hostname); //TODO: CNAMEs
+    list->ai_canonname = strdup(hostname); //TODO: CNAMEs
   }
 
-  *res = info;
+  *res = list;
 
   return 0;
 }

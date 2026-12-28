@@ -254,7 +254,7 @@ bool parse_tracks(std::string_view reply, std::map<std::string, screens::TrackRo
                     }
                 }
                 else if (f.number == 7 && f.wire == 0)
-                    row.duration_ms = static_cast<std::uint32_t>(f.varint);
+                    row.duration_ms = static_cast<std::uint32_t>(f.varint >> 1); // sint32: zigzag, never negative
             }
             for (std::size_t i = 0; i < artists.size(); ++i)
                 row.artists += (i == 0 ? "" : i + 1 == artists.size() ? " & " : ", ") + artists[i];

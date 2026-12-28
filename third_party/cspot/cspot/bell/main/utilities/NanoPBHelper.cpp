@@ -68,6 +68,8 @@ void pbPutBytes(const std::vector<uint8_t>& data, pb_bytes_array_t& dst) {
 }
 
 std::vector<uint8_t> pbArrayToVector(pb_bytes_array_t* pbArray) {
+  if (!pbArray)  // spot5: an optional field that was left out
+    return {};
   return std::vector<uint8_t>(pbArray->bytes, pbArray->bytes + pbArray->size);
 }
 

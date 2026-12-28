@@ -19,7 +19,7 @@ namespace screens
 enum class Connection : std::uint8_t
 {
     connecting,
-    pairing, // nothing saved: waiting for the phone to pick this device
+    pairing, // nothing saved: waiting for a sign-in (Model::sign_in)
     ready,
     reconnecting,
     error,
@@ -244,6 +244,16 @@ struct About
     std::string address;   // the console's IP address
 };
 
+// The two ways to sign in, offered side by side (Connection::pairing).
+struct SignIn
+{
+    std::string code;        // to type at `page`; empty while it is being fetched
+    std::string page;        // "spotify.com/pair"
+    std::string link;        // what the QR code holds: the page with the code
+    std::string code_error;  // why there is no code
+    std::string phone_error; // why the Spotify app cannot be used
+};
+
 struct Model
 {
     Connection connection = Connection::connecting;
@@ -251,6 +261,7 @@ struct Model
     std::string message; // why: Error/Reconnecting
     std::string device_name = "PS5";
     std::string username; // the signed-in Spotify account
+    SignIn sign_in;
     About about;
 
     std::shared_ptr<const HomePage> home; // null until the first load (or the cache)
@@ -267,6 +278,8 @@ struct Model
     int artwork_total = 0;                // ... of this many
     std::string notice;                   // a short message, e.g. "This can't be played here yet"
     std::uint32_t notice_id = 0;          // changes with each new notice: show it once
+    bool notice_stays = false;            // shown until the next notice, not for a few seconds
+    std::string heading = "Could not connect"; // over `message` when connection is error
     std::string busy;                     // an action under way ("Shuffling Focus Mix"); empty when idle
 
     bool has_track = false; // a track is loaded (from the phone or from Home)

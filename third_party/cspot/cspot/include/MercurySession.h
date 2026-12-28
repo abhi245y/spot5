@@ -52,6 +52,7 @@ class MercurySession : public bell::Task, public cspot::Session {
     AUDIO_KEY_SUCCESS_RESPONSE = 0x0D,
     AUDIO_KEY_FAILURE_RESPONSE = 0x0E,
     COUNTRY_CODE_RESPONSE = 0x1B,
+    PRODUCT_INFO = 0x50,
   };
 
   std::unordered_map<RequestType, std::string> RequestTypeMap = {
@@ -92,6 +93,9 @@ class MercurySession : public bell::Task, public cspot::Session {
                            AudioKeyCallback audioCallback);
 
   std::string getCountryCode();
+  // spot5: "premium", "free", ...; empty until (or unless) Spotify says.
+  // Call from the thread that calls handlePacket().
+  std::string getAccountType() { return accountTypeName; }
 
   void disconnect();
 
@@ -127,6 +131,7 @@ class MercurySession : public bell::Task, public cspot::Session {
   unsigned long long timestampDiff;
   unsigned long long lastPingTimestamp = -1;
   std::string countryCode = "";
+  std::string accountTypeName;
 
   std::mutex isRunningMutex, connectingMutex;
   std::atomic<bool> isRunning = false;

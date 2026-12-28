@@ -30,10 +30,11 @@ class SpircHandler {
     SEEK,
     DEPLETED,
     FLUSH,
-    PLAYBACK_START
+    PLAYBACK_START,
+    TRACK_FAILED  // spot5: data is the TrackFailure
   };
 
-  typedef std::variant<TrackInfo, int, bool> EventData;
+  typedef std::variant<TrackInfo, int, bool, TrackFailure> EventData;
 
   struct Event {
     EventType eventType;

@@ -10,10 +10,13 @@
 #include <random>
 #include <utility>
 
+#include "LoginBlob.h"
+
 #include "platform/ps5/system.hpp"
 #include "service/core_engine.hpp"
 #include "service/home.hpp"
 #include "service/library.hpp"
+#include "service/text.hpp"
 
 namespace app
 {
@@ -34,6 +37,43 @@ constexpr std::int64_t kArtworkWaitMs = 45000;
 constexpr std::uint32_t kPairingHoldMs = 15000;
 // So often may the core end by itself before the app plays without it.
 constexpr int kMaxCoreFailures = 3;
+
+constexpr const char *kPremiumNeeded = "Spotify Premium is needed to play music in Spot5.";
+
+std::string failure_text(const cspot::TrackFailure &failure)
+{
+    std::string title = "this song";
+    if (!failure.name.empty())
+    {
+        title = service::drawable(failure.name);
+        // The notice is one line: cut long titles, between characters.
+        std::size_t characters = 0;
+        for (std::size_t at = 0; at < title.size(); ++at)
+            if ((title[at] & 0xC0) != 0x80 && ++characters > 40)
+            {
+                title = title.substr(0, at) + "...";
+                break;
+            }
+        title = "\"" + title + "\"";
+    }
+    std::string text;
+    using Reason = cspot::TrackFailure::Reason;
+    switch (failure.reason)
+    {
+    case Reason::KEY_REFUSED:
+        text = "Spotify didn't let this PS5 play " + title + ".";
+        break;
+    case Reason::UNAVAILABLE:
+        text = title + " isn't available in your country or for your account.";
+        break;
+    case Reason::DOWNLOAD:
+        text = "Couldn't download " + title + ". Check the network.";
+        break;
+    }
+    if (failure.name.empty() && failure.reason == Reason::UNAVAILABLE)
+        text[0] = 'T';
+    return failure.repeated ? "Paused after 3 failed songs. " + text : text;
+}
 
 std::int64_t now_ms()
 {
@@ -164,12 +204,20 @@ void Controller::handle_commands()
             {
                 session_.reset();
                 pairing_.reset();
+                code_.reset();
                 set_state(State::Connecting);
             }
+            else if (state == State::Pairing && !pairing_)
+                start_phone_pairing(); // again; the code goes on meanwhile
             break;
         case Command::play_pause:
             if (state == State::Ready)
-                session_->engine().set_paused(!session_->engine().now_playing().paused);
+            {
+                const bool paused = session_->engine().now_playing().paused;
+                session_->engine().set_paused(!paused);
+                if (paused && not_premium())
+                    set_notice(kPremiumNeeded);
+            }
             break;
         case Command::next:
             if (state == State::Ready)
@@ -206,6 +254,7 @@ void Controller::handle_commands()
                 hui::sys::log("[APP] could not delete %s (nothing saved?)", paths::kCredentials.c_str());
             service::CoreEngine::stop_running(); // it must not go on with that login
             pairing_.reset();
+            code_.reset();
             set_state(State::Connecting);
             break;
         case Command::refresh_home:
@@ -268,9 +317,9 @@ void Controller::apply_settings()
         core_failures_ = 0;
         retry_sound_ = true;
     }
-    if (pairing_ && renamed)
+    if (renamed && status().state == State::Pairing)
     {
-        // Advertise under the new name.
+        // Advertise under the new name (the code stays).
         pairing_.reset();
         set_state(State::Connecting);
         return;
@@ -303,52 +352,104 @@ void Controller::connect()
     }
     catch (const std::exception &)
     {
-        set_state(State::Error, "The saved login is unreadable. Forget it in Settings > Account.");
+        set_state(State::Error, "Couldn't read the saved login. Choose Forget this login in Settings > Account.",
+                  "Can't sign in");
         return;
     }
     if (login)
+    {
+        code_.reset();
         start_session(std::move(login));
+    }
     else
         start_pairing();
 }
 
+// Nothing saved: the phone pairing and the sign-in code, side by side.
 void Controller::start_pairing()
+{
+    {
+        std::scoped_lock guard(lock_);
+        status_.username.clear();
+        status_.sign_in = {};
+    }
+    // First the code: the pairing helper below can take seconds to answer.
+    // Its client id is the default one even with a config.json: Spotify allows
+    // signing in with a code for few ids.
+    if (!code_)
+        code_ = service::CodeLogin::start(Config{}.client_id, "https://accounts.spotify.com");
+    start_phone_pairing();
+    set_state(State::Pairing);
+}
+
+void Controller::start_phone_pairing()
 {
     std::string error;
     pairing_ = service::Pairing::start(settings_.device_name, error);
     if (!pairing_)
-    {
-        set_state(State::Error, error);
-        return;
-    }
-    {
-        std::scoped_lock guard(lock_);
-        status_.username.clear();
-    }
-    set_state(State::Pairing);
+        hui::sys::log("[APP] pairing: %s", error.c_str());
+    std::scoped_lock guard(lock_);
+    status_.sign_in.phone_error = pairing_ ? std::string() : error;
 }
 
 void Controller::step_pairing()
 {
-    std::string error;
-    std::shared_ptr<cspot::LoginBlob> login = pairing_->take_login(error);
-    if (pairing_->lost())
+    std::shared_ptr<cspot::LoginBlob> login;
+    if (pairing_)
     {
-        pairing_.reset();
-        set_state(State::Error, "Pairing stopped. Try again.");
-        return;
+        std::string error;
+        login = pairing_->take_login(error);
+        if (pairing_->lost())
+        {
+            login = nullptr;
+            pairing_.reset();
+            hui::sys::log("[APP] pairing stopped");
+            std::scoped_lock guard(lock_);
+            status_.sign_in.phone_error = "Pairing stopped. Try again or sign in with a code.";
+        }
+        else if (!error.empty())
+            hui::sys::log("[APP] pairing: %s", error.c_str()); // the phone can try again
     }
-    if (!error.empty())
-        hui::sys::log("[APP] pairing: %s", error.c_str()); // the phone can try again
+    const bool from_phone = login != nullptr; // whichever is first wins
+    const service::CodeLogin::View view = code_->view();
+    {
+        std::scoped_lock guard(lock_);
+        status_.sign_in.code = view.code;
+        status_.sign_in.page = view.page;
+        status_.sign_in.link = view.link;
+        status_.sign_in.code_error = view.error;
+    }
+    if (!login)
+    {
+        if (const std::string token = code_->take_token(); !token.empty())
+        {
+            try
+            {
+                login = std::make_shared<cspot::LoginBlob>(settings_.device_name);
+                login->loadAccessToken(token);
+            }
+            catch (const std::exception &e)
+            {
+                code_.reset();
+                pairing_.reset();
+                set_state(State::Error, std::string("Could not sign in (") + e.what() + ")", "Sign-in failed");
+                return;
+            }
+        }
+    }
     if (!login)
     {
         hui::sys::sleep_us(100000);
         return;
     }
+    code_.reset();
+    if (!from_phone)
+        pairing_.reset();
     set_state(State::Connecting);
     // Picking this console on the phone also moves the phone's music
-    // here, playing: let it arrive paused (Play continues it).
-    start_session(std::move(login), kPairingHoldMs);
+    // here, playing: let it arrive paused (Play continues it). A code
+    // sign-in moves nothing.
+    start_session(std::move(login), from_phone ? kPairingHoldMs : 0);
     // ponytail: the phone may check /spotify_info while we log in, so the
     // advertisement stays up until the login is done.
     pairing_.reset();
@@ -360,7 +461,7 @@ void Controller::start_session(std::shared_ptr<cspot::LoginBlob> login, std::uin
     std::string error;
     if (!load_config(config, error))
     {
-        set_state(State::Error, error);
+        set_state(State::Error, error, "Settings file problem");
         return;
     }
     // The first connect after launch often fails (the console's network is
@@ -384,7 +485,10 @@ void Controller::start_session(std::shared_ptr<cspot::LoginBlob> login, std::uin
     }
     if (!session_)
     {
-        set_state(State::Error, error);
+        set_state(State::Error, error,
+                  error.rfind(service::Engine::kUnreachable, 0) == 0 ? "Could not connect"
+                  : error.rfind(service::Engine::kNoAudio, 0) == 0   ? "No sound output"
+                                                                     : "Sign-in failed");
         return;
     }
     if (background && !session_->in_background())
@@ -401,6 +505,7 @@ void Controller::start_session(std::shared_ptr<cspot::LoginBlob> login, std::uin
     }
     session_since_ms_ = now_ms();
     home_asked_ms_ = 0; // a new session checks Home's age at once
+    premium_told_ = false;
     set_state(State::Ready);
 }
 
@@ -411,10 +516,38 @@ void Controller::step_ready()
         return;
     publish_now_playing();
     step_browser();
+    report_playback();
     if (!session_->engine().connected())
     {
         reconnect_started_ms_ = now_ms();
         set_state(State::Reconnecting, "Connection lost, reconnecting");
+    }
+}
+
+bool Controller::not_premium() const
+{
+    const std::string type = session_->engine().account_type();
+    return !type.empty() && type != "premium";
+}
+
+void Controller::report_playback()
+{
+    // Said when Home is up, where it is seen.
+    if (!premium_told_ && not_premium() && status().step == screens::Step::done)
+    {
+        set_notice(kPremiumNeeded);
+        premium_told_ = true;
+    }
+    if (const auto failure = session_->engine().take_failure())
+    {
+        // Without Premium every track fails: that is the reason to give.
+        set_notice(not_premium() ? kPremiumNeeded : failure_text(*failure), failure->repeated);
+    }
+    const NowPlaying now = session_->engine().now_playing();
+    if (!volume_told_ && settings_.phone_volume && !now.paused && session_->engine().phone_volume() == 0)
+    {
+        set_notice("No sound because your phone's volume is 0. Turn it up.");
+        volume_told_ = true;
     }
 }
 
@@ -588,6 +721,7 @@ void Controller::step_browser()
 
     std::scoped_lock guard(lock_);
     status_.home_loading = browser.busy();
+    status_.library_loading = status_.library_loading && browser.busy();
 }
 
 void Controller::handle_request(const screens::Request &request)
@@ -630,6 +764,8 @@ void Controller::handle_request(const screens::Request &request)
             set_busy((request.play.shuffle ? "Shuffling " : "Starting ") + (title.empty() ? std::string("playback") : title),
                      Until::track_change);
         }
+        if (not_premium())
+            set_notice(kPremiumNeeded);
         break;
     case Kind::open:
     case Kind::radio:
@@ -753,6 +889,8 @@ void Controller::handle_request(const screens::Request &request)
         }
         if (!session_->engine().jump(request.index))
             set_notice("That track is no longer in the queue");
+        else if (not_premium())
+            set_notice(kPremiumNeeded);
         break;
     }
 }
@@ -817,11 +955,12 @@ void Controller::refresh_home(const char *why)
     session_->browser().refresh();
 }
 
-void Controller::set_notice(const std::string &text)
+void Controller::set_notice(const std::string &text, bool stays)
 {
     hui::sys::log("[APP] notice: %s", text.c_str());
     std::scoped_lock guard(lock_);
     status_.notice = text;
+    status_.notice_stays = stays;
     ++status_.notice_id;
     status_.busy.clear(); // a notice is how a busy action ends when it fails
 }
@@ -878,15 +1017,22 @@ std::string Controller::title_of(const std::string &uri)
     return {};
 }
 
-void Controller::set_state(State next, const std::string &message)
+void Controller::set_state(State next, const std::string &message, const char *heading)
 {
     std::scoped_lock guard(lock_);
     hui::sys::log("[APP] state: %s -> %s%s%s", state_name(status_.state), state_name(next),
                   message.empty() ? "" : ": ", message.c_str());
     status_.state = next;
     status_.message = message;
+    status_.heading = heading;
     if (next != State::Ready && next != State::Reconnecting)
     {
+        if (status_.notice_stays)
+        {
+            status_.notice.clear();
+            status_.notice_stays = false;
+            ++status_.notice_id;
+        }
         status_.now_playing = {};
         status_.busy.clear();
     }
@@ -908,6 +1054,13 @@ void Controller::publish_now_playing()
                       now.title.c_str());
     status_.now_playing = now;
     status_.volume = session_->engine().volume();
+    // A notice that stays is about playback having stopped.
+    if (status_.notice_stays && !now.paused)
+    {
+        status_.notice.clear();
+        status_.notice_stays = false;
+        ++status_.notice_id;
+    }
 }
 
 } // namespace app

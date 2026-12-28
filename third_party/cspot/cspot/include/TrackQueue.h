@@ -6,9 +6,11 @@
 #include <functional>
 #include <mutex>
 #include <string_view>
+#include <vector>
 
 #include "BellTask.h"
 #include "PlaybackState.h"
+#include "TrackFailure.h"
 #include "TrackReference.h"
 
 #include "protobuf/metadata.pb.h"  // for Track, _Track, AudioFile, Episode
@@ -49,7 +51,8 @@ class QueuedTrack {
 
   std::shared_ptr<bell::WrappedSemaphore> loadedSemaphore;
 
-  State state = State::QUEUED;  // Current state of the track
+  // Current state of the track. spot5: atomic, the decoder waits on it
+  std::atomic<State> state = State::QUEUED;
   TrackReference ref;           // Holds GID, URI and Context
   TrackInfo trackInfo;  // Full track information fetched from spotify, name etc
 
@@ -57,6 +60,8 @@ class QueuedTrack {
   std::string identifier;
   bool loading = false;
   std::atomic <bool> abandonned = false;
+  // spot5: why state became FAILED
+  std::atomic<TrackFailure::Reason> failReason = TrackFailure::Reason::DOWNLOAD;
 
   // Will return nullptr if the track is not ready
   std::shared_ptr<cspot::CDNAudioFile> getAudioFile();
@@ -87,7 +92,7 @@ class QueuedTrack {
   uint32_t pendingAudioKeyRequest = 0;
 
   std::vector<uint8_t> trackId, fileId, audioKey;
-  std::string cdnUrl;
+  std::vector<std::string> cdnUrls;  // spot5: all of them, to fall back on
 };
 
 class TrackQueue : public bell::Task {
@@ -109,6 +114,10 @@ class TrackQueue : public bell::Task {
 
   bool hasTracks();
   bool isFinished();
+  // spot5: no track follows `track`, which may not be heard yet.
+  bool isLast(const std::shared_ptr<QueuedTrack>& track);
+  // spot5: its title; empty if Spotify never sent one.
+  std::string nameOf(const std::shared_ptr<QueuedTrack>& track);
   bool skipTrack(SkipDirection dir, bool expectNotify = true);
   bool updateTracks(uint32_t requestedPosition = 0, bool initial = false);
   // Adds tracks after the current list, without touching what plays now
@@ -119,6 +128,14 @@ class TrackQueue : public bell::Task {
   // Starts the track at `index` of the current list (a queue row picked on
   // this device). Returns false if there is no such track.
   bool jumpTo(size_t index);
+  // spot5: `track` was given up, so the one after it is queued (only a
+  // READY track queues the next by itself). False when none follows.
+  bool preloadAfter(const std::shared_ptr<QueuedTrack>& track);
+  // spot5: skipping stopped at `firstFailed`. resumeHalted() starts again
+  // there with fresh entries; false when nothing was stopped. halt(nullptr)
+  // forgets it (the player started over by another way).
+  void halt(const std::shared_ptr<QueuedTrack>& firstFailed);
+  bool resumeHalted();
   // A copy of the list and the playing index (-1 when nothing is loaded).
   std::vector<TrackReference> snapshot(int& index);
   TrackInfo getTrackInfo(std::string_view identifier);
@@ -159,6 +176,7 @@ class TrackQueue : public bell::Task {
   std::string accessKey;
 
   int16_t currentTracksIndex = -1;
+  int haltedIndex = -1;  // spot5: see halt()
 
   bool isRunning = false;
 

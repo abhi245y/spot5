@@ -125,7 +125,7 @@ int main(int argc, char **argv)
         std::string album = msg(2, "Album") + msg(17, msg(1, image));
         std::string track = msg(2, "Song") + msg(3, album) + msg(4, msg(2, "A")) + msg(4, msg(2, "B")) +
                             msg(4, msg(2, "C"));
-        pb::put_varint_field(track, 7, 123000);
+        pb::put_varint_field(track, 7, 2 * 123000); // sint32, zigzag
         std::string any = msg(1, "type.googleapis.com/spotify.metadata.Track") + msg(2, track);
         std::map<std::string, screens::TrackRow> rows;
         assert(home::parse_tracks(msg(2, msg(3, msg(2, "spotify:track:t") + msg(3, any))), rows));

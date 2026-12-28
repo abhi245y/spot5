@@ -36,16 +36,22 @@ class TrackPlayer : bell::Task {
       TrackLoadedCallback;
   typedef std::function<size_t(uint8_t*, size_t, std::string_view)>
       DataCallback;
+  // spot5: the last track of the queue is decoded (not yet heard).
   typedef std::function<void()> EOFCallback;
+  // spot5: a track was given up; `halt` says playback must pause.
+  typedef std::function<void(const TrackFailure&, bool halt)> FailedCallback;
 
   TrackPlayer(std::shared_ptr<cspot::Context> ctx,
               std::shared_ptr<cspot::TrackQueue> trackQueue,
-              EOFCallback eofCallback, TrackLoadedCallback loadedCallback);
+              EOFCallback eofCallback, TrackLoadedCallback loadedCallback,
+              FailedCallback failedCallback);
   ~TrackPlayer();
 
   void loadTrackFromRef(TrackReference& ref, size_t playbackMs,
                         bool startAutomatically);
   void setDataCallback(DataCallback callback);
+  // spot5: true once everything given to the data callback was played.
+  void setDrainedCallback(std::function<bool()> callback) { drained = callback; }
 
   // CDNTrackStream::TrackInfo getCurrentTrackInfo();
   void seekMs(size_t ms);
@@ -69,7 +75,9 @@ class TrackPlayer : bell::Task {
 
   TrackLoadedCallback trackLoaded;
   DataCallback dataCallback = nullptr;
+  std::function<bool()> drained;
   EOFCallback eofCallback;
+  FailedCallback failedCallback;
 
   // Playback control
   std::atomic<bool> currentSongPlaying;
@@ -88,6 +96,8 @@ class TrackPlayer : bell::Task {
   std::atomic<bool> isRunning = false;
   std::atomic<bool> pendingReset = false;
   std::atomic<bool> inFuture = false;
+  // spot5: the current track is decoded; its end may still be playing
+  std::atomic<bool> decodedToEnd = false;
   std::atomic<size_t> pendingSeekPositionMs = 0;
   std::atomic<bool> startPaused = false;
 

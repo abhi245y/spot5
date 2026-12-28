@@ -28,9 +28,7 @@ SpircHandler::SpircHandler(std::shared_ptr<cspot::Context> ctx) {
   this->trackQueue = std::make_shared<cspot::TrackQueue>(ctx, playbackState);
 
   auto EOFCallback = [this]() {
-    if (trackQueue->isFinished()) {
-      sendEvent(EventType::DEPLETED);
-    }
+    sendEvent(EventType::DEPLETED);
   };
 
   auto trackLoadedCallback = [this](std::shared_ptr<QueuedTrack> track,
@@ -46,9 +44,23 @@ SpircHandler::SpircHandler(std::shared_ptr<cspot::Context> ctx) {
     sendEvent(EventType::PLAY_PAUSE, paused);
   };
 
+  // spot5: say why a track was given up; after too many, pause.
+  auto failedCallback = [this](const TrackFailure& failure, bool halt) {
+    // Paused first: whoever reads the failure then also sees the pause.
+    if (halt) {
+      playbackState->setPlaybackState(PlaybackState::State::Paused);
+      sendEvent(EventType::PLAY_PAUSE, true);
+    }
+    sendEvent(EventType::TRACK_FAILED, failure);
+    // Last: this waits while the connection to Spotify is lost.
+    if (halt) {
+      notify();
+    }
+  };
+
   this->ctx = ctx;
   this->trackPlayer = std::make_shared<TrackPlayer>(
-      ctx, trackQueue, EOFCallback, trackLoadedCallback);
+      ctx, trackQueue, EOFCallback, trackLoadedCallback, failedCallback);
 
   // Subscribe to mercury on session ready
   ctx->session->setConnectedHandler([this]() { this->subscribeToMercury(); });
@@ -129,8 +141,8 @@ void SpircHandler::seekMs(uint32_t position) {
   // The Seek frame's steps (handleFrame), started here.
   this->trackPlayer->seekMs(position);
   playbackState->updatePositionMs(position);
-  notify();
   sendEvent(EventType::SEEK, (int)position);
+  notify();  // last: it waits while the connection is lost
 }
 
 bool SpircHandler::jumpTo(uint32_t index) {
@@ -225,13 +237,7 @@ void SpircHandler::handleFrame(std::vector<uint8_t>& data) {
       break;
     }
     case MessageType_kMessageTypeSeek: {
-      this->trackPlayer->seekMs(playbackState->remoteFrame.position);
-
-      playbackState->updatePositionMs(playbackState->remoteFrame.position);
-
-      notify();
-
-      sendEvent(EventType::SEEK, (int)playbackState->remoteFrame.position);
+      seekMs(playbackState->remoteFrame.position);
       break;
     }
     case MessageType_kMessageTypeVolume:
@@ -375,6 +381,12 @@ void SpircHandler::setPause(bool isPaused) {
   }
   notify();
   sendEvent(EventType::PLAY_PAUSE, isPaused);
+  // spot5: Play after playback stopped on failures tries again
+  if (!isPaused && trackQueue->resumeHalted()) {
+    playbackState->updatePositionMs(0);
+    notify();
+    trackPlayer->resetState();
+  }
 }
 
 void SpircHandler::sendEvent(EventType type) {

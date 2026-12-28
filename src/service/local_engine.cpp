@@ -62,9 +62,10 @@ std::unique_ptr<LocalEngine> LocalEngine::start(const EngineConfig &config,
         progress(Stage::connecting);
         ctx.session->connectWithRandomAp();
         ctx.config.authData = ctx.session->authenticate(login);
+        ctx.config.username = login->username; // a token login learns it here
         if (ctx.config.authData.empty())
         {
-            error = "Spotify rejected the login";
+            error = "Spotify didn't accept the login. Try again, or forget it in Settings > Account.";
             return nullptr;
         }
     }
@@ -81,7 +82,7 @@ std::unique_ptr<LocalEngine> LocalEngine::start(const EngineConfig &config,
     engine->player_ = std::make_unique<Player>(engine->handler_, std::move(sink));
     if (!engine->player_->ok())
     {
-        error = "The sound output could not be started";
+        error = "Couldn't start the sound. Restart Spot5.";
         return nullptr;
     }
     engine->player_->set_volume(config.volume, config.phone_volume);
@@ -159,6 +160,11 @@ std::string LocalEngine::username() const
 std::string LocalEngine::country() const
 {
     return ctx_->config.countryCode;
+}
+
+std::string LocalEngine::account_type() const
+{
+    return ctx_->session->getAccountType();
 }
 
 bool LocalEngine::play(const PlayList &list, std::size_t start)

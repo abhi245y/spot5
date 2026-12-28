@@ -140,7 +140,13 @@ static std::vector<uint8_t> postProtobuf(
   if (!clientToken.empty()) {
     headers.push_back({"client-token", clientToken});
   }
-  return bell::HTTPClient::post(url, headers, body)->bytes();
+  try {
+    return bell::HTTPClient::post(url, headers, body)->bytes();
+  } catch (const std::exception& e) {
+    // spot5: this runs on the queue's thread, where it would end the app
+    CSPOT_LOG(error, "Token request failed: %s", e.what());
+    return {};
+  }
 }
 
 AccessKeyFetcher::AccessKeyFetcher(std::shared_ptr<cspot::Context> ctx)
@@ -163,8 +169,19 @@ std::string AccessKeyFetcher::getAccessKey() {
     return accessKey;
   }
 
-  updateAccessKey();
+  // spot5: the queue asks ten times a second; do not pass that on to Spotify
+  // while it is unreachable or refuses
+  const auto now = std::chrono::steady_clock::now();
+  if (now >= retryAt) {
+    updateAccessKey();
+    retryAt = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  }
 
+  // spot5: Spotify refuses an old key, and the track would count as failed;
+  // without a key the queue waits
+  if (ctx->timeProvider->getSyncedTimestamp() > validUntil) {
+    return {};
+  }
   return accessKey;
 }
 
@@ -363,6 +380,7 @@ void AccessKeyFetcher::updateAccessKey() {
       // Refresh at half the lifetime
       expiresAt =
           ctx->timeProvider->getSyncedTimestamp() + expiresIn * 1000LL / 2;
+      validUntil = expiresAt + expiresIn * 1000LL / 2;
       CSPOT_LOG(info, "Access token sucessfully fetched");
       success = true;
     } else if (response.which_response == Login5Response_error_tag) {

@@ -54,7 +54,8 @@ bool send_payload(const char *path, std::string &error)
     {
         if (fd >= 0)
             close(fd);
-        error = "Pairing needs the ELF loader running (port 9021)";
+        hui::sys::log("[APP] pairing: nothing listens on port %d (error %d)", kElfLoaderPort, errno);
+        error = "Pairing needs the ELF loader. Load it again, then try again.";
         return false;
     }
     size_t sent = 0;
@@ -97,13 +98,15 @@ int connect_control()
 }
 
 // Connects to the helper elfldr just started and waits for its "READY".
-int open_control()
+// `started` tells whether anything took the helper's port at all.
+int open_control(bool &started)
 {
     for (int attempt = 0; attempt < 30; ++attempt) // about 6 s
     {
         const int fd = connect_control();
         if (fd >= 0)
         {
+            started = true;
             timeval timeout{1, 0};
             setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
             char ready[6];
@@ -133,12 +136,15 @@ std::unique_ptr<Pairing> Pairing::start(const std::string &device_name, std::str
     }
     if (!send_payload(kHelper, error))
         return nullptr;
-    pairing->control_ = open_control();
+    bool started = false;
+    pairing->control_ = open_control(started);
     const std::string hello = "INFO " + std::to_string(pairing->info_json_.size()) + "\n" + pairing->info_json_;
     if (pairing->control_ < 0 ||
         send(pairing->control_, hello.data(), hello.size(), 0) != static_cast<ssize_t>(hello.size()))
     {
-        error = "The pairing helper did not answer";
+        error = started ? "Pairing didn't respond. Try again or sign in with a code."
+                        : "Pairing couldn't start on this PS5 software version. Sign in with a code.";
+        hui::sys::log("[APP] pairing: %s", error.c_str());
         return nullptr;
     }
     fcntl(pairing->control_, F_SETFL, fcntl(pairing->control_, F_GETFL) | O_NONBLOCK);

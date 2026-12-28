@@ -1,5 +1,5 @@
 // spot5 - Launch screen: title card and an honest loader; with nothing
-// saved, the loader makes way for how to pair the phone.
+// saved, the loader makes way for the two ways to sign in.
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // Techniques and numbers from ps5-homebrew-ui src/concepts/boot.cpp
@@ -11,9 +11,11 @@
 #include <cmath>
 #include <cstdio>
 #include <string>
+#include <vector>
 
 #include "core/tween.hpp"
 #include "screens/style.hpp"
+#include "third_party/qrcodegen/qrcodegen.h"
 #include "ui/glyphs.hpp"
 #include "ui/motion.hpp"
 
@@ -48,11 +50,16 @@ constexpr float kBarY = 928.0f;
 constexpr float kBarH = 8.0f;
 constexpr float kHandOver = 0.9f; // seconds "ready" stays before the hand-over
 
-// ---- pairing ----
-constexpr float kCardW = 460.0f;
-constexpr float kCardH = 84.0f;
-constexpr float kCardGap = 30.0f;
-constexpr float kCardY = 800.0f;
+// ---- signing in: two equal halves ----
+constexpr float kHalfGap = 48.0f;
+constexpr float kHalfW = (kRight - kMargin - kHalfGap) * 0.5f;
+constexpr float kHalfY = 578.0f;
+constexpr float kHalfH = 392.0f;
+constexpr float kPad = 40.0f;
+// The QR code: whole pixels per module (5 or more), quiet zone included.
+constexpr float kQrSide = 270.0f;
+constexpr int kQrQuiet = 4;       // modules of white around it
+constexpr int kQrMaxVersion = 7;  // 45 modules: still 5 px each
 
 const char *step_name(Step step)
 {
@@ -153,6 +160,16 @@ class Launch final : public Screen
         }
         if (ready_)
             ready_age_ += dt;
+
+        // A way in that failed to start can be started again.
+        if (model.connection == Connection::pairing && !model.sign_in.phone_error.empty() &&
+            input.is_pressed(Action::confirm))
+        {
+            feedback.play(audio::Cue::select);
+            commands.push_back(Command::retry);
+        }
+        if (model.sign_in.link != qr_link_)
+            encode_qr(model.sign_in.link);
 
         pair_.target = model.connection == Connection::pairing ? 1.0f : 0.0f;
         pair_.update(dt, 7.0f);
@@ -346,7 +363,7 @@ class Launch final : public Screen
         if (alpha <= 0.01f)
             return;
         const bool failed = model.connection == Connection::error;
-        std::string name = failed ? "Could not connect" : step_name(static_cast<Step>(step));
+        std::string name = failed ? model.heading : step_name(static_cast<Step>(step));
         if (!failed && static_cast<Step>(step) == Step::artwork && model.artwork_total > 0)
             name += "  " + std::to_string(model.artwork_done) + " / " + std::to_string(model.artwork_total);
         ui::text(list, context_.fonts.semibold, ui::upper(name), kMargin + 36, 906 + dy, 17,
@@ -434,64 +451,157 @@ class Launch final : public Screen
         list.pop_opacity();
     }
 
-    // How to pair: three steps on cards, then a radar while the console
-    // waits for the phone. Fades in over the loader's place.
-    void draw_pairing(gfx::DrawList &list, const Model &model) const
+    void encode_qr(const std::string &link)
     {
-        const float in = pair_.value;
-        if (in <= 0.01f)
+        qr_link_ = link;
+        qr_.assign(qrcodegen_BUFFER_LEN_FOR_VERSION(kQrMaxVersion), 0);
+        std::vector<std::uint8_t> scratch(qr_.size());
+        if (link.empty() ||
+            !qrcodegen_encodeText(link.c_str(), scratch.data(), qr_.data(), qrcodegen_Ecc_MEDIUM,
+                                  qrcodegen_VERSION_MIN, kQrMaxVersion, qrcodegen_Mask_AUTO, true))
+            qr_.clear();
+    }
+
+    // Dark on white, centred in the square at x, y.
+    void draw_qr(gfx::DrawList &list, float x, float y) const
+    {
+        if (qr_.empty())
             return;
-        const ui::Fonts &fonts = context_.fonts;
-        const float rise = 16.0f * (1.0f - in);
-        list.push_opacity(in);
-
-        ui::text(list, fonts.semibold, "Pair with your phone", kCentreX, 712 + rise, 40, kInk,
-                 gfx::Align::center);
-        ui::text(list, fonts.regular, "Your phone and this PS5 need to be on the same network.",
-                 kCentreX, 754 + rise, 24, kInk.with_alpha(0.6f), gfx::Align::center);
-
-        const std::string steps[3][2] = {{"Open Spotify on", "your phone"},
-                                         {"Tap the", "devices icon"},
-                                         {"Choose", model.device_name}};
-        const float left = kCentreX - (3.0f * kCardW + 2.0f * kCardGap) * 0.5f;
-        for (int i = 0; i < 3; ++i)
+        const int size = qrcodegen_getSize(qr_.data());
+        const float module = std::floor(kQrSide / static_cast<float>(size + 2 * kQrQuiet));
+        const float side = module * static_cast<float>(size + 2 * kQrQuiet);
+        const float left = std::floor(x + (kQrSide - side) * 0.5f);
+        const float top = std::floor(y + (kQrSide - side) * 0.5f);
+        list.rounded_rect({left, top, side, side}, module, Color::rgb(0xffffff));
+        for (int row = 0; row < size; ++row)
         {
-            const float arrive = tween::stagger(pair_age_, i, 0.09f, 0.5f);
-            const Rect card{left + static_cast<float>(i) * (kCardW + kCardGap),
-                            kCardY + rise + 14.0f * (1.0f - arrive), kCardW, kCardH};
-            list.push_opacity(arrive);
-            list.bordered_rect(card, 18, kInk.with_alpha(0.05f), 1.5f, kGreen.with_alpha(0.28f));
-            const float cx = card.x + 44;
-            const float cy = card.y + card.h * 0.5f;
-            list.ring(cx, cy, 21, 2, kGreen);
-            char digit[2] = {static_cast<char>('1' + i), 0};
-            ui::text(list, fonts.mono, digit, cx, cy + 8, 22, kGreen, gfx::Align::center);
-            list.push_clip({card.x, card.y, card.w - 20, card.h}); // long device names
-            const float lead = ui::text(list, fonts.regular, steps[i][0], card.x + 84, cy + 9, 26,
-                                        kInk.with_alpha(0.75f));
-            ui::text(list, fonts.semibold, steps[i][1], card.x + 84 + lead + 8, cy + 9, 26,
-                     i == 2 ? kMint : kInk);
-            list.pop_clip();
-            list.pop_opacity();
+            for (int from = 0; from < size; ++from)
+            {
+                int to = from; // neighbours in a row as one bar: no seams
+                while (to < size && qrcodegen_getModule(qr_.data(), to, row))
+                    ++to;
+                if (to == from)
+                    continue;
+                list.rounded_rect({left + module * static_cast<float>(kQrQuiet + from),
+                                   top + module * static_cast<float>(kQrQuiet + row),
+                                   module * static_cast<float>(to - from), module},
+                                  0.0f, kNight);
+                from = to;
+            }
         }
+    }
 
-        // Radar: rings go out from a dot, like the console calling out.
-        const std::string waiting = ui::upper("Waiting for your phone");
-        const float waiting_w = fonts.semibold.measure(waiting, 17, 3.5f);
-        const float spin_x = kCentreX - (waiting_w + 36.0f) * 0.5f + 11.0f;
-        const float spin_y = 948;
+    // Rings going out from a dot, then what is being waited for.
+    void draw_waiting(gfx::DrawList &list, float x, float y, const char *what) const
+    {
         const bool reduced = context_.settings.reduced_motion;
         for (int k = 0; k < 3; ++k)
         {
             const float phase =
                 reduced ? 0.33f * static_cast<float>(k + 1)
                         : std::fmod(clock_ * 0.55f + static_cast<float>(k) / 3.0f, 1.0f);
-            list.ring(spin_x, spin_y, 6.0f + 20.0f * phase, 2,
-                      kGreen.with_alpha(0.65f * (1.0f - phase)));
+            list.ring(x, y, 6.0f + 20.0f * phase, 2, kGreen.with_alpha(0.65f * (1.0f - phase)));
         }
-        list.circle(spin_x, spin_y, 5, kMint);
-        ui::text(list, fonts.semibold, waiting, spin_x + 25, spin_y + 6, 17, kInk.with_alpha(0.85f),
-                 gfx::Align::left, 3.5f);
+        list.circle(x, y, 5, kMint);
+        ui::text(list, context_.fonts.semibold, ui::upper(what), x + 40, y + 6, 17,
+                 kInk.with_alpha(0.85f), gfx::Align::left, 3.5f);
+    }
+
+    void draw_half(gfx::DrawList &list, const Rect &card, const char *title) const
+    {
+        list.bordered_rect(card, 24, kInk.with_alpha(0.05f), 1.5f, kGreen.with_alpha(0.28f));
+        ui::text(list, context_.fonts.semibold, title, card.x + kPad, card.y + 58, 34, kInk);
+    }
+
+    // The Spotify app half: three steps, then the console waiting.
+    void draw_phone_half(gfx::DrawList &list, const Model &model, const Rect &card) const
+    {
+        const ui::Fonts &fonts = context_.fonts;
+        draw_half(list, card, "Use the Spotify app");
+        const float x = card.x + kPad;
+        if (!model.sign_in.phone_error.empty())
+        {
+            ui::paragraph(list, fonts.regular, "The Spotify app can't find this PS5 right now.", x,
+                          card.y + 130, 28, card.w - 2 * kPad, 40, kInk, 2);
+            ui::paragraph(list, fonts.regular,
+                          model.sign_in.phone_error, x, card.y + 190,
+                          24, card.w - 2 * kPad, 34, kInk.with_alpha(0.6f), 2);
+            return;
+        }
+        ui::text(list, fonts.regular, "Your phone and this PS5 need to be on the same network.", x,
+                 card.y + 98, 23, kInk.with_alpha(0.6f));
+        const std::string steps[3][2] = {{"Open Spotify on", "your phone"},
+                                         {"Tap the", "devices icon"},
+                                         {"Choose", model.device_name}};
+        list.push_clip({card.x, card.y, card.w - 20, card.h}); // long device names
+        for (int i = 0; i < 3; ++i)
+        {
+            const float arrive = tween::stagger(pair_age_, i, 0.09f, 0.5f);
+            const float cy = card.y + 154 + 54.0f * static_cast<float>(i) + 10.0f * (1.0f - arrive);
+            list.push_opacity(arrive);
+            list.ring(x + 19, cy, 19, 2, kGreen);
+            char digit[2] = {static_cast<char>('1' + i), 0};
+            ui::text(list, fonts.mono, digit, x + 19, cy + 7, 20, kGreen, gfx::Align::center);
+            const float lead = ui::text(list, fonts.regular, steps[i][0], x + 58, cy + 9, 26,
+                                        kInk.with_alpha(0.75f));
+            ui::text(list, fonts.semibold, steps[i][1], x + 58 + lead + 8, cy + 9, 26,
+                     i == 2 ? kMint : kInk);
+            list.pop_opacity();
+        }
+        list.pop_clip();
+        draw_waiting(list, x + 19, card.y + 340, "Waiting for your phone");
+    }
+
+    // The code half: the QR code, the page's address and the code.
+    void draw_code_half(gfx::DrawList &list, const Model &model, const Rect &card) const
+    {
+        const ui::Fonts &fonts = context_.fonts;
+        const SignIn &in = model.sign_in;
+        draw_half(list, card, "Sign in with a code");
+        const float x = card.x + kPad;
+        if (!in.code_error.empty())
+        {
+            ui::paragraph(list, fonts.regular, in.code_error, x, card.y + 130, 28, card.w - 2 * kPad,
+                          40, kInk, 3);
+            return;
+        }
+        if (in.code.empty())
+        {
+            draw_waiting(list, x + 19, card.y + 130, "Getting your code");
+            return;
+        }
+        draw_qr(list, x, card.y + 90);
+        // Beside the QR code (or in its place, should it not fit one).
+        const float tx = qr_.empty() ? x : x + kQrSide + 36;
+        const float width = card.x + card.w - kPad * 0.5f - tx;
+        ui::text(list, fonts.regular, "Scan with your phone's camera.", tx, card.y + 126, 23,
+                 kInk.with_alpha(0.6f));
+        const float lead = ui::text(list, fonts.regular, "Go to", tx, card.y + 188, 28,
+                                    kInk.with_alpha(0.75f));
+        list.push_clip({tx, card.y, width, card.h});
+        ui::text(list, fonts.semibold, in.page, tx + lead + 10, card.y + 188, 28, kMint);
+        list.pop_clip();
+        ui::text(list, fonts.regular, "and enter this code:", tx, card.y + 232, 23,
+                 kInk.with_alpha(0.6f));
+        // Large and monospaced: 0 and O, 1 and I stay apart.
+        constexpr float kSize = 76.0f;
+        constexpr float kTracking = 6.0f;
+        const float wide = fonts.mono.measure(in.code, kSize, kTracking);
+        const float fit = wide > width ? width / wide : 1.0f;
+        ui::text(list, fonts.mono, in.code, tx, card.y + 322, kSize * fit, kInk, gfx::Align::left,
+                 kTracking * fit);
+    }
+
+    // The two ways to sign in. Fades in over the loader's place.
+    void draw_pairing(gfx::DrawList &list, const Model &model) const
+    {
+        const float in = pair_.value;
+        if (in <= 0.01f)
+            return;
+        const float rise = 16.0f * (1.0f - in);
+        list.push_opacity(in);
+        draw_phone_half(list, model, {kMargin, kHalfY + rise, kHalfW, kHalfH});
+        draw_code_half(list, model, {kMargin + kHalfW + kHalfGap, kHalfY + rise, kHalfW, kHalfH});
         list.pop_opacity();
     }
 
@@ -502,7 +612,7 @@ class Launch final : public Screen
         const bool failed = model.connection == Connection::error;
         list.push_opacity(tween::stagger(age_, 4, 0.08f, 0.6f));
         const ui::GlyphStyle glyphs = style::hint_style();
-        if (failed)
+        if (failed || (model.connection == Connection::pairing && !model.sign_in.phone_error.empty()))
         {
             const ui::Hint hints[] = {{ui::Button::cross, "Try again"},
                                       {ui::Button::touchpad, "Settings"}};
@@ -530,6 +640,8 @@ class Launch final : public Screen
     tween::Spring spinner_;
     tween::Spring pair_; // 1 while pairing: the steps replace the loader
     float pair_age_ = 0.0f;
+    std::string qr_link_;          // what qr_ encodes
+    std::vector<std::uint8_t> qr_; // empty: nothing to show
     ui::Pulse flash_;
     ui::Pulse deny_;
     bool ready_ = false;

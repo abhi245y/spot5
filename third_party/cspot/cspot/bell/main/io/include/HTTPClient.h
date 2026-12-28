@@ -81,8 +81,9 @@ class HTTPClient {
     bell::URLParser urlParser;
     bell::SocketStream socketStream;
 
-    struct phr_header phResponseHeaders[32];
-    const size_t HTTP_BUF_SIZE = 1024;
+    // spot5: room for web servers with many and long headers (cookies, CSP).
+    struct phr_header phResponseHeaders[64];
+    const size_t HTTP_BUF_SIZE = 16 * 1024;
 
     std::vector<uint8_t> httpBuffer = std::vector<uint8_t>(HTTP_BUF_SIZE);
     std::vector<uint8_t> rawBody = std::vector<uint8_t>();

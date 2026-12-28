@@ -136,7 +136,7 @@ constexpr Row kPlaybackRows[] = {
      Field::volume},
     {"Phone controls volume", "The volume buttons on your phone also turn this console up and down.",
      Kind::toggle, Field::phone_volume},
-    {"Background play", "Keeps the music playing in games and after you close Spot5. Needs the ELF loader. Reconnects to apply.",
+    {"Background play", "Keeps the music playing in games and after you close Spot5. Needs the ELF loader. Spot5 reconnects when you change this.",
      Kind::toggle, Field::background},
     {"Control Center card", "With Background play on, press the PS button once to see and control the music.",
      Kind::toggle, Field::card},
@@ -149,7 +149,7 @@ constexpr Row kDeviceRows[] = {
 };
 constexpr Row kAccountRows[] = {
     {"Signed in as", "The Spotify account this console plays for.", Kind::info, Field::account},
-    {"Forget this login", "Deletes the saved login from this console. You will need to pair again.",
+    {"Forget this login", "Deletes the saved login from this console. You will need to sign in again.",
      Kind::action, Field::forget},
 };
 constexpr Row kDisplayRows[] = {
@@ -186,7 +186,6 @@ constexpr int kCategoryCount = 6;
 constexpr const char *kQualities[] = {"96 kbps", "160 kbps", "320 kbps"};
 constexpr const char *kResolutions[] = {"1080p", "1440p", "4K"};
 constexpr const char *kSongMenus[] = {"Side panel", "Pop-up"};
-constexpr const char *kQualityNames[] = {"Normal", "High", "Very high"};
 constexpr const char *kMotionNotes[] = {
     "Screens fade instead of sliding",
     "Backdrops and glows hold still",
@@ -1093,8 +1092,7 @@ class ControlRoom final : public Screen
         list.push_opacity(extra_in);
         switch (index)
         {
-        case 0:
-            draw_level(list, y);
+        case 0: // its rows fill the page
             break;
         case 1:
             draw_device_card(list, y);
@@ -1298,58 +1296,6 @@ class ControlRoom final : public Screen
         ui::text(list, context_.fonts.semibold, title, card.x + kRowPad, card.y + 42, 16,
                  kInk.with_alpha(0.5f), gfx::Align::left, 3.5f);
         return card;
-    }
-
-    // Playback: the stream being asked for, and the level this console adds.
-    void draw_level(gfx::DrawList &list, float dy) const
-    {
-        const ui::Fonts &fonts = context_.fonts;
-        const Rect card = draw_card(list, 0, dy, "WHAT YOU HEAR");
-        const Control &quality = control(Field::quality);
-        draw_changing(list, fonts.mono, quality, kQualities[std::clamp(quality.previous, 0, 2)],
-                      kQualities[std::clamp(quality.seen, 0, 2)], card.x + kRowPad, card.y + 100,
-                      40, kInk, gfx::Align::left);
-        ui::text(list, fonts.regular, kQualityNames[std::clamp(quality.seen, 0, 2)],
-                 card.x + kRowPad, card.y + 142, 22, kInk.with_alpha(0.6f));
-
-        // The console's level as a meter in decibels (perceptual curve).
-        constexpr int kSegments = 32;
-        const float x0 = card.x + 420;
-        const float x1 = card.x + card.w - 180;
-        const float pitch = (x1 - x0) / as_float(kSegments);
-        const float cy = card.y + 110;
-        const Control &volume = control(Field::volume);
-        const float step = std::max(volume.level.value, 0.0f) / 10.0f;
-        const float db = step > 0.001f ? 40.0f * std::log10(step) : -96.0f;
-        const float lit = tween::clamp01(1.0f + db / 48.0f) * as_float(kSegments);
-        for (int s = 0; s < kSegments; ++s)
-        {
-            const float amount = tween::clamp01(lit - as_float(s));
-            const Color on = gfx::mix(gfx::mix(kAccent, kSurface, 0.4f), kAccent,
-                                      as_float(s) / as_float(kSegments));
-            list.rounded_rect({x0 + as_float(s) * pitch, cy - 10, pitch - 4, 20}, 3,
-                              gfx::mix(kInk.with_alpha(0.1f), on, amount));
-        }
-        const float right = card.x + card.w - kRowPad;
-        if (volume.seen == 0)
-        {
-            ui::text(list, fonts.regular, "Muted", right, centred(cy, 22), 22, kInk.with_alpha(0.6f),
-                     gfx::Align::right);
-        }
-        else
-        {
-            char text[16];
-            std::snprintf(text, sizeof(text), "%.0f",
-                          static_cast<double>(40.0f * std::log10(as_float(volume.seen) / 10.0f)));
-            ui::text(list, fonts.regular, "dB", right, centred(cy, 22), 22, kInk.with_alpha(0.6f),
-                     gfx::Align::right);
-            ui::text(list, fonts.mono, text, right - 36, centred(cy, 22), 22,
-                     kInk.with_alpha(0.9f), gfx::Align::right);
-        }
-        ui::text(list, fonts.regular,
-                 context_.settings.phone_volume ? "Your phone's volume applies on top"
-                                                : "Your phone's volume buttons are ignored",
-                 x0, card.y + 160, 22, kInk.with_alpha(0.6f));
     }
 
     // Device: how the name looks in the phone's list.

@@ -7,7 +7,9 @@
 
 #pragma once
 
+#include <optional>
 #include <string>
+#include <utility>
 
 #include "service/engine.hpp"
 
@@ -29,12 +31,18 @@ class CoreEngine : public Engine
     bool login(const EngineConfig &config, const std::string &login, std::string &error,
                const Progress &progress);
 
+    // The refreshed login of that; empty if the core was signed in already.
+    const std::string &credentials() const { return credentials_; }
+
     void pump(int wait_ms) override;
     bool connected() const override { return fd_ >= 0 && state_.connected; }
     Health health() const override;
     std::string username() const override { return state_.username; }
     std::string country() const override { return state_.country; }
+    std::string account_type() const override { return state_.account; }
     NowPlaying now_playing() override;
+    std::optional<cspot::TrackFailure> take_failure() override { return std::exchange(failure_, std::nullopt); }
+    int phone_volume() const override { return state_.phone_volume; }
     std::vector<std::string> queue(int &index) const override;
     int volume() const override { return state_.volume; }
 
@@ -51,9 +59,10 @@ class CoreEngine : public Engine
   private:
     struct State
     {
-        std::string stage, error, sound, username, country;
+        std::string stage, error, sound, username, country, account;
         bool connected = false;
         int volume = -1;
+        int phone_volume = 65535;
         std::vector<std::string> queue;
         int index = -1;
         NowPlaying now;
@@ -67,8 +76,9 @@ class CoreEngine : public Engine
     void drop();
 
     int fd_ = -1;
-    std::string in_, build_;
+    std::string in_, build_, credentials_;
     State state_;
+    std::optional<cspot::TrackFailure> failure_;
     std::int64_t position_at_us_ = 0; // when state_.now.position_ms was true
     int next_id_ = 1, reply_id_ = 0;
     bool reply_ok_ = false;
