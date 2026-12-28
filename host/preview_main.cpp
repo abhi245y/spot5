@@ -103,6 +103,7 @@ struct Beat
 };
 
 std::shared_ptr<const screens::Queue> fixture_queue();
+std::shared_ptr<const screens::ArtistPage> g_shown_artist; // kept while a failed one shows
 
 // Search: the screen asks, a beat answers (so "searching" can be seen) with
 // tests/search-reply.json, with nothing, or with a failure.
@@ -416,6 +417,13 @@ const std::vector<Beat> &script()
         {0.6f, nullptr, action_bit(Action::confirm), "06p5-popup-artists"},
         {0.4f, nullptr, action_bit(Action::back)},
         {0.6f, [](Model &) { g_settings->song_menu = 0; }, action_bit(Action::back)},
+        // The same page when it could not be loaded.
+        {0.6f, [](Model &m) {
+             auto failed = std::make_shared<screens::PlaylistPage>(*m.page);
+             failed->tracks.clear();
+             failed->error = "Couldn't load it. Try again in a moment.";
+             m.page = failed;
+         }, 0, "06e3-page-failed"},
         {0.8f, nullptr, action_bit(Action::back), "06e2-back-home"},
         {0.6f, [](Model &m) { m.notice = "This can't be played here yet"; ++m.notice_id; }, 0, "06f-notice"},
         // Library: R1 from Home, filter with R2, sort with Square, open an artist.
@@ -428,6 +436,15 @@ const std::vector<Beat> &script()
         {0.2f, nullptr, action_bit(Action::jump_next)},
         {0.9f, nullptr, action_bit(Action::west), "06l5-artists-sorted"},
         {1.3f, nullptr, action_bit(Action::confirm), "06a1-artist"},
+        {0.6f, [](Model &m) {
+             g_shown_artist = m.artist;
+             auto failed = std::make_shared<screens::ArtistPage>();
+             failed->card = m.artist->card;
+             failed->loading = false;
+             failed->error = "Couldn't load this artist. Try again in a moment.";
+             m.artist = failed;
+         }, 0, "06a4-artist-failed"},
+        {0.3f, [](Model &m) { m.artist = g_shown_artist; }},
         {0.3f, nullptr, 0, nullptr, Direction::down},
         {0.9f, nullptr, 0, "06a2-artist-popular", Direction::down},
         {0.3f, nullptr, 0, nullptr, Direction::down},

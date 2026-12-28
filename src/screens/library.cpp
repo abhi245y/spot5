@@ -609,7 +609,7 @@ class LibraryScreen final : public Screen
         const char *headline = failed                                ? "Couldn't load your library"
                                : model.library_loading || !library_ ? "Loading your library"
                                                                     : "Nothing here yet";
-        const char *line = failed                                ? "Try again in a moment."
+        const char *line = failed                                ? "Press R3 to try again."
                            : model.library_loading || !library_ ? "Playlists, albums and artists you saved on Spotify."
                            : filter_ == Filter::artists ? "Artists you follow on Spotify show up here."
                            : filter_ == Filter::albums  ? "Albums you save on Spotify show up here."

@@ -638,9 +638,13 @@ void Controller::step_browser()
     {
         if (artist->card.uri == artist_uri_)
         {
-            if (!artist->error.empty())
-                set_notice(artist->error);
             std::scoped_lock guard(lock_);
+            if (!artist->error.empty() && status_.artist)
+            {
+                auto named = std::make_shared<screens::ArtistPage>(*artist);
+                named->card = status_.artist->card; // the page says so, under the name it had
+                artist = std::move(named);
+            }
             status_.artist = std::move(artist);
         }
     }
@@ -801,33 +805,21 @@ void Controller::handle_request(const screens::Request &request)
             visits_.erase(visits_.begin());
         if (visit_artist)
         {
-            auto loading = std::make_shared<screens::ArtistPage>();
-            loading->card = request.card;
-            artist_uri_ = request.card.uri;
-            {
-                std::scoped_lock guard(lock_);
-                status_.artist = std::move(loading);
-            }
-            browser.artist(request.card.uri);
-            set_busy("Loading " + request.card.title, Until::artist_loaded);
+            load_artist(request.card);
             break;
         }
         page_ = {};
         page_.card = request.card;
-        page_uris_.clear();
-        publish_page();
-        radio_seed_.clear();
-        if (request.kind == Kind::radio)
-        {
-            radio_seed_ = request.card.uri; // played once its playlist arrives
-            browser.radio(request.card.uri);
-            set_busy("Loading song radio", Until::page_loaded);
-            break;
-        }
-        browser.open(request.card.uri);
-        set_busy("Loading " + request.card.title, Until::page_loaded);
+        radio_seed_ = request.kind == Kind::radio ? request.card.uri : std::string(); // played once its playlist arrives
+        load_page();
         break;
     }
+    case Kind::reload:
+        if (request.card.uri == page_.card.uri)
+            load_page();
+        else if (request.card.uri == artist_uri_)
+            load_artist(request.card);
+        break;
     case Kind::back:
         if (!visits_.empty())
         {
@@ -836,14 +828,23 @@ void Controller::handle_request(const screens::Request &request)
             if (visit.artist)
             {
                 artist_uri_ = visit.artist_uri;
-                std::scoped_lock guard(lock_);
-                status_.artist = std::move(visit.artist_page);
+                const bool loaded = visit.artist_page && !visit.artist_page->loading;
+                const screens::Card card = visit.artist_page ? visit.artist_page->card : screens::Card{};
+                {
+                    std::scoped_lock guard(lock_);
+                    status_.artist = std::move(visit.artist_page);
+                }
+                if (!loaded && !card.uri.empty()) // its answer came while another page was open
+                    load_artist(card);
             }
             else
             {
                 page_ = std::move(visit.page);
                 page_uris_ = std::move(visit.uris);
-                publish_page();
+                if (page_.loading && !page_.card.uri.empty()) // as above
+                    load_page();
+                else
+                    publish_page();
             }
         }
         break;
@@ -1022,6 +1023,33 @@ void Controller::step_busy()
 }
 
 // A card's title from the open page or Home (for the busy pill).
+void Controller::load_page()
+{
+    page_.loading = true;
+    page_.error.clear();
+    page_uris_.clear();
+    publish_page();
+    const bool radio = page_.card.uri.rfind("spotify:track:", 0) == 0; // a song's radio, not known by its own URI yet
+    if (radio)
+        session_->browser().radio(page_.card.uri);
+    else
+        session_->browser().open(page_.card.uri);
+    set_busy(radio ? std::string("Loading song radio") : "Loading " + page_.card.title, Until::page_loaded);
+}
+
+void Controller::load_artist(const screens::Card &card)
+{
+    auto loading = std::make_shared<screens::ArtistPage>();
+    loading->card = card;
+    artist_uri_ = card.uri;
+    {
+        std::scoped_lock guard(lock_);
+        status_.artist = std::move(loading);
+    }
+    session_->browser().artist(card.uri);
+    set_busy("Loading " + card.title, Until::artist_loaded);
+}
+
 std::string Controller::title_of(const std::string &uri)
 {
     if (uri.empty())

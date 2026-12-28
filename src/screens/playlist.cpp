@@ -126,6 +126,17 @@ class Playlist final : public Screen
         }
         const int rows = static_cast<int>(page->tracks.size());
         navigate(input, dt, feedback, rows);
+        if (!page->error.empty())
+            zone_ = Zone::actions; // there is no list
+        if (!page->error.empty() && input.is_pressed(Action::r3))
+        {
+            Request reload;
+            reload.kind = Request::Kind::reload;
+            reload.card = page->card;
+            context_.requests.push_back(reload);
+            feedback.play(audio::Cue::select);
+            return;
+        }
 
         if (input.is_pressed(Action::confirm))
         {
@@ -511,6 +522,8 @@ class Playlist final : public Screen
         int count = 0;
         if (!page.tracks.empty() || zone_ == Zone::actions)
             hints[count++] = {ui::Button::cross, play};
+        if (!page.error.empty())
+            hints[count++] = {ui::Button::right_stick, "Try again"};
         if (zone_ == Zone::list)
         {
             hints[count++] = {ui::Button::l1, "Page", ui::Button::r1};

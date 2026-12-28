@@ -88,9 +88,25 @@ class ArtistScreen final : public Screen
             for (ui::Scroller &shelf : shelves_)
                 shelf.position.snap(0.0f);
         }
-        navigate(*page, input, feedback);
-        if (input.is_pressed(Action::confirm))
-            activate(*page, feedback);
+        const bool failed = !page->error.empty(); // only its name to show then
+        if (failed)
+        {
+            zone_ = Zone::actions;
+            if (input.is_pressed(Action::r3))
+            {
+                Request reload;
+                reload.kind = Request::Kind::reload;
+                reload.card = page->card;
+                context_.requests.push_back(reload);
+                feedback.play(audio::Cue::select);
+            }
+        }
+        else
+        {
+            navigate(*page, input, feedback);
+            if (input.is_pressed(Action::confirm))
+                activate(*page, feedback);
+        }
         if (zone_ == Zone::popular && index_[1] < static_cast<int>(page->top.size()) &&
             input.is_pressed(Action::menu))
             context_.song_pick =
@@ -135,10 +151,13 @@ class ArtistScreen final : public Screen
         list.push_transform(1.0f, 0, 0, 0, -scroll_.value);
         draw_banner(list, *page);
         draw_title(list, *page);
-        draw_popular(list, model, *page);
-        draw_shelf(list, "Albums", page->albums, 0, kAlbumsTop);
-        draw_shelf(list, "Singles and EPs", page->singles, 1, kAlbumsTop + kShelfPitch);
-        draw_ring(list);
+        if (page->error.empty())
+        {
+            draw_popular(list, model, *page);
+            draw_shelf(list, "Albums", page->albums, 0, kAlbumsTop);
+            draw_shelf(list, "Singles and EPs", page->singles, 1, kAlbumsTop + kShelfPitch);
+            draw_ring(list);
+        }
         list.pop_transform();
         // The hint row sits on a scrim, over whatever has scrolled under it.
         list.gradient_rect({0, 880, gfx::kVirtualWidth, 90}, 0, palette_[0].value(0.0f), palette_[0].value(0.96f));
@@ -360,8 +379,15 @@ class ArtistScreen final : public Screen
         const float size = fonts.semibold.measure(page.card.title, 110) <= 1500 ? 110.0f : 76.0f;
         ui::text(list, fonts.semibold, fonts.semibold.font->fit(page.card.title, size, 1600), kMargin - 6,
                  kNameBaseline + rise, size, kWhite);
-        ui::text(list, fonts.semibold, page.loading ? std::string("Loading\xE2\x80\xA6") : page.listeners, kMargin,
+        ui::text(list, fonts.semibold, page.loading            ? std::string("Loading\xE2\x80\xA6")
+                                         : !page.error.empty() ? page.error
+                                                               : page.listeners, kMargin,
                  kNameBaseline + 52 + rise, 26, kWhite.with_alpha(0.82f));
+        if (!page.error.empty())
+        {
+            list.pop_opacity();
+            return;
+        }
         // Spotify's green Play, then Shuffle.
         const Rect play = action_rect(0);
         list.rounded_rect(play, play.h * 0.5f, kGreen);
@@ -445,7 +471,7 @@ class ArtistScreen final : public Screen
         list.pop_opacity();
     }
 
-    void draw_hints(gfx::DrawList &list, const Model &model, const ArtistPage &) const
+    void draw_hints(gfx::DrawList &list, const Model &model, const ArtistPage &page) const
     {
         style::hint_fade(list); // content scrolled down there fades out before the hints
         if (context_.song_menu_open)
@@ -456,7 +482,10 @@ class ArtistScreen final : public Screen
                                                      : "Open";
         ui::Hint hints[4];
         int count = 0;
-        hints[count++] = {ui::Button::cross, cross};
+        if (page.error.empty())
+            hints[count++] = {ui::Button::cross, cross};
+        else
+            hints[count++] = {ui::Button::right_stick, "Try again"};
         if (zone_ == Zone::popular)
             hints[count++] = {ui::Button::options, "More"};
         hints[count++] = {ui::Button::circle, "Back \xC2\xB7 Hold: Home"};
