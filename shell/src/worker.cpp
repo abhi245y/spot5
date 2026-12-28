@@ -621,14 +621,14 @@ extern "C" void* elf_main(void*) {
         publish_status(State::Ready);
     }
 
-    char off_path[256];
-    const bool can_switch = join_path(off_path, sizeof off_path, kWorkerDir, "off");
+    char on_path[256];
+    const bool can_switch = join_path(on_path, sizeof on_path, kWorkerDir, "card-on");
     std::uint64_t looked = 0;
     for (;;) {
         // The card turned off or on in Settings: the Control Center alone starts again.
         if (can_switch && g_req.card && now_ms() - looked > 2000) {
             looked = now_ms();
-            const bool off = access(off_path, F_OK) == 0;
+            const bool off = access(on_path, F_OK) != 0;
             if (g_off.exchange(off) != off) {
                 log_line("card turned %s", off ? "off" : "on");
                 if (g_status.reload_queued) g_reload_pending.store(true);
