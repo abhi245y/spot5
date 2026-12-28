@@ -669,11 +669,10 @@ void Browser::fetch_library(int interrupted)
             std::scoped_lock guard(lock_);
             if (stop_)
                 return;
-            // Somebody opened a page or searches: that goes first, and this starts again after
-            // it. Three times at most, so that it gets done.
+            // Somebody opened a page, waits for its titles or searches: that goes first, and this
+            // starts again after it. Three times at most, so that it gets done.
             if (offset > 0 && interrupted < 3 && std::any_of(jobs_.begin(), jobs_.end(), [](const Job &job) {
-                    return job.kind != Job::Kind::refresh && job.kind != Job::Kind::library &&
-                           job.kind != Job::Kind::describe;
+                    return job.kind != Job::Kind::refresh && job.kind != Job::Kind::library;
                 }))
             {
                 Job again;
