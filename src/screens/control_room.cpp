@@ -173,7 +173,7 @@ constexpr Row kAboutRows[] = {
      Kind::action, Field::reset},
 };
 constexpr Row kQuitRows[] = {
-    {"Quit Spot5", "The music stops and the app closes. The PS button can also close it.",
+    {"Quit Spot5", "The music stops and the app closes.",
      Kind::action, Field::quit},
 };
 
@@ -1564,8 +1564,7 @@ class ControlRoom final : public Screen
             : shown == Ask::reset
                 ? "Every option on these pages goes back to how it was when the app first started, "
                   "time zone included."
-                : "The music stops and the app closes. You can also close it any time with the PS "
-                  "button.";
+                : "The music stops and the app closes.";
         const char *yes = shown == Ask::forget  ? "Forget"
                           : shown == Ask::clear ? "Clear"
                           : shown == Ask::reset ? "Reset"
