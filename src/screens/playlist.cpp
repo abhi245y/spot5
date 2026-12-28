@@ -379,10 +379,13 @@ class Playlist final : public Screen
         const std::size_t dot = subtitle.find(" \xC2\xB7 ");
         const std::string type = subtitle.substr(0, dot);
         const std::string owner = dot == std::string::npos ? std::string() : subtitle.substr(dot + 4);
-        ui::text(list, fonts.semibold, fonts.semibold.font->fit(page.card.title, 64, kColumnW), x - 3, 232, 64,
+        const float size = fonts.semibold.measure(page.card.title, 64) <= kColumnW ? 64.0f : 44.0f;
+        ui::text(list, fonts.semibold, fonts.semibold.font->fit(page.card.title, size, kColumnW), x - 3, 232, size,
                  kWhite);
 
-        std::string line = type + (owner.empty() ? "" : "  \xC2\xB7  " + owner);
+        // Room for the type, the number of songs and their length is kept.
+        std::string line =
+            type + (owner.empty() ? "" : "  \xC2\xB7  " + fonts.regular.font->fit(owner, 26, kColumnW - 460));
         if (!page.loading && !page.tracks.empty())
         {
             std::uint64_t total = 0;
@@ -393,7 +396,7 @@ class Playlist final : public Screen
                 all = all && row.duration_ms > 0;
             }
             // The Library's Liked Songs card says how many there are where others name their owner.
-            const std::string count = std::to_string(page.tracks.size()) + " songs";
+            const std::string count = std::to_string(page.tracks.size()) + (page.tracks.size() == 1 ? " song" : " songs");
             if (owner != count)
                 line += (line.empty() ? "" : "  \xC2\xB7  ") + count;
             if (all)

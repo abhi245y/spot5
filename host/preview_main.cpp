@@ -424,6 +424,14 @@ const std::vector<Beat> &script()
              failed->error = "Couldn't load it. Try again in a moment.";
              m.page = failed;
          }, 0, "06e3-page-failed"},
+        {0.6f, [](Model &m) {
+             auto single = std::make_shared<screens::PlaylistPage>(*m.page);
+             single->card.title = "Hi Nanna (Original Motion Picture Soundtrack), Side A and Side B";
+             single->card.subtitle = "Album \xC2\xB7 Hesham Abdul Wahab and a Name That Goes On, Another Name That Goes On";
+             single->tracks.assign(g_rows.begin(), g_rows.begin() + 1);
+             single->error.clear();
+             m.page = single;
+         }, 0, "06e4-page-long-title"},
         {0.8f, nullptr, action_bit(Action::back), "06e2-back-home"},
         {0.6f, [](Model &m) { m.notice = "This can't be played here yet"; ++m.notice_id; }, 0, "06f-notice"},
         // Library: R1 from Home, filter with R2, sort with Square, open an artist.
