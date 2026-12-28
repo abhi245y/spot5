@@ -283,7 +283,8 @@ bool parse_library_page(const std::string &reply, std::vector<screens::LibraryIt
                 out.card.title = drawable(str(data, "name", "Liked Songs"));
                 out.card.image = pick(field(data, "image"), 300);
                 out.card.image_large = pick(field(data, "image"), 640);
-                out.card.subtitle = "Playlist \xC2\xB7 " + std::to_string(num(data, "count")) + " songs";
+                const auto count = num(data, "count");
+                out.card.subtitle = "Playlist \xC2\xB7 " + std::to_string(count) + (count == 1 ? " song" : " songs");
             }
             if (!out.card.uri.empty() && !out.card.title.empty())
                 items.push_back(std::move(out));

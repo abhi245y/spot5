@@ -127,6 +127,9 @@ class Controller
     void step_browser();
     void handle_request(const screens::Request &request);
     void publish_page();
+    void load_page();                              // asks for page_'s tracks
+    void load_artist(const screens::Card &card);
+    void stop_waiting_for_page();
     void step_queue();
     void refresh_home(const char *why);
     void set_notice(const std::string &text, bool stays = false);
@@ -183,6 +186,7 @@ class Controller
     std::vector<Visit> visits_;
     std::string radio_seed_; // the track whose song radio page is loading, to play when it arrives
     std::vector<std::string> queue_uris_;
+    std::string queue_context_, queue_from_; // the list it comes from: its URI, and its name once known
     int queue_index_ = -1;
     bool queue_dirty_ = false;
     // Busy pill (controller thread).

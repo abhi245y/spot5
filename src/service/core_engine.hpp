@@ -44,6 +44,7 @@ class CoreEngine : public Engine
     std::optional<cspot::TrackFailure> take_failure() override { return std::exchange(failure_, std::nullopt); }
     int phone_volume() const override { return state_.phone_volume; }
     std::vector<std::string> queue(int &index) const override;
+    std::string queue_context() const override { return state_.context; }
     int volume() const override { return state_.volume; }
 
     void set_quality(int quality) override;
@@ -66,6 +67,7 @@ class CoreEngine : public Engine
         int volume = -1;
         int phone_volume = 65535;
         std::vector<std::string> queue;
+        std::string context; // where the queue comes from
         int index = -1;
         NowPlaying now;
     };

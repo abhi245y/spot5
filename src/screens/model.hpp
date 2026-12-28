@@ -102,6 +102,7 @@ struct Queue
     std::vector<TrackRow> tracks;
     int playing = -1; // row of the playing track in `tracks`
     int first = 0;    // queue position of tracks[0] (for Request::jump)
+    std::string from; // the name of the list they come from; empty when not known
 };
 
 // The words of the playing song (Spotify's color-lyrics).
@@ -206,6 +207,7 @@ struct Request
         radio,    // open card.uri's (a track's) song radio as a page, and play it
         back,     // the page on top closed: show the one under it again
         home,     // every page closed
+        reload,   // the page on top (card.uri) could not be loaded: try again
         lyrics,   // fetch the lyrics of uris[0] (the playing track)
         search,   // search for `query`; the answer is Model::search
         remember_search, // `query` was used: keep it in Model::recent_searches

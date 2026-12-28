@@ -94,6 +94,7 @@ class Playlist final : public Screen
     void enter() override
     {
         age_ = 0.0f;
+        asked_.clear(); // the controller knows what is still on its way
     }
 
     void update(const Model &model, const InputFrame &input, float dt, ui::Feedback &feedback,
@@ -125,6 +126,17 @@ class Playlist final : public Screen
         }
         const int rows = static_cast<int>(page->tracks.size());
         navigate(input, dt, feedback, rows);
+        if (!page->error.empty())
+            zone_ = Zone::actions; // there is no list
+        if (!page->error.empty() && input.is_pressed(Action::r3))
+        {
+            Request reload;
+            reload.kind = Request::Kind::reload;
+            reload.card = page->card;
+            context_.requests.push_back(reload);
+            feedback.play(audio::Cue::select);
+            return;
+        }
 
         if (input.is_pressed(Action::confirm))
         {
@@ -367,10 +379,13 @@ class Playlist final : public Screen
         const std::size_t dot = subtitle.find(" \xC2\xB7 ");
         const std::string type = subtitle.substr(0, dot);
         const std::string owner = dot == std::string::npos ? std::string() : subtitle.substr(dot + 4);
-        ui::text(list, fonts.semibold, fonts.semibold.font->fit(page.card.title, 64, kColumnW), x - 3, 232, 64,
+        const float size = fonts.semibold.measure(page.card.title, 64) <= kColumnW ? 64.0f : 44.0f;
+        ui::text(list, fonts.semibold, fonts.semibold.font->fit(page.card.title, size, kColumnW), x - 3, 232, size,
                  kWhite);
 
-        std::string line = type + (owner.empty() ? "" : "  \xC2\xB7  " + owner);
+        // Room for the type, the number of songs and their length is kept.
+        std::string line =
+            type + (owner.empty() ? "" : "  \xC2\xB7  " + fonts.regular.font->fit(owner, 26, kColumnW - 460));
         if (!page.loading && !page.tracks.empty())
         {
             std::uint64_t total = 0;
@@ -381,7 +396,7 @@ class Playlist final : public Screen
                 all = all && row.duration_ms > 0;
             }
             // The Library's Liked Songs card says how many there are where others name their owner.
-            const std::string count = std::to_string(page.tracks.size()) + " songs";
+            const std::string count = std::to_string(page.tracks.size()) + (page.tracks.size() == 1 ? " song" : " songs");
             if (owner != count)
                 line += (line.empty() ? "" : "  \xC2\xB7  ") + count;
             if (all)
@@ -510,6 +525,8 @@ class Playlist final : public Screen
         int count = 0;
         if (!page.tracks.empty() || zone_ == Zone::actions)
             hints[count++] = {ui::Button::cross, play};
+        if (!page.error.empty())
+            hints[count++] = {ui::Button::right_stick, "Try again"};
         if (zone_ == Zone::list)
         {
             hints[count++] = {ui::Button::l1, "Page", ui::Button::r1};

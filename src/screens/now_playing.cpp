@@ -1012,7 +1012,11 @@ class NowPlaying final : public Screen
         if (queue > 0.01f && queue_ptr_)
         {
             list.push_opacity(queue);
-            ui::text(list, fonts.semibold, "Up next", x, kSideTitleY, 30, kWhite);
+            const float title = ui::text(list, fonts.semibold, "Up next", x, kSideTitleY, 30, kWhite);
+            if (!queue_ptr_->from.empty())
+                ui::text(list, fonts.regular,
+                         fonts.regular.font->fit("from " + queue_ptr_->from, 24, kSideW - title - 36), x + title + 16,
+                         kSideTitleY, 24, kWhite.with_alpha(0.65f));
             draw_queue(list, x);
             list.pop_opacity();
         }

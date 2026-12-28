@@ -124,6 +124,9 @@ class Browser
 
     static void *entry(void *self);
     void run();
+    void work(Job job);
+    bool serve_waiting();
+    static bool waited_for(const Job &job) { return job.kind != Job::Kind::refresh && job.kind != Job::Kind::library; }
     void fetch_home();
     Resolved fetch_tracks(const screens::PlayRequest &request);
     Resolved fetch_radio(const std::string &track_uri);

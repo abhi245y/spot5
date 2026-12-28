@@ -240,6 +240,11 @@ std::vector<std::string> LocalEngine::queue(int &index) const
     return uris;
 }
 
+std::string LocalEngine::queue_context() const
+{
+    return handler_->contextUri();
+}
+
 void LocalEngine::set_paused(bool paused)
 {
     handler_->setPause(paused);
