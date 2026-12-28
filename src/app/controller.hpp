@@ -129,6 +129,7 @@ class Controller
     void publish_page();
     void load_page();                              // asks for page_'s tracks
     void load_artist(const screens::Card &card);
+    void stop_waiting_for_page();
     void step_queue();
     void refresh_home(const char *why);
     void set_notice(const std::string &text, bool stays = false);

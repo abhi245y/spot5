@@ -827,6 +827,7 @@ void Controller::handle_request(const screens::Request &request)
             load_artist(request.card);
         break;
     case Kind::back:
+        stop_waiting_for_page();
         if (!visits_.empty())
         {
             Visit visit = std::move(visits_.back());
@@ -856,6 +857,7 @@ void Controller::handle_request(const screens::Request &request)
         }
         break;
     case Kind::home:
+        stop_waiting_for_page();
         visits_.clear();
         break;
     case Kind::lyrics:
@@ -1030,6 +1032,13 @@ void Controller::step_busy()
 }
 
 // A card's title from the open page or Home (for the busy pill).
+void Controller::stop_waiting_for_page()
+{
+    std::scoped_lock guard(lock_);
+    if (busy_until_ == Until::page_loaded || busy_until_ == Until::artist_loaded)
+        status_.busy.clear(); // "Loading ...": its page was left, and nobody waits for it now
+}
+
 void Controller::load_page()
 {
     page_.loading = true;
