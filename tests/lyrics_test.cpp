@@ -59,6 +59,17 @@ int main()
     screens::Lyrics wembley;
     assert(read_lrclib(R"x({"trackName":"Tea (Live at Wembley)","artistName":"A Band","duration":199,"plainLyrics":"one"})x",
                        {"spotify:track:z", "Tea (Live at Wembley) - Remastered 2011", "A Band", "", 199000}, wembley));
+    // The year of a concert counts, the year of a remaster does not; a long dash is a dash.
+    const auto same = [](const char *mine, const char *theirs) {
+        screens::Lyrics found;
+        return read_lrclib(std::string(R"({"trackName":")") + theirs + R"(","artistName":"A Band","duration":199,"plainLyrics":"one"})",
+                           {"spotify:track:z", mine, "A Band", "", 199000}, found);
+    };
+    assert(same("Tea (Live at Wembley 1986) - Remastered 2011", "Tea (Live at Wembley 1986)"));
+    assert(same("Tea (Live 1986) - 2011 Remaster", "Tea - Live 1986"));
+    assert(!same("Tea (Live at Wembley 1986) - Remastered 2011", "Tea (Live at Wembley 1988)"));
+    assert(!same("Tea (Live\xE2\x80\x94Wembley)", "Tea"));
+    assert(same("Tea - Remastered 2011", "Tea") && same("Tea - 2011 Remaster", "Tea"));
     // A reply made to fill the memory, and impossible times.
     std::string stamps;
     for (int i = 0; i < 10000; ++i)

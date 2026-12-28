@@ -639,7 +639,7 @@ class NowPlaying final : public Screen
         // nobody took the request (a new session, or the setting was off in between).
         const bool titled = !uri.empty() && !queue_ptr_->tracks[static_cast<std::size_t>(playing)].title.empty();
         const bool ready = uri != lyrics_asked_ ? titled || (!uri.empty() && lyrics_age_ > 12.0f)
-                                                : (titled && lyrics_untitled_) ||
+                                                : (titled && lyrics_untitled_ && model.lyrics && !model.lyrics->loading) ||
                                                       (!uri.empty() && !model.lyrics && lyrics_age_ > 1.0f);
         if (side() == Side::lyrics && context_.settings.lyrics && ready)
         {

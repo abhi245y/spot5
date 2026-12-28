@@ -101,22 +101,40 @@ std::string key(const std::string &text)
 // "liveatx". Nothing for "Remastered" or a guest.
 std::string version(const std::string &title)
 {
-    std::string rest = title.substr(plain_title(title).size());
-    for (char &character : rest)
-        if (const auto c = static_cast<unsigned char>(character); c < 0x80)
-            character = std::isalnum(c) ? static_cast<char>(std::tolower(c)) : ' ';
-    std::istringstream split(rest);
-    std::vector<std::string> kept;
-    bool remaster = false;
-    for (std::string word; split >> word;)
-        if (word == "remaster" || word == "remastered")
-            remaster = true;
+    const std::string rest = title.substr(plain_title(title).size());
+    std::string text;
+    for (std::size_t i = 0; i < rest.size(); ++i)
+    {
+        const auto c = static_cast<unsigned char>(rest[i]);
+        if (rest.compare(i, 2, "\xE2\x80") == 0) // dashes, quotes and wide spaces
+        {
+            text += " | ";
+            i += 2;
+        }
+        else if (c >= 0x80 || std::isalnum(c))
+            text += static_cast<char>(c < 0x80 ? std::tolower(c) : c);
         else
-            kept.push_back(word);
+            text += c == ' ' || c == '\'' ? " " : " | ";
+    }
+    std::istringstream split(text);
+    std::vector<std::string> list;
+    for (std::string word; split >> word;)
+        list.push_back(word);
+    const auto year = [&](std::size_t at) {
+        return at < list.size() && list[at].size() == 4 && list[at].find_first_not_of("0123456789") == std::string::npos;
+    };
+    for (std::size_t i = 0; i < list.size(); ++i)
+        if (list[i] == "remaster" || list[i] == "remastered") // with its own year, not the concert's
+        {
+            list[i].clear();
+            if (year(i + 1))
+                list[i + 1].clear();
+            else if (i > 0 && year(i - 1))
+                list[i - 1].clear();
+        }
     std::string words = " ";
-    for (const std::string &word : kept)
-        if (!remaster || word.size() != 4 || word.find_first_not_of("0123456789") != std::string::npos) // its year
-            words += word + ' ';
+    for (const std::string &word : list)
+        words += word + ' ';
     for (const char *word : {" live ", " remix ", " acoustic ", " instrumental ", " karaoke ", " demo ", " unplugged ",
                              " cover ", " sped ", " slowed ", " cappella ", " acappella ", " orchestra ", " orchestral "})
         if (words.find(word) != std::string::npos)
