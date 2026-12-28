@@ -56,6 +56,9 @@ int main()
                        {"spotify:track:z", "Tea (feat. Oliver)", "A Band", "", 199000}, guest));
     assert(!read_lrclib(R"x({"trackName":"Tea (B Remix)","artistName":"A Band","duration":199,"plainLyrics":"one"})x",
                         {"spotify:track:z", "Tea - C Remix", "A Band", "", 199000}, none));
+    screens::Lyrics wembley;
+    assert(read_lrclib(R"x({"trackName":"Tea (Live at Wembley)","artistName":"A Band","duration":199,"plainLyrics":"one"})x",
+                       {"spotify:track:z", "Tea (Live at Wembley) - Remastered 2011", "A Band", "", 199000}, wembley));
     // A reply made to fill the memory, and impossible times.
     std::string stamps;
     for (int i = 0; i < 10000; ++i)

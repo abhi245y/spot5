@@ -6,6 +6,8 @@
 #include <cctype>
 #include <cmath>
 #include <cstdlib>
+#include <sstream>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -99,15 +101,26 @@ std::string key(const std::string &text)
 // "liveatx". Nothing for "Remastered" or a guest.
 std::string version(const std::string &title)
 {
-    const std::string rest = title.substr(plain_title(title).size());
+    std::string rest = title.substr(plain_title(title).size());
+    for (char &character : rest)
+        if (const auto c = static_cast<unsigned char>(character); c < 0x80)
+            character = std::isalnum(c) ? static_cast<char>(std::tolower(c)) : ' ';
+    std::istringstream split(rest);
+    std::vector<std::string> kept;
+    bool remaster = false;
+    for (std::string word; split >> word;)
+        if (word == "remaster" || word == "remastered")
+            remaster = true;
+        else
+            kept.push_back(word);
     std::string words = " ";
-    for (const char character : rest)
-        words += std::isalnum(static_cast<unsigned char>(character)) ? static_cast<char>(std::tolower(character)) : ' ';
-    words += ' ';
+    for (const std::string &word : kept)
+        if (!remaster || word.size() != 4 || word.find_first_not_of("0123456789") != std::string::npos) // its year
+            words += word + ' ';
     for (const char *word : {" live ", " remix ", " acoustic ", " instrumental ", " karaoke ", " demo ", " unplugged ",
                              " cover ", " sped ", " slowed ", " cappella ", " acappella ", " orchestra ", " orchestral "})
         if (words.find(word) != std::string::npos)
-            return key(rest);
+            return key(words);
     return {};
 }
 

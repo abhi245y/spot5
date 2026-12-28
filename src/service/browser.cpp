@@ -40,8 +40,7 @@ std::int64_t now_ms()
     return duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
 }
 
-// One authorised spclient call. Status 0 means it never got an answer. `web`: a service
-// that answers only Spotify's own players, so it is asked as the web player.
+// One authorised spclient call. Status 0 means it never got an answer.
 Reply call(cspot::AccessKeyFetcher &keys, const std::string &path, const char *accept,
            const std::string *post_body = nullptr)
 {

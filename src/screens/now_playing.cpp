@@ -637,13 +637,14 @@ class NowPlaying final : public Screen
         lyrics_uri_ = uri;
         // They are asked for by title: wait until the row has it, but not forever. Once more if
         // nobody took the request (a new session, or the setting was off in between).
-        const bool ready = uri != lyrics_asked_
-                               ? !uri.empty() && (lyrics_age_ > 12.0f ||
-                                                  !queue_ptr_->tracks[static_cast<std::size_t>(playing)].title.empty())
-                               : !uri.empty() && !model.lyrics && lyrics_age_ > 1.0f;
+        const bool titled = !uri.empty() && !queue_ptr_->tracks[static_cast<std::size_t>(playing)].title.empty();
+        const bool ready = uri != lyrics_asked_ ? titled || (!uri.empty() && lyrics_age_ > 12.0f)
+                                                : (titled && lyrics_untitled_) ||
+                                                      (!uri.empty() && !model.lyrics && lyrics_age_ > 1.0f);
         if (side() == Side::lyrics && context_.settings.lyrics && ready)
         {
             lyrics_asked_ = uri;
+            lyrics_untitled_ = !titled; // its title can still come
             lyrics_age_ = 0.0f;
             Request request;
             request.kind = Request::Kind::lyrics;
@@ -1233,6 +1234,7 @@ class NowPlaying final : public Screen
     };
     std::shared_ptr<const Lyrics> lyrics_; // the playing song's, if they are here
     std::string lyrics_asked_, lyrics_uri_;
+    bool lyrics_untitled_ = false;
     float lyrics_age_ = 0.0f; // since lyrics_uri_ plays, or was asked for
     std::vector<LaidOut> lines_;
     int sung_ = -1;       // the line being sung
