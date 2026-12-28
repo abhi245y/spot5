@@ -241,7 +241,9 @@ void Browser::describe(const std::vector<std::string> &uris)
     job.kind = Job::Kind::describe;
     job.uris = uris;
     std::scoped_lock guard(lock_);
-    jobs_.push_back(std::move(job));
+    // Before older ones of its kind: those rows were paged past, these are on the screen now.
+    jobs_.insert(std::find_if(jobs_.begin(), jobs_.end(), [](const Job &j) { return j.kind == Job::Kind::describe; }),
+                 std::move(job));
     wake_.notify_all();
 }
 
@@ -516,7 +518,7 @@ void Browser::run()
                 break;
             }
             case Job::Kind::describe:
-                fetch_details(job.uris);
+                fetch_details(std::move(job));
                 break;
             case Job::Kind::library:
                 fetch_library();
@@ -781,9 +783,11 @@ void Browser::fetch_artist(const std::string &uri)
     artist_ = std::move(page);
 }
 
-void Browser::fetch_details(const std::vector<std::string> &uris)
+void Browser::fetch_details(Job job)
 {
-    for (std::size_t first = 0; first < uris.size(); first += kTraitsBatch)
+    std::vector<std::string> missing;
+    bool failed = false;
+    for (std::size_t first = 0; first < job.uris.size(); first += kTraitsBatch)
     {
         {
             std::scoped_lock guard(lock_);
@@ -793,17 +797,38 @@ void Browser::fetch_details(const std::vector<std::string> &uris)
         if (first > 0)
             hui::sys::sleep_us(300000);
         const std::vector<std::string> batch(
-            uris.begin() + static_cast<std::ptrdiff_t>(first),
-            uris.begin() + static_cast<std::ptrdiff_t>(std::min(uris.size(), first + kTraitsBatch)));
-        const std::string request = home::metadata_request(batch, country(), {home::kTrackV4});
-        const Reply reply = call(*keys_, "extended-metadata/v0/extended-metadata", "application/protobuf", &request);
+            job.uris.begin() + static_cast<std::ptrdiff_t>(first),
+            job.uris.begin() + static_cast<std::ptrdiff_t>(std::min(job.uris.size(), first + kTraitsBatch)));
         std::map<std::string, screens::TrackRow> rows;
-        if (reply.status != 200 || !home::parse_tracks(reply.body, rows))
-            return;
+        if (!failed) // then the rest waits too
+        {
+            const std::string request = home::metadata_request(batch, country(), {home::kTrackV4});
+            const Reply reply = call(*keys_, "extended-metadata/v0/extended-metadata", "application/protobuf", &request);
+            failed = reply.status != 200 || !home::parse_tracks(reply.body, rows);
+        }
+        for (const std::string &uri : batch)
+            if (failed || !rows.count(uri))
+                missing.push_back(uri);
         std::scoped_lock guard(lock_);
         for (auto &[uri, row] : rows)
             described_.push_back(std::move(row));
     }
+    // Nobody asks for these again, and their rows would stay empty: twice more, after whatever
+    // else waits.
+    if (missing.empty() || ++job.tries >= 3)
+        return;
+    for (int i = 0; failed && i < 10; ++i) // a second, unless something else is wanted
+    {
+        {
+            std::scoped_lock guard(lock_);
+            if (stop_ || !jobs_.empty())
+                break;
+        }
+        hui::sys::sleep_us(100000);
+    }
+    job.uris = std::move(missing);
+    std::scoped_lock guard(lock_);
+    jobs_.push_back(std::move(job));
 }
 
 Resolved Browser::fetch_radio(const std::string &track_uri)

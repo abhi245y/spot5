@@ -778,6 +778,7 @@ void Controller::handle_request(const screens::Request &request)
     case Kind::open:
     case Kind::radio:
     {
+        described_.clear(); // details that never came are asked for again
         // Keep what this page replaces, for Back.
         Visit visit;
         visit.artist = request.kind == Kind::open && request.card.uri.rfind("spotify:artist:", 0) == 0;

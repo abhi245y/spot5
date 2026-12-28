@@ -94,6 +94,7 @@ class Playlist final : public Screen
     void enter() override
     {
         age_ = 0.0f;
+        asked_.clear(); // the controller knows what is still on its way
     }
 
     void update(const Model &model, const InputFrame &input, float dt, ui::Feedback &feedback,
@@ -149,12 +150,12 @@ class Playlist final : public Screen
         if (zone_ == Zone::list && row_ < rows && input.is_pressed(Action::menu))
             context_.song_pick = Context::SongPick{page->tracks[static_cast<std::size_t>(row_)], focus_rect(*page)};
 
-        // Ask for the details of rows on screen (and a few below) once.
+        // Ask for the details of rows on screen (and a few below) once. Not of pages that only fly by.
         const int first = std::max(0, static_cast<int>(scroll_.target) - 2);
         const int last = std::min(rows, first + visible_rows() + kDescribeAhead);
         Request describe;
         describe.kind = Request::Kind::describe;
-        for (int i = first; i < last; ++i)
+        for (int i = first; i < last && !pages_.repeating(); ++i)
         {
             const TrackRow &row = page->tracks[static_cast<std::size_t>(i)];
             if (row.title.empty() && asked_.insert(row.uri).second)
@@ -215,6 +216,7 @@ class Playlist final : public Screen
 
     void navigate(const InputFrame &input, float dt, ui::Feedback &feedback, int rows)
     {
+        const int turned = pages_.step(input, dt); // every frame: it also notices the button let go
         const auto refuse = [&] {
             if (!input.nav_repeat && !pages_.repeating())
             {
@@ -250,7 +252,7 @@ class Playlist final : public Screen
                 refuse();
             return;
         }
-        int step = pages_.step(input, dt) * kPageJump;
+        int step = turned * kPageJump;
         if (input.nav == Direction::down)
             step = 1;
         else if (input.nav == Direction::up)
@@ -379,7 +381,10 @@ class Playlist final : public Screen
                 total += row.duration_ms;
                 all = all && row.duration_ms > 0;
             }
-            line += (line.empty() ? "" : "  \xC2\xB7  ") + std::to_string(page.tracks.size()) + " songs";
+            // The Library's Liked Songs card says how many there are where others name their owner.
+            const std::string count = std::to_string(page.tracks.size()) + " songs";
+            if (owner != count)
+                line += (line.empty() ? "" : "  \xC2\xB7  ") + count;
             if (all)
                 line += "  \xC2\xB7  " + length_text(total);
         }
