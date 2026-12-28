@@ -9,6 +9,7 @@
 #include <map>
 #include <set>
 
+#include "core/held_step.hpp"
 #include "core/tween.hpp"
 #include "screens/style.hpp"
 #include "ui/glyphs.hpp"
@@ -35,7 +36,7 @@ constexpr float kListTop = 560.0f;  // first row's top (scrolled)
 constexpr float kListBottom = 972.0f;
 constexpr float kRowH = 80.0f;
 constexpr float kThumb = 58.0f;
-constexpr int kPageJump = 5;      // L1 / R1 move this many rows
+constexpr int kPageJump = 5;      // L1 / R1 move this many rows; held, on and on
 constexpr int kDescribeAhead = 12; // rows below the view whose details are asked for early
 
 enum class Zone
@@ -93,6 +94,7 @@ class Playlist final : public Screen
     void enter() override
     {
         age_ = 0.0f;
+        asked_.clear(); // the controller knows what is still on its way
     }
 
     void update(const Model &model, const InputFrame &input, float dt, ui::Feedback &feedback,
@@ -123,7 +125,18 @@ class Playlist final : public Screen
             pill_.snap(focus_rect(*page));
         }
         const int rows = static_cast<int>(page->tracks.size());
-        navigate(input, feedback, rows);
+        navigate(input, dt, feedback, rows);
+        if (!page->error.empty())
+            zone_ = Zone::actions; // there is no list
+        if (!page->error.empty() && input.is_pressed(Action::r3))
+        {
+            Request reload;
+            reload.kind = Request::Kind::reload;
+            reload.card = page->card;
+            context_.requests.push_back(reload);
+            feedback.play(audio::Cue::select);
+            return;
+        }
 
         if (input.is_pressed(Action::confirm))
         {
@@ -148,12 +161,12 @@ class Playlist final : public Screen
         if (zone_ == Zone::list && row_ < rows && input.is_pressed(Action::menu))
             context_.song_pick = Context::SongPick{page->tracks[static_cast<std::size_t>(row_)], focus_rect(*page)};
 
-        // Ask for the details of rows on screen (and a few below) once.
+        // Ask for the details of rows on screen (and a few below) once. Not of pages that only fly by.
         const int first = std::max(0, static_cast<int>(scroll_.target) - 2);
         const int last = std::min(rows, first + visible_rows() + kDescribeAhead);
         Request describe;
         describe.kind = Request::Kind::describe;
-        for (int i = first; i < last; ++i)
+        for (int i = first; i < last && !pages_.repeating(); ++i)
         {
             const TrackRow &row = page->tracks[static_cast<std::size_t>(i)];
             if (row.title.empty() && asked_.insert(row.uri).second)
@@ -212,10 +225,11 @@ class Playlist final : public Screen
         return static_cast<int>((kListBottom - kListTop) / kRowH);
     }
 
-    void navigate(const InputFrame &input, ui::Feedback &feedback, int rows)
+    void navigate(const InputFrame &input, float dt, ui::Feedback &feedback, int rows)
     {
+        const int turned = pages_.step(input, dt); // every frame: it also notices the button let go
         const auto refuse = [&] {
-            if (!input.nav_repeat)
+            if (!input.nav_repeat && !pages_.repeating())
             {
                 feedback.play(audio::Cue::error, 1.0f, 0.0f, 0.6f);
                 feedback.rumble(0.2f, 0.05f);
@@ -249,15 +263,11 @@ class Playlist final : public Screen
                 refuse();
             return;
         }
-        int step = 0;
+        int step = turned * kPageJump;
         if (input.nav == Direction::down)
             step = 1;
         else if (input.nav == Direction::up)
             step = -1;
-        else if (input.is_pressed(Action::page_next))
-            step = kPageJump;
-        else if (input.is_pressed(Action::page_prev))
-            step = -kPageJump;
         if (step == 0)
             return;
         if (row_ + step < 0)
@@ -369,10 +379,13 @@ class Playlist final : public Screen
         const std::size_t dot = subtitle.find(" \xC2\xB7 ");
         const std::string type = subtitle.substr(0, dot);
         const std::string owner = dot == std::string::npos ? std::string() : subtitle.substr(dot + 4);
-        ui::text(list, fonts.semibold, fonts.semibold.font->fit(page.card.title, 64, kColumnW), x - 3, 232, 64,
+        const float size = fonts.semibold.measure(page.card.title, 64) <= kColumnW ? 64.0f : 44.0f;
+        ui::text(list, fonts.semibold, fonts.semibold.font->fit(page.card.title, size, kColumnW), x - 3, 232, size,
                  kWhite);
 
-        std::string line = type + (owner.empty() ? "" : "  \xC2\xB7  " + owner);
+        // Room for the type, the number of songs and their length is kept.
+        std::string line =
+            type + (owner.empty() ? "" : "  \xC2\xB7  " + fonts.regular.font->fit(owner, 26, kColumnW - 460));
         if (!page.loading && !page.tracks.empty())
         {
             std::uint64_t total = 0;
@@ -382,7 +395,10 @@ class Playlist final : public Screen
                 total += row.duration_ms;
                 all = all && row.duration_ms > 0;
             }
-            line += (line.empty() ? "" : "  \xC2\xB7  ") + std::to_string(page.tracks.size()) + " songs";
+            // The Library's Liked Songs card says how many there are where others name their owner.
+            const std::string count = std::to_string(page.tracks.size()) + (page.tracks.size() == 1 ? " song" : " songs");
+            if (owner != count)
+                line += (line.empty() ? "" : "  \xC2\xB7  ") + count;
             if (all)
                 line += "  \xC2\xB7  " + length_text(total);
         }
@@ -509,6 +525,8 @@ class Playlist final : public Screen
         int count = 0;
         if (!page.tracks.empty() || zone_ == Zone::actions)
             hints[count++] = {ui::Button::cross, play};
+        if (!page.error.empty())
+            hints[count++] = {ui::Button::right_stick, "Try again"};
         if (zone_ == Zone::list)
         {
             hints[count++] = {ui::Button::l1, "Page", ui::Button::r1};
@@ -541,6 +559,7 @@ class Playlist final : public Screen
     ui::SpringRect pill_;
     ui::SpringColor palette_[4];
     tween::Spring breath_;
+    HeldStep pages_{Action::page_prev, Action::page_next};
     std::set<std::string> asked_;
     bool follow_ = false; // move to the playing row once the asked-for song starts
     int follow_from_ = -1;

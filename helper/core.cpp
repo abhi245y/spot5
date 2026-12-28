@@ -58,6 +58,7 @@ constexpr std::int64_t kSecond = 1000000;
 // Ends this long after the last music when Spot5 is not open.
 constexpr std::int64_t kIdleLimit = 600 * kSecond;
 constexpr const char *kShellDir = "/data/spot5/shell"; // SceShellUI sees it under /user
+constexpr const char *kNowNote = "/data/spot5/now-playing.json"; // docs/now-playing-note.md
 
 // ---- The connection to Spot5 ----
 
@@ -337,6 +338,12 @@ class Core
             show_card(command.value("on", true));
             return true;
         }
+        if (name == "share")
+        {
+            if (engine_)
+                engine_->set_share(command.value("on", false));
+            return true;
+        }
         if (name == "volume")
         {
             volume_ = std::clamp(command.value("level", 10), 0, 10);
@@ -406,8 +413,10 @@ class Core
         config.quality = command.value("quality", 2);
         config.volume = std::clamp(command.value("volume", 10), 0, 10);
         config.hold_ms = command.value("hold_ms", 0u);
+        config.share = command.value("share", false);
         config.phone_volume = phone_volume_ = command.value("phone_volume", true);
-        show_card(command.value("card", true));
+        if (show_card(command.value("card", true)))
+            sink_->allow_load();
         if (command.value("retry_sound", false))
             sink_->reload();
         auto blob = std::make_shared<cspot::LoginBlob>(config.device_name);
@@ -419,6 +428,7 @@ class Core
         {
             hui::sys::log("[CORE] already signed in: going on");
             engine_->set_quality(config.quality);
+            engine_->set_share(config.share);
             // volume_ stays: the card may have changed it, and the app takes it from the state.
             engine_->set_volume(volume_, phone_volume_);
             if (config.hold_ms > 0)
@@ -429,7 +439,7 @@ class Core
         engine_.reset();
         error_.clear();
         std::string error;
-        engine_ = LocalEngine::start(config, blob, sink_, error, [this](Engine::Stage stage) {
+        engine_ = LocalEngine::start(config, blob, sink_, kNowNote, error, [this](Engine::Stage stage) {
             stage_ = stage == Engine::Stage::connecting ? "connecting" : "starting";
             publish(); // the app shows the step while this thread is busy
         });
@@ -451,14 +461,18 @@ class Core
         return true;
     }
 
-    // The worker looks for this file.
-    static void show_card(bool on)
+    // The loader and the worker look for this file; without it there is no card. False: it could
+    // not be taken away.
+    static bool show_card(bool on)
     {
-        const std::string off = std::string(kShellDir) + "/off";
-        if (on)
-            unlink(off.c_str());
-        else if (FILE *file = std::fopen(off.c_str(), "w"))
+        const std::string name = std::string(kShellDir) + "/card-on";
+        if (!on)
+            return unlink(name.c_str()) == 0 || errno == ENOENT;
+        mkdir("/data/spot5", 0755);
+        mkdir(kShellDir, 0755);
+        if (FILE *file = std::fopen(name.c_str(), "w"))
             std::fclose(file);
+        return true;
     }
 
     static const char *name_of(ShellSink::State state)
@@ -496,6 +510,7 @@ class Core
             state["connected"] = engine_->connected();
             state["index"] = index;
             state["queue"] = std::move(queue);
+            state["context"] = engine_->queue_context();
             state["now"] = {{"track_id", now.track_id}, {"title", now.title},         {"artist", now.artist},
                             {"album", now.album},       {"image_url", now.image_url}, {"duration", now.duration_ms},
                             {"paused", now.paused}};
@@ -574,6 +589,7 @@ int main()
     if (!spotify.open())
         _exit(1);
     hui::sys::log("[CORE] start, build %s", SPOT5_BUILD_ID);
+    service::NowNote::remove(kNowNote); // of a core that crashed
     bell::setDefaultLogger();
     bell::X509Bundle::init(spot5_x509_bundle, spot5_x509_bundle_size);
     spotify.run();

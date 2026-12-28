@@ -25,7 +25,7 @@ OPENGL_SDK := .deps/ps5-opengl/current
 CSPOT_REV := ps5_$(shell awk '/^cspot/{print $$2}' third_party/cspot/VERSION)
 APP_DEFINITIONS := CSPOT_REV=$(CSPOT_REV) GL_GLEXT_PROTOTYPES=1 BELL_TASK_MIN_STACK=1048576 \
 	CSPOT_CDN_CHUNK_SIZE=262144 BELL_DISABLE_FMT BELL_DISABLE_REGEX \
-	PB_ENABLE_MALLOC PB_FIELD_32BIT
+	PB_ENABLE_MALLOC PB_FIELD_32BIT MBEDTLS_THREADING_C MBEDTLS_THREADING_PTHREAD
 APP_INCLUDE_PATHS := src build/generated $(OPENGL_SDK)/include \
 	$(BELL)/main/io/include $(BELL)/main/utilities/include $(BELL)/main/platform \
 	$(BELL)/external/nanopb $(BELL)/external/nlohmann_json/include $(BELL)/external/tremor \
@@ -66,7 +66,7 @@ CSPOT_DIRS := third_party/cspot/cspot/src third_party/cspot/cspot/include $(BELL
 
 # Background play: the core payload, with the SceShellUI part (shell/) inside it.
 CORE_SOURCES := helper/core.cpp helper/shell_sink.cpp helper/core_system.cpp \
-	src/service/local_engine.cpp src/audio/player.cpp helper/kernel_1423_shim.c \
+	src/service/local_engine.cpp src/service/now_note.cpp src/audio/player.cpp helper/kernel_1423_shim.c \
 	src/platform/entropy_ps5.c build/generated/shell_elf.c build/generated/x509_bundle.c
 CORE_OBJECTS := $(patsubst %,build/core/%.o,$(CORE_SOURCES))
 core: build/spot5-core.elf
@@ -83,7 +83,8 @@ build/generated/shell_elf.c: shell
 	@cmp -s $@.new $@ || cp $@.new $@
 build/generated/x509_bundle.c: assets/x509_bundle.bin
 	@python3 shell/tools/embed.py $< $@ spot5_x509_bundle
-build/core/%.cpp.o: %.cpp | build/generated/build_id.h build/deps/libbell.a $(PAYLOAD_SDK_READY)
+# The defines come from this file, and change class layouts.
+build/core/%.cpp.o: %.cpp Makefile | build/generated/build_id.h build/deps/libbell.a $(PAYLOAD_SDK_READY)
 	@mkdir -p $(@D)
 	$(PAYLOAD_CXX) -Wno-deprecated-literal-operator -MMD $(addprefix -D,$(APP_DEFINITIONS)) \
 		$(addprefix -I,$(APP_INCLUDE_PATHS)) -c $< -o $@
@@ -95,7 +96,7 @@ build/spot5-core.elf: $(CORE_OBJECTS) build/deps/libbell.a build/deps/libmbedtls
 	$(PAYLOAD_CXX) $(PAYLOAD_LDFLAGS) -o $@ $^ -lpthread
 deps: | $(SDK_READY)
 	@bash tools/build-deps.sh
-build/deps/libbell.a: $(shell find $(CSPOT_DIRS) -type f) tools/build-deps.sh | $(SDK_READY)
+build/deps/libbell.a: $(shell find $(CSPOT_DIRS) -type f) src/platform/mbedtls_ps5_config.h tools/build-deps.sh | $(SDK_READY)
 	@bash tools/build-deps.sh
 build/deps/libmbedtls.a: | build/deps/libbell.a # the same script makes both
 	@test -f $@ || bash tools/build-deps.sh

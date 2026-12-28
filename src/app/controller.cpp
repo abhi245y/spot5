@@ -246,8 +246,10 @@ void Controller::handle_commands()
                 status_.search = nullptr;
                 status_.home = nullptr;
                 status_.library = nullptr;
+                status_.library_loading = status_.library_failed = false;
                 status_.artist = nullptr;
             }
+            library_asked_ms_ = 0;
             if (std::remove(paths::kCredentials.c_str()) == 0)
                 hui::sys::log("[APP] saved login forgotten");
             else
@@ -331,6 +333,7 @@ void Controller::apply_settings()
     if (rezoned)
         session_->browser().set_timezone(timezone()); // the next Home refresh uses it
     session_->engine().set_card(settings_.card);
+    session_->engine().set_share(settings_.share);
     if (renamed || moved)
     {
         // The name is part of the Connect identity: reconnect under it. Background play
@@ -593,6 +596,7 @@ void Controller::step_browser()
     {
         std::scoped_lock guard(lock_);
         status_.home = std::move(page);
+        queue_dirty_ = true; // it can name the list that plays
     }
     if (std::optional<service::Resolved> resolved = browser.take_resolved())
     {
@@ -615,7 +619,9 @@ void Controller::step_browser()
     {
         std::scoped_lock guard(lock_);
         status_.library = std::move(library);
+        queue_dirty_ = true; // as above
         status_.library_loading = false;
+        status_.library_failed = false;
     }
     if (auto lyrics = browser.take_lyrics())
     {
@@ -632,10 +638,16 @@ void Controller::step_browser()
     {
         if (artist->card.uri == artist_uri_)
         {
-            if (!artist->error.empty())
-                set_notice(artist->error);
             std::scoped_lock guard(lock_);
-            status_.artist = std::move(artist);
+            const bool waiting = status_.artist && status_.artist->loading; // a second answer changes nothing
+            if (waiting && !artist->error.empty())
+            {
+                auto named = std::make_shared<screens::ArtistPage>(*artist);
+                named->card = status_.artist->card; // the page says so, under the name it had
+                artist = std::move(named);
+            }
+            if (waiting)
+                status_.artist = std::move(artist);
         }
     }
     // Library a minute after the launch is done (Home's calls first, so the
@@ -655,7 +667,7 @@ void Controller::step_browser()
     // A page's track list, then details as they arrive.
     if (std::optional<service::Resolved> opened = browser.take_opened())
     {
-        if (opened->context_uri == page_.card.uri)
+        if (opened->context_uri == page_.card.uri && page_.loading) // else: another page's, or a second answer
         {
             // A song radio's page becomes Spotify's radio playlist (keeping
             // the song's cover and name until the playlist has its own).
@@ -721,7 +733,11 @@ void Controller::step_browser()
 
     std::scoped_lock guard(lock_);
     status_.home_loading = browser.busy();
-    status_.library_loading = status_.library_loading && browser.busy();
+    if (status_.library_loading && !browser.busy())
+    {
+        status_.library_loading = false;
+        status_.library_failed = true;
+    }
 }
 
 void Controller::handle_request(const screens::Request &request)
@@ -770,6 +786,7 @@ void Controller::handle_request(const screens::Request &request)
     case Kind::open:
     case Kind::radio:
     {
+        described_.clear(); // details that never came are asked for again
         // Keep what this page replaces, for Back.
         Visit visit;
         visit.artist = request.kind == Kind::open && request.card.uri.rfind("spotify:artist:", 0) == 0;
@@ -790,53 +807,57 @@ void Controller::handle_request(const screens::Request &request)
             visits_.erase(visits_.begin());
         if (visit_artist)
         {
-            auto loading = std::make_shared<screens::ArtistPage>();
-            loading->card = request.card;
-            artist_uri_ = request.card.uri;
-            {
-                std::scoped_lock guard(lock_);
-                status_.artist = std::move(loading);
-            }
-            browser.artist(request.card.uri);
-            set_busy("Loading " + request.card.title, Until::artist_loaded);
+            load_artist(request.card);
             break;
         }
         page_ = {};
         page_.card = request.card;
-        page_uris_.clear();
-        publish_page();
-        radio_seed_.clear();
-        if (request.kind == Kind::radio)
-        {
-            radio_seed_ = request.card.uri; // played once its playlist arrives
-            browser.radio(request.card.uri);
-            set_busy("Loading song radio", Until::page_loaded);
-            break;
-        }
-        browser.open(request.card.uri);
-        set_busy("Loading " + request.card.title, Until::page_loaded);
+        radio_seed_ = request.kind == Kind::radio ? request.card.uri : std::string(); // played once its playlist arrives
+        load_page();
         break;
     }
+    case Kind::reload:
+        if (request.card.uri == page_.card.uri)
+        {
+            if (request.card.uri.rfind("spotify:track:", 0) == 0)
+                radio_seed_ = request.card.uri; // a radio that failed: it still plays when it arrives
+            load_page();
+        }
+        else if (request.card.uri == artist_uri_)
+            load_artist(request.card);
+        break;
     case Kind::back:
+        stop_waiting_for_page();
         if (!visits_.empty())
         {
             Visit visit = std::move(visits_.back());
             visits_.pop_back();
+            radio_seed_.clear();
             if (visit.artist)
             {
                 artist_uri_ = visit.artist_uri;
-                std::scoped_lock guard(lock_);
-                status_.artist = std::move(visit.artist_page);
+                const bool loaded = visit.artist_page && !visit.artist_page->loading;
+                const screens::Card card = visit.artist_page ? visit.artist_page->card : screens::Card{};
+                {
+                    std::scoped_lock guard(lock_);
+                    status_.artist = std::move(visit.artist_page);
+                }
+                if (!loaded && !card.uri.empty()) // its answer came while another page was open
+                    load_artist(card);
             }
             else
             {
                 page_ = std::move(visit.page);
                 page_uris_ = std::move(visit.uris);
-                publish_page();
+                if (page_.loading && !page_.card.uri.empty()) // as above
+                    load_page();
+                else
+                    publish_page();
             }
         }
         break;
     case Kind::home:
+        stop_waiting_for_page();
         visits_.clear();
         break;
     case Kind::lyrics:
@@ -850,7 +871,12 @@ void Controller::handle_request(const screens::Request &request)
                     break; // here already
                 status_.lyrics = std::move(waiting);
             }
-            browser.lyrics(request.uris.front());
+            // From the row and not from what is heard: around a song change that can be another one.
+            service::lyrics::Song song{request.uris.front(), {}, {}, {}, 0};
+            if (const auto found = details_.find(song.uri); found != details_.end())
+                song = {song.uri, found->second.title, found->second.artists, found->second.album,
+                        found->second.duration_ms};
+            browser.lyrics(std::move(song));
         }
         break;
     case Kind::search:
@@ -920,13 +946,19 @@ void Controller::publish_page()
 }
 
 // Now Playing's queue: a window around the playing track, rebuilt when the
-// queue moves or details arrive.
+// queue moves, or details or list names arrive.
 void Controller::step_queue()
 {
     int index = -1;
     std::vector<std::string> uris = session_->engine().queue(index);
-    if (index == queue_index_ && uris == queue_uris_ && !queue_dirty_)
+    std::string context = session_->engine().queue_context();
+    if (index == queue_index_ && uris == queue_uris_ && context == queue_context_ && !queue_dirty_)
         return;
+    if (context != queue_context_)
+        queue_from_.clear();
+    queue_context_ = std::move(context);
+    if (queue_from_.empty()) // kept: the page it was started from may be gone later
+        queue_from_ = title_of(queue_context_);
     queue_index_ = index;
     queue_uris_ = std::move(uris);
     queue_dirty_ = false;
@@ -943,6 +975,7 @@ void Controller::step_queue()
             queue->tracks.push_back(found != details_.end() ? found->second : screens::TrackRow{uri});
         }
         queue->playing = index - queue->first;
+        queue->from = queue_from_;
     }
     std::scoped_lock guard(lock_);
     status_.queue = queue->tracks.empty() ? nullptr : std::move(queue);
@@ -1004,16 +1037,65 @@ void Controller::step_busy()
 }
 
 // A card's title from the open page or Home (for the busy pill).
+void Controller::stop_waiting_for_page()
+{
+    std::scoped_lock guard(lock_);
+    if (busy_until_ == Until::page_loaded || busy_until_ == Until::artist_loaded)
+        status_.busy.clear(); // "Loading ...": its page was left, and nobody waits for it now
+}
+
+void Controller::load_page()
+{
+    page_.loading = true;
+    page_.error.clear();
+    page_uris_.clear();
+    publish_page();
+    const bool radio = page_.card.uri.rfind("spotify:track:", 0) == 0; // a song's radio, not known by its own URI yet
+    if (radio)
+        session_->browser().radio(page_.card.uri);
+    else
+        session_->browser().open(page_.card.uri);
+    set_busy(radio ? std::string("Loading song radio") : "Loading " + page_.card.title, Until::page_loaded);
+}
+
+void Controller::load_artist(const screens::Card &card)
+{
+    auto loading = std::make_shared<screens::ArtistPage>();
+    loading->card = card;
+    artist_uri_ = card.uri;
+    {
+        std::scoped_lock guard(lock_);
+        status_.artist = std::move(loading);
+    }
+    session_->browser().artist(card.uri);
+    set_busy("Loading " + card.title, Until::artist_loaded);
+}
+
 std::string Controller::title_of(const std::string &uri)
 {
-    if (uri == page_.card.uri)
+    if (uri.empty())
+        return {};
+    // Liked Songs has a URI of its own on Home, in the Library and when it plays.
+    const std::string user = session_ ? session_->engine().username() : std::string();
+    const auto playable = [&user](const std::string &from) {
+        return service::library::playable_uri(service::home::playable_uri(from, user), user);
+    };
+    const std::string wanted = playable(uri);
+    const auto is = [&](const screens::Card &card) { return playable(card.uri) == wanted; };
+    if (is(page_.card))
         return page_.card.title;
-    const std::shared_ptr<const screens::HomePage> home = status().home;
-    if (home)
-        for (const screens::Shelf &shelf : home->shelves)
+    const auto known = status();
+    if (known.artist && is(known.artist->card))
+        return known.artist->card.title;
+    if (known.home)
+        for (const screens::Shelf &shelf : known.home->shelves)
             for (const screens::Card &card : shelf.cards)
-                if (card.uri == uri)
+                if (is(card))
                     return card.title;
+    if (known.library)
+        for (const screens::LibraryItem &item : known.library->items)
+            if (is(item.card))
+                return item.card.title;
     return {};
 }
 

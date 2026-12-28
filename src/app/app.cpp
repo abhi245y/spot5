@@ -9,6 +9,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -190,6 +191,7 @@ screens::Model model_from(const Status &status)
     model.page = status.page;
     model.library = status.library;
     model.library_loading = status.library_loading;
+    model.library_failed = status.library_failed;
     model.artist = status.artist;
     model.queue = status.queue;
     model.lyrics = status.lyrics;
@@ -233,8 +235,11 @@ class Covers
     void apply(screens::Track &track, const std::function<screens::Art(const std::string &)> &small)
     {
         const std::string url = service::home::larger_cover(track.image_url);
-        loader_.request(url);
-        if (std::optional<service::Cover> cover = loader_.take())
+        // A cover there was no graphics memory for stays listed with texture 0: the small one is shown.
+        if (std::none_of(textures_.begin(), textures_.end(), [&](const Entry &e) { return e.url == url; }))
+            loader_.request(url);
+        // One that comes late, for a song already skipped, is left out: it would push out a shown one.
+        if (std::optional<service::Cover> cover = loader_.take(); cover && cover->url == url)
         {
             Entry e{cover->url,
                     renderer_.batch().create_texture(cover->width, cover->height, cover->rgba.data()),
@@ -246,14 +251,14 @@ class Covers
                 textures_.pop_front();
             }
         }
-        for (const Entry &e : textures_)
+        const auto shown =
+            std::find_if(textures_.begin(), textures_.end(), [&](const Entry &e) { return e.url == url; });
+        if (!url.empty() && shown != textures_.end())
         {
-            if (!url.empty() && e.url == url)
-            {
-                track.art = e.texture;
-                track.palette = e.palette;
-                track.has_palette = true;
-            }
+            track.art = shown->texture;
+            track.palette = shown->palette;
+            track.has_palette = true;
+            std::rotate(shown, shown + 1, textures_.end()); // the newest: the oldest one goes first
         }
         if (!track.art)
         {
@@ -300,28 +305,42 @@ class CardArt
         // (one big banner is 14 MB, so it goes alone), at least one.
         constexpr std::size_t kUploadBytes = 4u << 20;
         std::size_t uploaded = 0;
-        for (int i = 0; i < 4 && uploaded < kUploadBytes; ++i)
+        for (int i = 0; i < 4 && uploaded < kUploadBytes && frame_ >= next_upload_; ++i)
         {
             std::optional<service::Cover> cover = loader_.take();
             if (!cover)
                 break;
             uploaded += cover->rgba.size();
+            const std::uint32_t texture =
+                renderer_.batch().create_texture(cover->width, cover->height, cover->rgba.data());
+            if (texture == 0)
+            {
+                // Graphics memory is full: keep less, wait a second for it to come free. This
+                // cover is asked for again when it is drawn.
+                max_bytes_ = std::max(kLeastBytes, std::min(max_bytes_, bytes_) / 4 * 3);
+                next_upload_ = frame_ + 60;
+                sys::log("[APP] no graphics memory for a cover: %zu covers, %zu MB; keeping %zu MB from now on",
+                         entries_.size(), bytes_ >> 20, max_bytes_ >> 20);
+                break;
+            }
             Entry &entry = entries_[cover->url];
             if (entry.texture)
                 glDeleteTextures(1, &entry.texture);
-            entry.texture = renderer_.batch().create_texture(cover->width, cover->height, cover->rgba.data());
+            bytes_ -= entry.bytes;
+            entry.texture = texture;
             entry.palette = cover->palette;
             entry.width = cover->width;
             entry.height = cover->height;
             entry.used = frame_;
-            entry.bytes = cover->rgba.size();
+            entry.bytes = graphics_bytes(cover->rgba.size());
             bytes_ += entry.bytes;
         }
-        while (bytes_ > kMaxBytes)
+        while (bytes_ > max_bytes_)
         {
             auto oldest = entries_.end();
             for (auto it = entries_.begin(); it != entries_.end(); ++it)
-                if (it->second.used + 2 < frame_ && (oldest == entries_.end() || it->second.used < oldest->second.used))
+                if (it->second.used + kKeepFrames < frame_ &&
+                    (oldest == entries_.end() || it->second.used < oldest->second.used))
                     oldest = it;
             if (oldest == entries_.end())
                 break; // everything is on screen
@@ -342,6 +361,9 @@ class CardArt
         found->second.used = frame_;
         return {found->second.texture, found->second.palette, found->second.width, found->second.height};
     }
+
+    std::size_t held() const { return entries_.size(); }
+    std::size_t held_bytes() const { return bytes_; } // of graphics memory
 
     void download_stats(int &count, long long &total_ms, int &connections)
     {
@@ -365,7 +387,10 @@ class CardArt
         std::size_t ready = 0;
         for (const std::string &url : urls)
         {
-            if (entries_.count(url) || loader_.given_up(url))
+            const auto found = entries_.find(url);
+            if (found != entries_.end())
+                found->second.used = frame_; // the launch waits for all of them together
+            if (found != entries_.end() || loader_.given_up(url))
                 ++ready; // a cover that will not come does not hold the launch
             else
                 loader_.request(url);
@@ -374,9 +399,19 @@ class CardArt
     }
 
   private:
-    // Every Home card at 300 px is ~70 MB; big covers (1000 px, 4 MB each)
-    // are evicted first by age once the budget is reached.
-    static constexpr std::size_t kMaxBytes = 160u << 20;
+    // The graphics library gives every texture whole blocks of 2 MB, a 300 px cover (0.4 MB) too.
+    static constexpr std::size_t graphics_bytes(std::size_t pixels)
+    {
+        constexpr std::size_t kBlock = 2u << 20;
+        return (pixels + kBlock - 1) / kBlock * kBlock;
+    }
+    // Home alone (81 cards and its wide pictures) needs about 260 MB. On a 13.00 console the memory
+    // was full at roughly 540 MB of covers. Beyond this the ones not drawn for longest go.
+    std::size_t max_bytes_ = 384u << 20;
+    static constexpr std::size_t kLeastBytes = 96u << 20;
+    // A song change draws the last cover for 0.6 s more without asking for it.
+    static constexpr std::uint64_t kKeepFrames = 90;
+    std::uint64_t next_upload_ = 0;
     struct Entry
     {
         std::uint32_t texture = 0;
@@ -550,7 +585,8 @@ void App::run()
                     first.push_back(banner);
             }
             const std::size_t ready = card_art.preload(first);
-            card_art.preload(rest);
+            if (ready == first.size())
+                card_art.preload(rest);
             controller.report_artwork(static_cast<int>(ready), static_cast<int>(first.size()));
         }
         ui::Feedback feedback;
@@ -623,10 +659,12 @@ void App::run()
             long long download_ms = 0;
             card_art.download_stats(downloads, download_ms, connections);
             sys::log("[APP] heap live %zu MB, peak %zu MB of %zu MB, failures %zu; %.1f fps, worst frame %.0f ms, "
-                     "%d over 25 ms; covers downloaded %d, %lld ms each, %d new connections",
+                     "%d over 25 ms; covers downloaded %d, %lld ms each, %d new connections; "
+                     "%zu covers in %zu MB of graphics memory",
                      live >> 20, peak >> 20, hui_heap_capacity() >> 20, failures, fps,
                      static_cast<double>(worst_frame) * 1000.0, slow_frames, downloads,
-                     downloads > 0 ? download_ms / downloads : 0LL, connections);
+                     downloads > 0 ? download_ms / downloads : 0LL, connections, card_art.held(),
+                     card_art.held_bytes() >> 20);
             status_at = at;
             status_frames = 0;
             worst_frame = 0.0f;

@@ -428,6 +428,13 @@ class SearchScreen final : public Screen
             feedback.play(audio::Cue::back);
             return;
         }
+        if (const SearchPage *page = answer(model); page && !page->error.empty() && input.is_pressed(Action::r3))
+        {
+            asked_.clear(); // asked again at once
+            idle_ = kSearchWait;
+            feedback.play(audio::Cue::select);
+            return;
+        }
         navigate(model, input, feedback);
         if (input.is_pressed(Action::confirm))
             activate(model, feedback);
@@ -776,6 +783,8 @@ class SearchScreen final : public Screen
             hints[count++] = {ui::Button::cross, cross};
             if (song)
                 hints[count++] = {ui::Button::options, "More"};
+            else if (const SearchPage *page = answer(model); page && !page->error.empty())
+                hints[count++] = {ui::Button::right_stick, "Try again"};
             hints[count++] = {ui::Button::circle, zone_ == Zone::field ? "Home" : "Search field"};
             if (model.has_track)
                 hints[count++] = {ui::Button::triangle, "Now Playing"};

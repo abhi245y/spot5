@@ -37,6 +37,7 @@ class ShellSink : public AudioSink
 
     State state() const { return state_; }
     void reload(); // the user asks again after `failed`
+    void allow_load() { may_load_ = true; } // once the card's setting is where the loader looks
 
     // The card's newest state (shell/README.md); sent when it differs from the last.
     void set_card(const std::string &json);
@@ -53,6 +54,7 @@ class ShellSink : public AudioSink
     std::atomic<bool> running_{false};
     std::atomic<State> state_{State::loading};
     std::atomic<bool> reload_{false};
+    std::atomic<bool> may_load_{false};
 
     std::mutex send_lock_; // whole frames only; also guards fd_ and card_
     int fd_ = -1;

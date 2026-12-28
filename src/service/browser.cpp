@@ -4,6 +4,7 @@
 #include "service/browser.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <exception>
@@ -42,7 +43,7 @@ std::int64_t now_ms()
 // One authorised spclient call. Status 0 means it never got an answer. `web`: a service
 // that answers only Spotify's own players, so it is asked as the web player.
 Reply call(cspot::AccessKeyFetcher &keys, const std::string &path, const char *accept,
-           const std::string *post_body = nullptr, bool web = false)
+           const std::string *post_body = nullptr)
 {
     Reply reply;
     try
@@ -53,11 +54,6 @@ Reply call(cspot::AccessKeyFetcher &keys, const std::string &path, const char *a
         bell::HTTPClient::Headers headers = {{"Authorization", "Bearer " + token}};
         if (accept)
             headers.push_back({"Accept", accept});
-        if (web)
-        {
-            headers.push_back({"client-token", keys.getClientToken()});
-            headers.push_back({"app-platform", "WebPlayer"});
-        }
         std::unique_ptr<bell::HTTPClient::Response> response;
         if (post_body)
         {
@@ -80,6 +76,9 @@ Reply call(cspot::AccessKeyFetcher &keys, const std::string &path, const char *a
         hui::sys::log("[HOME] %s -> HTTP %d", path.substr(0, path.find('?')).c_str(), reply.status);
     return reply;
 }
+
+// Both lyrics services ask apps to say who they are, with a link.
+constexpr const char *kAgent = "Spot5 (https://github.com/abhi245y/spot5)";
 
 // web-player-ids.json, kept current by the web-player-ids workflow.
 constexpr const char *kIdsUrl = "https://raw.githubusercontent.com/abhi245y/spot5/web-player-ids/web-player-ids.json";
@@ -240,7 +239,9 @@ void Browser::describe(const std::vector<std::string> &uris)
     job.kind = Job::Kind::describe;
     job.uris = uris;
     std::scoped_lock guard(lock_);
-    jobs_.push_back(std::move(job));
+    // Before older ones of its kind: those rows were paged past, these are on the screen now.
+    jobs_.insert(std::find_if(jobs_.begin(), jobs_.end(), [](const Job &j) { return j.kind == Job::Kind::describe; }),
+                 std::move(job));
     wake_.notify_all();
 }
 
@@ -263,11 +264,12 @@ void Browser::artist(const std::string &uri)
     wake_.notify_all();
 }
 
-void Browser::lyrics(const std::string &track_uri)
+void Browser::lyrics(service::lyrics::Song song)
 {
     Job job;
     job.kind = Job::Kind::lyrics;
-    job.uri = track_uri;
+    job.uri = song.uri;
+    job.song = std::move(song);
     std::scoped_lock guard(lock_);
     jobs_.push_front(std::move(job)); // somebody is waiting to sing
     wake_.notify_all();
@@ -486,88 +488,114 @@ void Browser::run()
             jobs_.pop_front();
             working_ = job.kind != Job::Kind::search; // busy() leaves searches out
         }
-        // Replies are network input: a surprise in one must not end the app.
-        try
-        {
-            switch (job.kind)
-            {
-            case Job::Kind::refresh:
-                if (job.forget)
-                {
-                    sections_.clear();
-                    entities_.clear();
-                }
-                fetch_home();
-                break;
-            case Job::Kind::resolve:
-            {
-                Resolved resolved = fetch_tracks(job.play);
-                std::scoped_lock guard(lock_);
-                resolved_ = std::move(resolved);
-                break;
-            }
-            case Job::Kind::open:
-            {
-                Resolved opened = job.radio ? fetch_radio(job.uri) : fetch_tracks({job.uri, false});
-                opened.context_uri = job.uri; // the card's own URI (Liked Songs), or the radio's track
-                std::scoped_lock guard(lock_);
-                opened_ = std::move(opened);
-                break;
-            }
-            case Job::Kind::describe:
-                fetch_details(job.uris);
-                break;
-            case Job::Kind::library:
-                fetch_library();
-                break;
-            case Job::Kind::artist:
-                fetch_artist(job.uri);
-                break;
-            case Job::Kind::lyrics:
-                fetch_lyrics(job.uri);
-                break;
-            case Job::Kind::search:
-                fetch_search(job.uri);
-                break;
-            }
-        }
-        catch (const std::exception &e)
-        {
-            hui::sys::log("[HOME] job %d failed: %s", static_cast<int>(job.kind), e.what());
-            Resolved failed;
-            failed.context_uri = job.kind == Job::Kind::open ? job.uri : job.play.uri;
-            failed.error = "Couldn't load it. Try again in a moment.";
-            std::scoped_lock guard(lock_);
-            if (job.kind == Job::Kind::resolve)
-                resolved_ = std::move(failed);
-            else if (job.kind == Job::Kind::open)
-                opened_ = std::move(failed);
-            else if (job.kind == Job::Kind::artist)
-            {
-                auto page = std::make_shared<screens::ArtistPage>();
-                page->card.uri = job.uri;
-                page->loading = false;
-                page->error = "Couldn't load this artist. Try again in a moment.";
-                artist_ = std::move(page);
-            }
-            else if (job.kind == Job::Kind::lyrics)
-            {
-                auto lyrics = std::make_shared<screens::Lyrics>();
-                lyrics->uri = job.uri;
-                lyrics->loading = false;
-                lyrics->failed = true;
-                lyrics_ = std::move(lyrics);
-            }
-            else if (job.kind == Job::Kind::search)
-            {
-                auto page = std::make_shared<screens::SearchPage>();
-                page->query = job.uri;
-                page->error = "Couldn't search. Try again in a moment.";
-                search_ = std::move(page);
-            }
-        }
+        work(std::move(job));
         std::scoped_lock guard(lock_);
         working_ = false;
+    }
+}
+
+// What somebody waits for (a page, its titles, a search...) goes before the rest of a refresh:
+// the refreshes call this between their requests. False when the session is closing.
+bool Browser::serve_waiting()
+{
+    for (;;)
+    {
+        Job job;
+        {
+            std::scoped_lock guard(lock_);
+            if (stop_)
+                return false;
+            const auto next = std::find_if(jobs_.begin(), jobs_.end(), waited_for);
+            if (next == jobs_.end())
+                return true;
+            job = std::move(*next);
+            jobs_.erase(next);
+        }
+        work(std::move(job));
+    }
+}
+
+void Browser::work(Job job)
+{
+    // Replies are network input: a surprise in one must not end the app.
+    try
+    {
+        switch (job.kind)
+        {
+        case Job::Kind::refresh:
+            if (job.forget)
+            {
+                sections_.clear();
+                entities_.clear();
+            }
+            fetch_home();
+            break;
+        case Job::Kind::resolve:
+        {
+            Resolved resolved = fetch_tracks(job.play);
+            std::scoped_lock guard(lock_);
+            resolved_ = std::move(resolved);
+            break;
+        }
+        case Job::Kind::open:
+        {
+            Resolved opened = job.radio ? fetch_radio(job.uri) : fetch_tracks({job.uri, false});
+            opened.context_uri = job.uri; // the card's own URI (Liked Songs), or the radio's track
+            std::scoped_lock guard(lock_);
+            opened_ = std::move(opened);
+            break;
+        }
+        case Job::Kind::describe:
+            fetch_details(std::move(job));
+            break;
+        case Job::Kind::library:
+            fetch_library();
+            break;
+        case Job::Kind::artist:
+            fetch_artist(job.uri);
+            break;
+        case Job::Kind::lyrics:
+            fetch_lyrics(job.song);
+            break;
+        case Job::Kind::search:
+            fetch_search(job.uri);
+            break;
+        }
+    }
+    catch (const std::exception &e)
+    {
+        hui::sys::log("[HOME] job %d failed: %s", static_cast<int>(job.kind), e.what());
+        Resolved failed;
+        failed.context_uri = job.kind == Job::Kind::open ? job.uri : job.play.uri;
+        failed.error = "Couldn't load it. Try again in a moment.";
+        std::scoped_lock guard(lock_);
+        if (job.kind == Job::Kind::resolve)
+            resolved_ = std::move(failed);
+        else if (job.kind == Job::Kind::open)
+            opened_ = std::move(failed);
+        else if (job.kind == Job::Kind::artist)
+        {
+            auto page = std::make_shared<screens::ArtistPage>();
+            page->card.uri = job.uri;
+            page->loading = false;
+            page->error = "Couldn't load this artist. Try again in a moment.";
+            artist_ = std::move(page);
+        }
+        else if (job.kind == Job::Kind::lyrics)
+        {
+            auto lyrics = std::make_shared<screens::Lyrics>();
+            lyrics->uri = job.uri;
+            lyrics->loading = false;
+            lyrics->failed = true;
+            lyrics_ = std::move(lyrics);
+        }
+        else if (job.kind == Job::Kind::search)
+        {
+            auto page = std::make_shared<screens::SearchPage>();
+            page->query = job.uri;
+            page->error = "Couldn't search. Try again in a moment.";
+            search_ = std::move(page);
+        }
     }
 }
 
@@ -622,13 +650,10 @@ void Browser::fetch_home()
         }
     for (std::size_t first = 0; first < wanted.size(); first += kTraitsBatch)
     {
-        {
-            std::scoped_lock guard(lock_);
-            if (stop_)
-                return; // the session is closing
-        }
         if (first > 0)
             hui::sys::sleep_us(300000); // spaced out, like a person scrolling
+        if (!serve_waiting())
+            return;
         const std::vector<std::string> batch(
             wanted.begin() + static_cast<std::ptrdiff_t>(first),
             wanted.begin() + static_cast<std::ptrdiff_t>(std::min(wanted.size(), first + kTraitsBatch)));
@@ -659,13 +684,10 @@ void Browser::fetch_library()
     int total = 0;
     for (int offset = 0; offset < kMaxItems; offset += library::kPageSize)
     {
-        {
-            std::scoped_lock guard(lock_);
-            if (stop_)
-                return;
-        }
         if (offset > 0)
             hui::sys::sleep_us(300000);
+        if (!serve_waiting())
+            return;
         const Reply reply = graphql("libraryV3", library::kLibraryV3, library::library_variables(offset));
         const std::size_t before = fresh.items.size();
         if (reply.status != 200 || !library::parse_library_page(reply.body, fresh.items, total))
@@ -677,11 +699,16 @@ void Browser::fetch_library()
             }
             return; // keep what we have; never cache a partial error
         }
+        for (std::size_t i = before; i < fresh.items.size(); ++i)
+            fresh.items[i].recent = static_cast<int>(i);
+        if (library_kept_.items.empty()) // the very first time: show each page as it comes
+        {
+            std::scoped_lock guard(lock_);
+            library_ = std::make_shared<screens::Library>(fresh);
+        }
         if (offset + library::kPageSize >= total || fresh.items.size() == before)
             break;
     }
-    for (std::size_t i = 0; i < fresh.items.size(); ++i)
-        fresh.items[i].recent = static_cast<int>(i);
 
     // Wide art: kept from the last library where known, else asked for.
     std::map<std::string, std::string> wide;
@@ -700,6 +727,8 @@ void Browser::fetch_library()
     for (std::size_t first = 0; first < wanted.size(); first += kTraitsBatch)
     {
         hui::sys::sleep_us(300000);
+        if (!serve_waiting())
+            return;
         const std::vector<std::string> batch(
             wanted.begin() + static_cast<std::ptrdiff_t>(first),
             wanted.begin() + static_cast<std::ptrdiff_t>(std::min(wanted.size(), first + kTraitsBatch)));
@@ -723,23 +752,58 @@ void Browser::fetch_library()
     library_fetched_ms_ = now;
 }
 
-void Browser::fetch_lyrics(const std::string &uri)
+void Browser::fetch_lyrics(const service::lyrics::Song &song)
 {
-    auto lyrics = std::make_shared<screens::Lyrics>();
-    lyrics->uri = uri;
-    lyrics->loading = false;
-    const std::string kTrack = "spotify:track:";
-    if (uri.rfind(kTrack, 0) == 0) // a podcast has none
+    static std::atomic<std::int64_t> quiet_until{0}; // a service asked for less (HTTP 429)
+    auto found = std::make_shared<screens::Lyrics>();
+    found->uri = song.uri;
+    found->loading = false;
+    // 200 and 404 are answers; anything else leaves the question open.
+    const auto ask = [&](const std::string &url, auto read) {
+        if (now_ms() < quiet_until)
+        {
+            found->failed = true;
+            return;
+        }
+        int status = 0;
+        try
+        {
+            const auto response = bell::HTTPClient::get(url, {{"Accept", "application/json"}, {"User-Agent", kAgent}});
+            status = response->statusCode();
+            if (status == 429)
+            {
+                const std::string wait(response->header("retry-after"));
+                quiet_until = now_ms() + 1000 * std::clamp(std::atol(wait.c_str()), 60L, 3600L);
+            }
+            if (status == 200)
+                read(std::string(response->body()), song, *found);
+        }
+        catch (const std::exception &e)
+        {
+            status = 0;
+        }
+        if (status != 200 && status != 404)
+        {
+            found->failed = true;
+            hui::sys::log("[HOME] lyrics: %s -> HTTP %d", url.substr(0, url.find('/', 8)).c_str(), status);
+        }
+    };
+    if (song.uri.rfind("spotify:track:", 0) == 0 && !song.title.empty() && song.duration_ms > 0) // a podcast has none
     {
-        const Reply reply = call(*keys_, "color-lyrics/v2/track/" + uri.substr(kTrack.size()) +
-                                             "?format=json&vocalRemoval=false&market=from_token",
-                                 "application/json", nullptr, true);
-        // 404: this song has none.
-        lyrics->failed = reply.status != 404 && (reply.status != 200 || !library::parse_lyrics(reply.body, *lyrics));
+        ask(service::lyrics::lrclib_get(song), service::lyrics::read_lrclib);
+        if (!found->synced)
+            ask(service::lyrics::lrclib_search(song), service::lyrics::read_lrclib);
+        if (!found->synced)
+            ask(service::lyrics::lastwave_get(song), service::lyrics::read_lastwave);
     }
-    hui::sys::log("[HOME] lyrics: %zu lines%s", lyrics->lines.size(), lyrics->synced ? ", timed" : "");
+    else if (song.title.empty())
+        found->failed = true; // its row is still empty: asked again with the next look
+    if (!found->lines.empty())
+        found->failed = false;
+    hui::sys::log("[HOME] lyrics: %zu lines%s%s%s", found->lines.size(), found->synced ? ", timed" : "",
+                  found->source.empty() ? "" : ", from ", found->source.c_str());
     std::scoped_lock guard(lock_);
-    lyrics_ = std::move(lyrics);
+    lyrics_ = std::move(found);
 }
 
 void Browser::fetch_search(const std::string &query)
@@ -776,9 +840,11 @@ void Browser::fetch_artist(const std::string &uri)
     artist_ = std::move(page);
 }
 
-void Browser::fetch_details(const std::vector<std::string> &uris)
+void Browser::fetch_details(Job job)
 {
-    for (std::size_t first = 0; first < uris.size(); first += kTraitsBatch)
+    std::vector<std::string> missing;
+    bool failed = false;
+    for (std::size_t first = 0; first < job.uris.size(); first += kTraitsBatch)
     {
         {
             std::scoped_lock guard(lock_);
@@ -788,17 +854,38 @@ void Browser::fetch_details(const std::vector<std::string> &uris)
         if (first > 0)
             hui::sys::sleep_us(300000);
         const std::vector<std::string> batch(
-            uris.begin() + static_cast<std::ptrdiff_t>(first),
-            uris.begin() + static_cast<std::ptrdiff_t>(std::min(uris.size(), first + kTraitsBatch)));
-        const std::string request = home::metadata_request(batch, country(), {home::kTrackV4});
-        const Reply reply = call(*keys_, "extended-metadata/v0/extended-metadata", "application/protobuf", &request);
+            job.uris.begin() + static_cast<std::ptrdiff_t>(first),
+            job.uris.begin() + static_cast<std::ptrdiff_t>(std::min(job.uris.size(), first + kTraitsBatch)));
         std::map<std::string, screens::TrackRow> rows;
-        if (reply.status != 200 || !home::parse_tracks(reply.body, rows))
-            return;
+        if (!failed) // then the rest waits too
+        {
+            const std::string request = home::metadata_request(batch, country(), {home::kTrackV4});
+            const Reply reply = call(*keys_, "extended-metadata/v0/extended-metadata", "application/protobuf", &request);
+            failed = reply.status != 200 || !home::parse_tracks(reply.body, rows);
+        }
+        for (const std::string &uri : batch)
+            if (failed || !rows.count(uri))
+                missing.push_back(uri);
         std::scoped_lock guard(lock_);
         for (auto &[uri, row] : rows)
             described_.push_back(std::move(row));
     }
+    // Nobody asks for these again, and their rows would stay empty: twice more, after whatever
+    // else waits.
+    if (missing.empty() || ++job.tries >= 3)
+        return;
+    for (int i = 0; failed && i < 10; ++i) // a second, unless something else is wanted
+    {
+        {
+            std::scoped_lock guard(lock_);
+            if (stop_ || std::any_of(jobs_.begin(), jobs_.end(), waited_for))
+                break;
+        }
+        hui::sys::sleep_us(100000);
+    }
+    job.uris = std::move(missing);
+    std::scoped_lock guard(lock_);
+    jobs_.push_back(std::move(job));
 }
 
 Resolved Browser::fetch_radio(const std::string &track_uri)

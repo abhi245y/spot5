@@ -222,11 +222,10 @@ void CoverLoader::request(const std::string &url)
     // frame until uploaded, they were decoded again and again (the cause of
     // a 200 MB heap spike and of the out-of-memory crash).
     const bool waiting = std::any_of(done_.begin(), done_.end(), [&](const Cover &c) { return c.url == url; });
-    if (url == last_requested_ || waiting || known(in_flight_) || known(wanted_) || known(undecodable_))
+    if (waiting || known(in_flight_) || known(wanted_) || known(undecodable_))
         return;
     if (const auto retry = retry_at_ms_.find(url); retry != retry_at_ms_.end() && now_ms() < retry->second)
         return;
-    last_requested_ = url;
     wanted_.push_back(url);
     if (wanted_.size() > max_queued_)
         wanted_.pop_front(); // superseded

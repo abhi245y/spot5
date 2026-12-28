@@ -177,8 +177,8 @@ void Shell::update(const Model &model, const InputFrame &input, float dt, ui::Fe
             feedback.play(audio::Cue::error, 1.0f, 0.0f, 0.6f);
         tab_ = next;
     }
-    else if (!menu_open_ && current_ == Id::search && stack_.empty() && input.is_pressed(Action::back) &&
-             !search_uses_back(*search_))
+    else if (!menu_open_ && stack_.empty() && input.is_pressed(Action::back) &&
+             (current_ == Id::library || (current_ == Id::search && !search_uses_back(*search_))))
     {
         tab_ = 0;
         feedback.play(audio::Cue::back);

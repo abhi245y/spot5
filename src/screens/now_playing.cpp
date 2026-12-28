@@ -47,6 +47,7 @@ constexpr float kArtAlone = 560.0f; // alone on the stage
 constexpr float kArtRadius = 28.0f;
 constexpr float kPausedScale = 0.95f;
 constexpr float kTextW = 700.0f; // the title and artist under the cover
+constexpr float kTextAloneW = 1400.0f; // the same with no side view
 
 constexpr float kScrubY = 818.0f;
 constexpr float kScrubW = gfx::kVirtualWidth - 2.0f * kMargin;
@@ -129,7 +130,11 @@ class NowPlaying final : public Screen
         ring_.snap(ring_target());
     }
 
-    void enter() override { age_ = 0.0f; }
+    void enter() override
+    {
+        age_ = 0.0f;
+        swap_.running = false; // the cover it was sliding out may be gone by now
+    }
 
     void update(const Model &model, const InputFrame &input, float dt, ui::Feedback &feedback,
                 std::vector<Command> &commands) override
@@ -143,7 +148,7 @@ class NowPlaying final : public Screen
         // ---- a new track: the old one slides out, the new one in ----
         if (model.track.id != track_id_)
         {
-            if (!track_id_.empty())
+            if (!track_id_.empty() && age_ > dt) // changed while this screen showed
             {
                 previous_ = current_;
                 swap_.start(reduced ? 0.14f : 0.6f);
@@ -620,7 +625,7 @@ class NowPlaying final : public Screen
         const std::string uri = playing >= 0 && playing < static_cast<int>(queue_ptr_->tracks.size())
                                     ? queue_ptr_->tracks[static_cast<std::size_t>(playing)].uri
                                     : std::string();
-        if (side() == Side::lyrics && !uri.empty() && uri != lyrics_asked_)
+        if (side() == Side::lyrics && context_.settings.lyrics && !uri.empty() && uri != lyrics_asked_)
         {
             lyrics_asked_ = uri;
             Request request;
@@ -788,13 +793,24 @@ class NowPlaying final : public Screen
         const float q = side_.value;
         const float y = art.y + art.h;
         list.push_opacity(alpha);
+        const bool beside = q > 0.05f; // from the moment a side view comes: it needs the room
+        const float width = beside ? kTextW : kTextAloneW;
         const auto line = [&](const ui::FontRef &font, const std::string &text, float baseline, float size, float ink) {
-            const std::string fitted = font.font->fit(text, size, kTextW);
+            const std::string fitted = font.font->fit(text, size, width);
             const float centred = style::kCentreX - font.measure(fitted, size) * 0.5f;
             ui::text(list, font, fitted, tween::lerp(centred, art.x, q) + dx, y + baseline, size, kWhite.with_alpha(ink));
         };
-        // A long title first drops a size, then takes an ellipsis.
-        line(fonts.semibold, track.title, 70, fonts.semibold.measure(track.title, 48) <= kTextW ? 48.0f : 38.0f, 1.0f);
+        // A long title first drops a size. Beside a side view it then takes a second line, for which
+        // there is room below the smaller cover; the last line ends in an ellipsis.
+        const bool small = fonts.semibold.measure(track.title, 48) > width;
+        if (small && beside && fonts.semibold.measure(track.title, 38) > width)
+        {
+            ui::paragraph(list, fonts.semibold, track.title, art.x + dx, y + 60, 38, width, 44, kWhite, 2);
+            line(fonts.regular, track.artist, 146, 30, 0.75f);
+            list.pop_opacity();
+            return;
+        }
+        line(fonts.semibold, track.title, 70, small ? 38.0f : 48.0f, 1.0f);
         line(fonts.regular, track.artist, 116, 30, 0.75f);
         list.pop_opacity();
     }
@@ -967,14 +983,21 @@ class NowPlaying final : public Screen
         if (queue > 0.01f && queue_ptr_)
         {
             list.push_opacity(queue);
-            ui::text(list, fonts.semibold, "Up next", x, kSideTitleY, 30, kWhite);
+            const float title = ui::text(list, fonts.semibold, "Up next", x, kSideTitleY, 30, kWhite);
+            if (!queue_ptr_->from.empty())
+                ui::text(list, fonts.regular,
+                         fonts.regular.font->fit("from " + queue_ptr_->from, 24, kSideW - title - 36), x + title + 16,
+                         kSideTitleY, 24, kWhite.with_alpha(0.65f));
             draw_queue(list, x);
             list.pop_opacity();
         }
         if (lyrics > 0.01f)
         {
             list.push_opacity(lyrics);
-            ui::text(list, fonts.semibold, "Lyrics", x, kSideTitleY, 30, kWhite);
+            const float title = ui::text(list, fonts.semibold, "Lyrics", x, kSideTitleY, 30, kWhite);
+            if (lyrics_ && !lyrics_->source.empty())
+                ui::text(list, fonts.regular, "from " + lyrics_->source, x + title + 16, kSideTitleY, 24,
+                         kWhite.with_alpha(0.65f));
             draw_lyrics(list, x);
             list.pop_opacity();
         }
@@ -992,6 +1015,13 @@ class NowPlaying final : public Screen
     void draw_lyrics(gfx::DrawList &list, float x) const
     {
         const ui::Fonts &fonts = context_.fonts;
+        if (!context_.settings.lyrics)
+        {
+            ui::text(list, fonts.semibold, "Lyrics are off", x, kSideY + 90, kLyricSize, kWhite.with_alpha(0.6f));
+            ui::text(list, fonts.regular, "Turn them on in Settings > Playback.", x, kSideY + 140, 28,
+                     kWhite.with_alpha(0.6f));
+            return;
+        }
         if (!lyrics_ || lyrics_->loading)
         {
             const float breathe = 0.05f + 0.05f * ui::breathe(clock_);
@@ -1003,7 +1033,8 @@ class NowPlaying final : public Screen
         }
         if (lines_.empty())
         {
-            ui::text(list, fonts.semibold, lyrics_->failed ? "Couldn't load the lyrics" : "No lyrics for this song", x, kSideY + 90, kLyricSize, kWhite.with_alpha(0.6f));
+            const char *line = lyrics_->failed ? "Couldn't load the lyrics" : "No lyrics for this song";
+            ui::text(list, fonts.semibold, line, x, kSideY + 90, kLyricSize, kWhite.with_alpha(0.6f));
             return;
         }
         const bool choosing = zone_ == Zone::side && lyrics_->synced;

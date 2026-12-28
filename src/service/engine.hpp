@@ -18,6 +18,7 @@
 
 #include "TrackFailure.h"
 #include "audio/player.hpp"
+#include "service/now_note.hpp"
 
 namespace cspot
 {
@@ -45,6 +46,7 @@ struct EngineConfig
     int volume = 10;           // Settings::volume
     bool phone_volume = true;  // Settings::phone_volume
     bool card = true;          // Settings::card (Background play only)
+    bool share = false;        // Settings::share
     bool retry_sound = false;  // load the sound output again even if that failed before
     // After pairing: picking this console on the phone also moves the phone's music here,
     // playing. For this long the first such play arrives paused instead (Play continues it).
@@ -92,6 +94,8 @@ class Engine
     virtual int phone_volume() const = 0; // 0..65535
     // The queued track URIs and the playing position (-1: none).
     virtual std::vector<std::string> queue(int &index) const = 0;
+    // The playlist, album, artist... they come from (a URI; can be empty).
+    virtual std::string queue_context() const = 0;
 
     // Quality applies from the next track, volume at once.
     virtual void set_quality(int quality) = 0;
@@ -100,6 +104,8 @@ class Engine
     virtual int volume() const { return -1; }
     // The Control Center card, on or off.
     virtual void set_card(bool) {}
+    // The note about the playing song for other homebrew (service/now_note.hpp), on or off.
+    virtual void set_share(bool on) = 0;
 
     // Starts a track list on this console, as a phone would.
     virtual bool play(const PlayList &list, std::size_t start) = 0;
@@ -117,7 +123,8 @@ class LocalEngine : public Engine
     // message for the user) on failure.
     static std::unique_ptr<LocalEngine> start(const EngineConfig &config,
                                               std::shared_ptr<cspot::LoginBlob> login,
-                                              std::shared_ptr<AudioSink> sink, std::string &error,
+                                              std::shared_ptr<AudioSink> sink, const std::string &note_path,
+                                              std::string &error,
                                               const Progress &progress);
     ~LocalEngine() override;
 
@@ -134,8 +141,10 @@ class LocalEngine : public Engine
     std::optional<cspot::TrackFailure> take_failure() override { return player_->take_failure(); }
     int phone_volume() const override { return player_->phone_volume(); }
     std::vector<std::string> queue(int &index) const override;
+    std::string queue_context() const override;
     void set_quality(int quality) override;
     void set_volume(int level, bool follow_phone) override;
+    void set_share(bool on) override { note_.set_on(on); }
     bool play(const PlayList &list, std::size_t start) override;
     void seek(std::uint32_t ms) override;
     bool jump(int index) override;
@@ -150,6 +159,7 @@ class LocalEngine : public Engine
     std::shared_ptr<cspot::Context> ctx_;
     std::shared_ptr<cspot::SpircHandler> handler_;
     std::unique_ptr<Player> player_;
+    NowNote note_;
     // Tracks of the playing list that are not queued yet, and the list they belong to.
     std::vector<std::string> rest_;
     std::string rest_context_;

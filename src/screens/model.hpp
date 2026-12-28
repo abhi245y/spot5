@@ -102,9 +102,10 @@ struct Queue
     std::vector<TrackRow> tracks;
     int playing = -1; // row of the playing track in `tracks`
     int first = 0;    // queue position of tracks[0] (for Request::jump)
+    std::string from; // the name of the list they come from; empty when not known
 };
 
-// The words of the playing song (Spotify's color-lyrics).
+// The words of the playing song (service/lyrics.hpp).
 struct Lyrics
 {
     struct Line
@@ -116,6 +117,7 @@ struct Lyrics
     bool loading = true; // asked for, not here yet
     bool synced = false; // the lines have times
     bool failed = false; // no answer; asked again when the song or the view comes back
+    std::string source;   // who they come from, shown with them
     std::vector<Line> lines; // none and not loading: this song has no lyrics
 };
 
@@ -205,6 +207,7 @@ struct Request
         radio,    // open card.uri's (a track's) song radio as a page, and play it
         back,     // the page on top closed: show the one under it again
         home,     // every page closed
+        reload,   // the page on top (card.uri) could not be loaded: try again
         lyrics,   // fetch the lyrics of uris[0] (the playing track)
         search,   // search for `query`; the answer is Model::search
         remember_search, // `query` was used: keep it in Model::recent_searches
@@ -229,6 +232,8 @@ struct Settings
     bool phone_volume = true;     // the phone's volume buttons control this console
     bool background = false;      // the music goes on in games and with the app closed (service/core_engine.hpp)
     bool card = true;             // with it: Spot5's card in the Control Center
+    bool lyrics = false;          // look for lyrics: two services get the song's name (service/lyrics.hpp)
+    bool share = false;           // the playing song as a note for other homebrew (service/now_note.hpp)
     std::string device_name = "PS5";
     bool reduced_motion = false;
     int resolution = 2;           // 0: 1080p, 1: 1440p, 2: 4K (the display opens at it on launch)
@@ -268,6 +273,7 @@ struct Model
     std::shared_ptr<const PlaylistPage> page; // the page last opened from Home
     std::shared_ptr<const Library> library;   // null until the first load (or the cache)
     bool library_loading = false;
+    bool library_failed = false; // the last try brought nothing
     std::shared_ptr<const ArtistPage> artist; // the artist last opened
     std::shared_ptr<const Queue> queue;       // null when nothing is queued
     std::shared_ptr<const Lyrics> lyrics;     // the ones asked for last

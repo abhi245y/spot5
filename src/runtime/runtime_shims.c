@@ -13,33 +13,52 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 extern int sceKernelUsleep(uint32_t microseconds);
 extern uint64_t sceKernelGetProcessTime(void);
 
-/* The log goes into the app's install folder, so people can fetch it by FTP:
- * /data/homebrew/<TITLE_ID>/logs/app.log. When that cannot be written it goes
- * into the title's own storage, which FTP reads while the title runs, at
- * /mnt/sandbox/<TITLE_ID>_000/download0/spt/app.log. */
+/* The log goes into the title's own storage; while the title runs, FTP reads it
+ * at /mnt/sandbox/<TITLE_ID>_000/download0/spt/app.log. Not into the install
+ * folder: every byte logged was one slow write there, which held up the whole
+ * app, the picture stood still for seconds. The log of the run before is
+ * copied there in one go, so people can fetch it by FTP:
+ * /data/homebrew/<TITLE_ID>/logs/app.log. */
 #define HUI_LOG_LIMIT (2 * 1024 * 1024)
 
-static const char *hui_log_path = "/app0/logs/app.log";
+static const char *hui_log_path = "/download0/spt/app.log";
+
+/* open and write, not stdio: an unbuffered FILE here writes byte by byte, and
+ * in the install folder every write takes milliseconds. */
+static void hui_publish_log(void)
+{
+    const int from = open(hui_log_path, O_RDONLY);
+    if (from < 0)
+        return;
+    mkdir("/app0/logs", 0777);
+    const int to = open("/app0/logs/app.log", O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    char *text = (char *)malloc(2 * HUI_LOG_LIMIT);
+    if (to >= 0 && text != NULL)
+    {
+        size_t size = 0;
+        ssize_t got;
+        while (size < 2 * HUI_LOG_LIMIT && (got = read(from, text + size, 2 * HUI_LOG_LIMIT - size)) > 0)
+            size += (size_t)got;
+        ssize_t put;
+        for (size_t done = 0; done < size && (put = write(to, text + done, size - done)) > 0;)
+            done += (size_t)put;
+    }
+    free(text);
+    if (to >= 0)
+        close(to);
+    close(from);
+}
 
 __attribute__((constructor)) static void hui_open_log(void)
 {
-    mkdir("/app0/logs", 0755);
-    /* Keep the previous launch's log for post-close inspection. */
-    rename(hui_log_path, "/app0/logs/app.prev.log");
-    FILE *stream = fopen(hui_log_path, "w");
-    if (stream != NULL)
-        fclose(stream);
-    else
-    {
-        hui_log_path = "/download0/spt/app.log";
-        mkdir("/download0/spt", 0755);
-        rename(hui_log_path, "/download0/spt/app.prev.log");
-    }
-    stream = freopen(hui_log_path, "w", stdout);
+    mkdir("/download0/spt", 0755);
+    hui_publish_log();
+    FILE *stream = freopen(hui_log_path, "w", stdout);
     /* Start a fresh receipt, then make both streams append-only and unbuffered
      * so the log survives a shell close or a GPU fail-stop. */
     if (stream != NULL)

@@ -18,6 +18,7 @@ namespace paths
 constexpr const char *kDataDir = "/app0";
 const std::string kConfig = std::string(kDataDir) + "/config.json";
 const std::string kCredentials = std::string(kDataDir) + "/cspot-creds.json";
+const std::string kNowNote = std::string(kDataDir) + "/now-playing.json"; // docs/now-playing-note.md
 const std::string kSettings = std::string(kDataDir) + "/settings.json";
 const std::string kHome = std::string(kDataDir) + "/home.json"; // last Home page
 const std::string kLibrary = std::string(kDataDir) + "/library.json"; // last Your Library

@@ -103,6 +103,7 @@ struct Beat
 };
 
 std::shared_ptr<const screens::Queue> fixture_queue();
+std::shared_ptr<const screens::ArtistPage> g_shown_artist; // kept while a failed one shows
 
 // Search: the screen asks, a beat answers (so "searching" can be seen) with
 // tests/search-reply.json, with nothing, or with a failure.
@@ -274,6 +275,7 @@ std::shared_ptr<const screens::Queue> fixture_queue()
     queue->tracks.assign(g_rows.begin(), g_rows.begin() + std::min<std::size_t>(g_rows.size(), 40));
     queue->playing = 2;
     queue->first = 0;
+    queue->from = "Liked Songs";
     return queue;
 }
 
@@ -415,6 +417,21 @@ const std::vector<Beat> &script()
         {0.6f, nullptr, action_bit(Action::confirm), "06p5-popup-artists"},
         {0.4f, nullptr, action_bit(Action::back)},
         {0.6f, [](Model &) { g_settings->song_menu = 0; }, action_bit(Action::back)},
+        // The same page when it could not be loaded.
+        {0.6f, [](Model &m) {
+             auto failed = std::make_shared<screens::PlaylistPage>(*m.page);
+             failed->tracks.clear();
+             failed->error = "Couldn't load it. Try again in a moment.";
+             m.page = failed;
+         }, 0, "06e3-page-failed"},
+        {0.6f, [](Model &m) {
+             auto single = std::make_shared<screens::PlaylistPage>(*m.page);
+             single->card.title = "Hi Nanna (Original Motion Picture Soundtrack), Side A and Side B";
+             single->card.subtitle = "Album \xC2\xB7 Hesham Abdul Wahab and a Name That Goes On, Another Name That Goes On";
+             single->tracks.assign(g_rows.begin(), g_rows.begin() + 1);
+             single->error.clear();
+             m.page = single;
+         }, 0, "06e4-page-long-title"},
         {0.8f, nullptr, action_bit(Action::back), "06e2-back-home"},
         {0.6f, [](Model &m) { m.notice = "This can't be played here yet"; ++m.notice_id; }, 0, "06f-notice"},
         // Library: R1 from Home, filter with R2, sort with Square, open an artist.
@@ -427,6 +444,15 @@ const std::vector<Beat> &script()
         {0.2f, nullptr, action_bit(Action::jump_next)},
         {0.9f, nullptr, action_bit(Action::west), "06l5-artists-sorted"},
         {1.3f, nullptr, action_bit(Action::confirm), "06a1-artist"},
+        {0.6f, [](Model &m) {
+             g_shown_artist = m.artist;
+             auto failed = std::make_shared<screens::ArtistPage>();
+             failed->card = m.artist->card;
+             failed->loading = false;
+             failed->error = "Couldn't load this artist. Try again in a moment.";
+             m.artist = failed;
+         }, 0, "06a4-artist-failed"},
+        {0.3f, [](Model &m) { m.artist = g_shown_artist; }},
         {0.3f, nullptr, 0, nullptr, Direction::down},
         {0.9f, nullptr, 0, "06a2-artist-popular", Direction::down},
         {0.3f, nullptr, 0, nullptr, Direction::down},
@@ -435,7 +461,7 @@ const std::vector<Beat> &script()
         {0.3f, nullptr, 0, nullptr, Direction::down},
         {1.0f, nullptr, 0, "06a3-artist-albums", Direction::right},
         {0.6f, nullptr, action_bit(Action::back)},
-        {0.6f, nullptr, action_bit(Action::page_prev), "06l6-back-home"},
+        {0.6f, nullptr, action_bit(Action::back), "06l6-back-home"},
         {3.5f, [](Model &m) { playing(m, "a", "Amsham - അംശം", "Aksomaniac", "Amsham", 47000, 214000); },
          0, nullptr},
         {0.8f, nullptr, 0, "06g-home-mini-player"},
@@ -519,7 +545,9 @@ const std::vector<Beat> &script()
          },
          0, "10-track-change"},
         {0.1f, [](Model &m) { with_cover(m, 1); }},
-        {2.0f, nullptr, 0, "11-playing-long-title"},
+        {2.0f, nullptr, 0, nullptr},
+        {0.2f, [](Model &m) { m.track.id = "long"; m.track.title = "The Pink Panther Theme - From \"The Pink Panther\", Remastered, with the Whole Orchestra and a Choir"; }, 0, nullptr},
+        {1.5f, nullptr, 0, "11-playing-long-title"},
         {1.5f, [](Model &m) { m.connection = Connection::reconnecting; }, 0, "12-reconnecting"},
         {0.5f, [](Model &m) { m.connection = Connection::ready; }},
         // Control Room: Options opens it over Now Playing.

@@ -62,6 +62,8 @@ Player::Player(std::shared_ptr<cspot::SpircHandler> handler, std::shared_ptr<Aud
             clear_locked();
             playlist_end_ = false; // the last song is decoded again from there
             base_ms_ = static_cast<std::uint32_t>(std::get<int>(event->data));
+            if (play_track_.empty())
+                next_start_ms_ = base_ms_; // not heard yet: its clock starts here, not at 0
             played_frames_ = 0;
             break;
         case Type::PLAYBACK_START:

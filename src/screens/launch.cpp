@@ -386,7 +386,7 @@ class Launch final : public Screen
         if (failed)
         {
             ui::paragraph(list, fonts.regular, model.message, kMargin + ui::shake(deny_.value, clock_, 8.0f),
-                          826, 28, 1100, 40, kInk.with_alpha(0.92f), 2);
+                          806, 28, 1100, 40, kInk.with_alpha(0.92f), 2);
         }
 
         // Spinner: brighter and wider in a slow step; a check mark when done.

@@ -283,7 +283,8 @@ bool parse_library_page(const std::string &reply, std::vector<screens::LibraryIt
                 out.card.title = drawable(str(data, "name", "Liked Songs"));
                 out.card.image = pick(field(data, "image"), 300);
                 out.card.image_large = pick(field(data, "image"), 640);
-                out.card.subtitle = "Playlist \xC2\xB7 " + std::to_string(num(data, "count")) + " songs";
+                const auto count = num(data, "count");
+                out.card.subtitle = "Playlist \xC2\xB7 " + std::to_string(count) + (count == 1 ? " song" : " songs");
             }
             if (!out.card.uri.empty() && !out.card.title.empty())
                 items.push_back(std::move(out));
@@ -362,30 +363,6 @@ std::vector<std::string> recents_from_json(const std::string &text)
         if (query.is_string() && !query.get<std::string>().empty() && recent.size() < kRecentSearches)
             recent.push_back(query.get<std::string>());
     return recent;
-}
-
-bool parse_lyrics(const std::string &reply, screens::Lyrics &lyrics)
-{
-    const auto json = nlohmann::json::parse(reply, nullptr, false);
-    if (!json.is_object() || !json.contains("lyrics") || !json["lyrics"].is_object())
-        return false;
-    const auto &from = json["lyrics"];
-    lyrics.synced = from.value("syncType", std::string()) != "UNSYNCED";
-    lyrics.lines.clear();
-    if (!from.contains("lines") || !from["lines"].is_array())
-        return true;
-    for (const auto &line : from["lines"])
-    {
-        if (!line.is_object() || !line.contains("words") || !line["words"].is_string())
-            continue;
-        // The time is text: "startTimeMs": "960".
-        const std::string at = line.contains("startTimeMs") && line["startTimeMs"].is_string()
-                                   ? line["startTimeMs"].get<std::string>()
-                                   : std::string();
-        lyrics.lines.push_back({static_cast<std::uint32_t>(std::strtoul(at.c_str(), nullptr, 10)),
-                                line["words"].get<std::string>()});
-    }
-    return true;
 }
 
 bool parse_artist(const std::string &reply, screens::ArtistPage &page)
