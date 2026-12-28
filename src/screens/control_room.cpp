@@ -141,7 +141,7 @@ constexpr Row kPlaybackRows[] = {
      Kind::toggle, Field::phone_volume},
     {"Background play", "Plays on in games and after you close Spot5. Needs the ELF loader. Switching stops the song.",
      Kind::toggle, Field::background},
-    {"Control Center card", "With Background play on, press the PS button once to see and control the music.",
+    {"Control Center card", "Background play's controls behind the PS button. Not there after turning it on? Restart the PS5.",
      Kind::toggle, Field::card},
     {"Lyrics", "Sends title, artist, length and album to LRCLIB; Lastwave Lyrics may get all but album.",
      Kind::toggle, Field::lyrics},

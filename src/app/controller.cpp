@@ -131,6 +131,7 @@ void Controller::send(Command command)
 
 void Controller::apply(const screens::Settings &settings)
 {
+    service::Browser::allow_lyrics(settings.lyrics);
     std::scoped_lock guard(lock_);
     pending_settings_ = settings;
     // The app must not take the old level back while this waits for a busy controller.
@@ -353,7 +354,6 @@ void Controller::apply_settings()
         session_->browser().set_timezone(timezone()); // the next Home refresh uses it
     session_->engine().set_card(settings_.card);
     session_->engine().set_share(settings_.share);
-    session_->browser().allow_lyrics(settings_.lyrics);
     session_->engine().set_repeat(settings_.repeat);
     if (renamed || moved)
     {
@@ -902,7 +902,6 @@ void Controller::handle_request(const screens::Request &request)
     case Kind::lyrics:
         if (settings_.lyrics && !request.uris.empty())
         {
-            browser.allow_lyrics(true); // a new session starts without
             auto waiting = std::make_shared<screens::Lyrics>();
             waiting->uri = request.uris.front();
             {

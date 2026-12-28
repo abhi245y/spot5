@@ -337,7 +337,7 @@ class Core
         }
         if (name == "card")
         {
-            if (show_card(command.value("on", true)))
+            if (const bool on = command.value("on", true); show_card(on) || on)
                 sink_->allow_load(); // if sign-in could not
             return true;
         }
@@ -425,7 +425,8 @@ class Core
         config.share = command.value("share", false);
         config.repeat = command.value("repeat", false);
         config.phone_volume = phone_volume_ = command.value("phone_volume", true);
-        if (show_card(command.value("card", true)))
+        // Wanted but its file cannot be made: the sound without a card, better than neither.
+        if (const bool card = command.value("card", true); show_card(card) || card)
             sink_->allow_load();
         if (command.value("retry_sound", false))
             sink_->reload();
