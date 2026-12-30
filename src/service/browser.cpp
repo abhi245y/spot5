@@ -53,6 +53,9 @@ Reply call(cspot::AccessKeyFetcher &keys, const std::string &path, const char *a
         if (token.empty())
             return reply;
         bell::HTTPClient::Headers headers = {{"Authorization", "Bearer " + token}};
+        const std::string client = keys.getClientToken();
+        if (!client.empty())
+            headers.push_back({"client-token", client});
         if (accept)
             headers.push_back({"Accept", accept});
         std::unique_ptr<bell::HTTPClient::Response> response;
@@ -132,6 +135,7 @@ Reply pathfinder(cspot::AccessKeyFetcher &keys, const char *operation, const std
             return reply;
         bell::HTTPClient::Headers headers = {{"Authorization", "Bearer " + token},
                                              {"client-token", client},
+                                             // Desktop's CEF UI (Apps/xpui.spa) is the web player and sends WebPlayer.
                                              {"app-platform", "WebPlayer"},
                                              {"Content-Type", "application/json"},
                                              {"Accept", "application/json"}};

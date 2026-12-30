@@ -4,8 +4,9 @@
 #include <algorithm>  // for max
 #include <stdexcept>  // for runtime_error
 
-#include "BellLogger.h"  // for AbstractLogger
-#include "BellUtils.h"   // for BELL_SLEEP_MS
+#include "BellLogger.h"          // for AbstractLogger
+#include "BellUtils.h"           // for BELL_SLEEP_MS
+#include "ConstantParameters.h"  // for userAgent
 #include "Crypto.h"
 #include "Logger.h"  // for CSPOT_LOG
 #include "Utils.h"   // for bigNumAdd
@@ -36,10 +37,12 @@ bool CDNAudioFile::fetch(const bell::HTTPClient::ValueHeader& range,
 
     try {
       const std::string& url = cdnUrls[urlIndex % cdnUrls.size()];
+      const bell::HTTPClient::Headers headers = {
+          range, {"User-Agent", cspot::userAgent}};
       if (!httpConnection) {
-        httpConnection = bell::HTTPClient::get(url, {range});
+        httpConnection = bell::HTTPClient::get(url, headers);
       } else {
-        httpConnection->get(url, {range});
+        httpConnection->get(url, headers);
       }
       if (httpConnection->statusCode() != 206) {
         throw std::runtime_error(

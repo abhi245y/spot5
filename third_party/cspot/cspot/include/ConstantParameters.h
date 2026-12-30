@@ -15,11 +15,14 @@ constexpr const char* const clientVersion = "1.3.12.2781";
 constexpr uint64_t appVersionCode = 131202781ULL;
 constexpr const char* const userAgent = "Spotify/131202781 Linux/Unknown";
 
-// Static Linux x86_64 desktop fields for clienttoken NativeDesktopLinuxData.
-// Using uname() on PS5 leaks Orbis kernel strings inside desktop_linux.
+// Static Linux x86_64 desktop fields for clienttoken NativeDesktopLinuxData
+// (coherent Debian 6.12.5 amd64 uname tuple: release, version, and hardware
+// agree on the same kernel). Static because uname() on PS5 leaks Orbis kernel
+// strings inside desktop_linux.
 constexpr const char* const linuxSystemName = "Linux";
-constexpr const char* const linuxSystemRelease = "6.12.0";
-constexpr const char* const linuxSystemVersion = "#1 SMP PREEMPT_DYNAMIC";
+constexpr const char* const linuxSystemRelease = "6.12.5-amd64";
+constexpr const char* const linuxSystemVersion =
+    "#1 SMP PREEMPT_DYNAMIC Debian 6.12.5-1 (2024-12-18)";
 constexpr const char* const linuxHardware = "x86_64";
 
 // AP handshake SystemInfo.system_information_string (nanopb buffer is 16 bytes,

@@ -342,7 +342,8 @@ void QueuedTrack::stepLoadAudioFile(
       });
 }
 
-void QueuedTrack::stepLoadCDNUrl(const std::string& accessKey) {
+void QueuedTrack::stepLoadCDNUrl(const std::string& accessKey,
+                                 const std::string& clientToken) {
   if (accessKey.size() == 0) {
     // Wait for access key
     return;
@@ -358,9 +359,12 @@ void QueuedTrack::stepLoadCDNUrl(const std::string& accessKey) {
         "%s?alt=json&product=9",
         bytesToHexString(fileId).c_str());
 
-    auto req = bell::HTTPClient::get(
-        requestUrl, {bell::HTTPClient::ValueHeader(
-                        {"Authorization", "Bearer " + accessKey})});
+    bell::HTTPClient::Headers headers = {
+        {"Authorization", "Bearer " + accessKey}};
+    if (!clientToken.empty()) {
+      headers.push_back({"Client-Token", clientToken});
+    }
+    auto req = bell::HTTPClient::get(requestUrl, headers);
 
     // Wait for response
     std::string_view result = req->body();
@@ -633,7 +637,9 @@ void TrackQueue::processTrack(std::shared_ptr<QueuedTrack> track) {
       break;
     }
     case QueuedTrack::State::CDN_REQUIRED:
-      track->stepLoadCDNUrl(accessKey);
+      if (!accessKey.empty()) {
+        track->stepLoadCDNUrl(accessKey, accessKeyFetcher->getClientToken());
+      }
 
       if (track->state == QueuedTrack::State::READY) {
         // queueNextTrack() mutates preloadedTracks, which other threads

@@ -11,6 +11,7 @@
 #include <mutex>
 #include <utility>
 
+#include "ConstantParameters.h"
 #include "HTTPClient.h"
 #include "nlohmann/json.hpp"
 #include "platform/ps5/system.hpp"
@@ -51,9 +52,14 @@ Reply post(const std::string &url, const std::string &form)
     Reply reply;
     try
     {
+        // Desktop's login.spa (minified login.js) opens accounts.spotify.com in an
+        // external browser rather than running the RFC 8628 device-code flow, so send
+        // the session's User-Agent alongside the OAuth form headers.
         auto response = bell::HTTPClient::post(
             url,
-            {{"Content-Type", "application/x-www-form-urlencoded"}, {"Accept", "application/json"}},
+            {{"Content-Type", "application/x-www-form-urlencoded"},
+             {"Accept", "application/json"},
+             {"User-Agent", cspot::userAgent}},
             std::vector<std::uint8_t>(form.begin(), form.end()));
         reply.status = response->statusCode(); // errors arrive as HTTP 400 with a body
         reply.body = nlohmann::json::parse(response->body(), nullptr, false);

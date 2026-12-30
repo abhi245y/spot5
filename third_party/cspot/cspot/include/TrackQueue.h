@@ -98,7 +98,8 @@ class QueuedTrack {
       std::mutex& trackListMutex,
       std::shared_ptr<bell::WrappedSemaphore> updateSemaphore);
 
-  void stepLoadCDNUrl(const std::string& accessKey);
+  void stepLoadCDNUrl(const std::string& accessKey,
+                      const std::string& clientToken = "");
 
   void expire();
 
