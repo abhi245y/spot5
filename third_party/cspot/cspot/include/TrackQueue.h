@@ -23,6 +23,14 @@ namespace cspot {
 struct Context;
 class AccessKeyFetcher;
 class CDNAudioFile;
+class PlayPlayKeyFetcher;
+}  // namespace cspot
+
+namespace pplay {
+class Cipher;
+}
+
+namespace cspot {
 
 // Used in got track info event
 struct TrackInfo {
@@ -66,6 +74,19 @@ class QueuedTrack {
   // Will return nullptr if the track is not ready
   std::shared_ptr<cspot::CDNAudioFile> getAudioFile();
 
+  // spot5: the PlayPlay (content-agnostic) key path. The legacy Access Point
+  // key exchange refuses accounts newer than the eSDK v1 cut-off; the queue
+  // tries PlayPlay first (playPlayTried, once per track) and falls back to
+  // the audio key for older accounts.
+  const std::vector<uint8_t>& getFileId() const { return fileId; }
+  void setAudioKey(std::vector<uint8_t> key) { audioKey = std::move(key); }
+  // The cipher from the PlayPlay derivation; when set, it replaces the
+  // 16-byte audioKey for decryption (see CDNAudioFile). Defined out of line:
+  // unique_ptr needs the complete pplay::Cipher, and most includers of this
+  // header only have the forward declaration.
+  void setPlayPlayCipher(std::unique_ptr<pplay::Cipher> cipher);
+  bool playPlayTried = false;
+
   // --- Steps ---
   void stepLoadMetadata(
       Track* pbTrack, Episode* pbEpisode, std::mutex& trackListMutex,
@@ -92,6 +113,7 @@ class QueuedTrack {
   uint32_t pendingAudioKeyRequest = 0;
 
   std::vector<uint8_t> trackId, fileId, audioKey;
+  std::unique_ptr<pplay::Cipher> playPlayCipher;  // spot5: PlayPlay path
   std::vector<std::string> cdnUrls;  // spot5: all of them, to fall back on
 };
 
@@ -167,6 +189,7 @@ class TrackQueue : public bell::Task {
   static const int MAX_TRACKS_PRELOAD = 3;
 
   std::shared_ptr<cspot::AccessKeyFetcher> accessKeyFetcher;
+  std::shared_ptr<cspot::PlayPlayKeyFetcher> playPlayKeyFetcher;
   std::shared_ptr<PlaybackState> playbackState;
   std::shared_ptr<cspot::Context> ctx;
   std::shared_ptr<bell::WrappedSemaphore> processSemaphore;

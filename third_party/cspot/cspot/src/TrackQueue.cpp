@@ -2,6 +2,7 @@
 #include <pb_decode.h>
 
 #include <algorithm>
+#include <cstdlib>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -12,6 +13,9 @@
 #include "CSpotContext.h"
 #include "HTTPClient.h"
 #include "Logger.h"
+#include "PlayPlayKeyFetcher.h"
+#include "pplay/cvm.h"           // spot5: PlayPlay cipher clone
+#include "pplay/playplay_derive.h"  // spot5: resourcesReady()
 #include "Utils.h"
 #include "WrappedSemaphore.h"
 #ifdef BELL_ONLY_CJSON
@@ -168,12 +172,23 @@ QueuedTrack::~QueuedTrack() {
   }
 }
 
+void QueuedTrack::setPlayPlayCipher(std::unique_ptr<pplay::Cipher> cipher) {
+  playPlayCipher = std::move(cipher);
+}
+
 std::shared_ptr<cspot::CDNAudioFile> QueuedTrack::getAudioFile() {
   if (state != State::READY) {
     return nullptr;
   }
 
-  return std::make_shared<cspot::CDNAudioFile>(cdnUrls, audioKey);
+  // spot5: the PlayPlay cipher is stateful per stream; every audio file
+  // gets its own copy at block zero.
+  std::unique_ptr<pplay::Cipher> cipher;
+  if (playPlayCipher) {
+    cipher = std::make_unique<pplay::Cipher>(playPlayCipher->clone());
+  }
+  return std::make_shared<cspot::CDNAudioFile>(cdnUrls, audioKey,
+                                               std::move(cipher));
 }
 
 void QueuedTrack::stepParseMetadata(Track* pbTrack, Episode* pbEpisode) {
@@ -242,6 +257,8 @@ void QueuedTrack::stepParseMetadata(Track* pbTrack, Episode* pbEpisode) {
   // Find playable file
   for (int x = 0; x < filesCount; x++) {
     CSPOT_LOG(debug, "File format: %d", selectedFiles[x].format);
+    CSPOT_LOG(debug, "File id: %s",
+              bytesToHexString(pbArrayToVector(selectedFiles[x].file_id)).c_str());
     if (selectedFiles[x].format == ctx->config.audioFormat) {
       fileId = pbArrayToVector(selectedFiles[x].file_id);
       break;  // If file found stop searching
@@ -268,6 +285,8 @@ void QueuedTrack::stepParseMetadata(Track* pbTrack, Episode* pbEpisode) {
 
   // Assign track identifier, unique per queue entry, not just per file
   identifier = bytesToHexString(fileId) + "#" + std::to_string(instanceSeq);
+  CSPOT_LOG(debug, "PlayPlay file id: %s",
+            bytesToHexString(fileId).c_str());
 
   state = State::KEY_REQUIRED;
 }
@@ -285,18 +304,37 @@ void QueuedTrack::stepLoadAudioFile(
           bool success, const std::vector<uint8_t>& audioKey) {
         std::scoped_lock lock(trackListMutex);
 
+        if (state != State::PENDING_KEY) {
+          return;
+        }
+
         if (success) {
           CSPOT_LOG(info, "Got audio key");
           this->audioKey =
               std::vector<uint8_t>(audioKey.begin() + 4, audioKey.end());
+          {
+            std::string kh;
+            char t[3];
+            for (size_t k = 4; k < audioKey.size(); k++) {
+              snprintf(t, 3, "%02x", audioKey[k]);
+              kh += t;
+            }
+            CSPOT_LOG(info, "audio key: %s", kh.c_str());
+          }
 
           state = State::CDN_REQUIRED;
         } else {
-          // Reply: sequence (4 bytes), then the error code.
-          CSPOT_LOG(error, "Failed to get audio key (error %d %d)",
-                    audioKey.size() > 5 ? audioKey[4] : -1,
-                    audioKey.size() > 5 ? audioKey[5] : -1);
-          failReason = TrackFailure::Reason::KEY_REFUSED;
+          // Empty reply means the connection dropped while waiting for the key.
+          if (audioKey.empty()) {
+            CSPOT_LOG(error, "Audio key request failed: connection lost");
+            failReason = TrackFailure::Reason::DOWNLOAD;
+          } else {
+            // Reply: sequence (4 bytes), then the error code.
+            CSPOT_LOG(error, "Failed to get audio key (error %d %d)",
+                      audioKey.size() > 5 ? audioKey[4] : -1,
+                      audioKey.size() > 5 ? audioKey[5] : -1);
+            failReason = TrackFailure::Reason::KEY_REFUSED;
+          }
           state = State::FAILED;
           loadedSemaphore->give();
         }
@@ -419,6 +457,7 @@ TrackQueue::TrackQueue(std::shared_ptr<cspot::Context> ctx,
       playbackState(state),
       ctx(ctx) {
   accessKeyFetcher = std::make_shared<cspot::AccessKeyFetcher>(ctx);
+  playPlayKeyFetcher = std::make_shared<cspot::PlayPlayKeyFetcher>(ctx);
   processSemaphore = std::make_shared<bell::WrappedSemaphore>();
   playableSemaphore = std::make_shared<bell::WrappedSemaphore>();
 
@@ -547,9 +586,36 @@ void TrackQueue::processTrack(std::shared_ptr<QueuedTrack> track) {
       track->stepLoadMetadata(&pbTrack, &pbEpisode, tracksMutex,
                               processSemaphore);
       break;
-    case QueuedTrack::State::KEY_REQUIRED:
+    case QueuedTrack::State::KEY_REQUIRED: {
+      // spot5: new Premium accounts are refused by the legacy Access Point
+      // key exchange (error 0 1); the PlayPlay license endpoint answers
+      // them. One try per track, then fall back to the audio key so older
+      // accounts keep working. Without the resources, or while login5 has no
+      // access key yet, the one PlayPlay try is kept for a later pass — the
+      // queue task wakes at least every 100 ms either way, and everything
+      // downstream of this state needs the access key too.
+      const bool canPlayPlay =
+          pplay::resourcesReady() &&
+          std::getenv("SPOT5_NO_PLAYPLAY") == nullptr;
+      if (canPlayPlay && accessKey.empty()) {
+        break;
+      }
+      if (canPlayPlay && !track->playPlayTried) {
+        track->playPlayTried = true;
+        auto cipher =
+            playPlayKeyFetcher->fetchCipher(track->getFileId(), accessKey);
+        if (cipher) {
+          CSPOT_LOG(info, "PlayPlay cipher for %s", track->identifier.c_str());
+          track->setPlayPlayCipher(std::move(cipher));
+          track->state = QueuedTrack::State::CDN_REQUIRED;
+          processSemaphore->give();
+          break;
+        }
+        CSPOT_LOG(info, "PlayPlay cipher unavailable, trying the audio key");
+      }
       track->stepLoadAudioFile(tracksMutex, processSemaphore);
       break;
+    }
     case QueuedTrack::State::CDN_REQUIRED:
       track->stepLoadCDNUrl(accessKey);
 

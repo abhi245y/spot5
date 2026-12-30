@@ -12,6 +12,8 @@ set -euo pipefail
 
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 sdk_root="$root/.deps/native/ps5-payload-sdk"
+# The SDK's llvm-ar/llvm-nm/... archive tools are not on a stock PATH.
+export PATH="$sdk_root/bin:$PATH"
 bell="$root/third_party/cspot/cspot/bell"
 out="$root/build/deps"
 
@@ -65,7 +67,7 @@ common_defs=(-DBELL_TASK_MIN_STACK=1048576 -DCSPOT_CDN_CHUNK_SIZE=262144 -DBELL_
     "-DMBEDTLS_USER_CONFIG_FILE=\"$root/src/platform/mbedtls_ps5_config.h\"")
 includes=(-I"$mbedtls/include" -I"$bell/main/io/include" -I"$bell/main/utilities/include"
     -I"$bell/main/platform" -I"$bell/external/nanopb" -I"$bell/external/nlohmann_json/include"
-    -I"$cspot/include" -I"$gen" -I"$bell/external/tremor"
+    -I"$cspot/include" -I"$cspot/src" -I"$gen" -I"$bell/external/tremor"
     -I"$bell/external/civetweb/include")
 bell_flags=(-std=c++17 -O2 -w -fexceptions -frtti -ffunction-sections -fdata-sections
     "${common_defs[@]}" "${includes[@]}")
@@ -136,7 +138,10 @@ bell_sources=(
 )
 for name in AccessKeyFetcher ApResolve AuthChallenges LoginBlob MercurySession \
     PlainConnection Session ShannonConnection Shannon TimeProvider Utils \
-    TrackQueue TrackReference CDNAudioFile PlaybackState SpircHandler TrackPlayer; do
+    TrackQueue TrackReference CDNAudioFile PlaybackState SpircHandler TrackPlayer \
+    PlayPlayKeyFetcher unplayplay/decrypt_key unplayplay/bind_key \
+    playplay/playplay_leaves playplay/playplay_pipeline \
+    pplay/pcode_runtime pplay/cvm pplay/playplay_derive; do
     bell_sources+=("$cspot/src/$name.cpp")
 done
 compile "$out/bell" bell_flags "${bell_sources[@]}"

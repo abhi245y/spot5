@@ -31,6 +31,7 @@
 #include "BellLogger.h"
 #include "HTTPClient.h"
 #include "LoginBlob.h"
+#include "pplay/playplay_derive.h"
 #include "X509Bundle.h"
 #include "build_id.h"
 #include "nlohmann/json.hpp"
@@ -445,6 +446,7 @@ class Core
             engine_->set_volume(volume_, phone_volume_);
             if (config.hold_ms > 0)
                 engine_->hold_first_play(config.hold_ms);
+            publish(); // send state ahead of the login reply so app gets username/country
             return true;
         }
         volume_ = config.volume;
@@ -606,6 +608,12 @@ int main()
     service::NowNote::remove(kNowNote); // of a core that crashed
     bell::setDefaultLogger();
     bell::X509Bundle::init(spot5_x509_bundle, spot5_x509_bundle_size);
+    // The PlayPlay derivation resources; the payload's view of the app's
+    // asset folder is not guaranteed, so the staging copy is the fallback.
+    if (!pplay::initResources("/app0/assets/playplay") &&
+        !pplay::initResources("/data/spot5/playplay"))
+        hui::sys::log("[CORE] PlayPlay resources not found; new accounts "
+                     "may not play");
     spotify.run();
     _exit(0); // detached threads (cspot's, the covers') must not meet destructors
 }

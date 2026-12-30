@@ -30,6 +30,9 @@ const std::string kWebPlayerIds = std::string(kDataDir) + "/web-player-ids.json"
 const std::string kCovers = std::string(kDataDir) + "/covers";
 // Shipped with the app (read-only).
 constexpr const char *kCertBundle = "/app0/assets/x509_bundle.bin";
+// The PlayPlay derivation resources (p-code program + cipher VM tables),
+// shipped with the app; missing files keep the queue on the legacy audio key.
+constexpr const char *kPlayPlayDir = "/app0/assets/playplay";
 } // namespace paths
 
 struct Config

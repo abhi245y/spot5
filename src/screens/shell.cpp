@@ -574,13 +574,29 @@ void Shell::draw_overlays(gfx::DrawList &list, const Model &model)
         const float in = tween::cubic_out(notice_age_ / 0.3f);
         const float out =
             notice_stays_ ? 1.0f : 1.0f - tween::smoothstep((notice_age_ - (kNoticeSeconds - 0.4f)) / 0.4f);
-        const float w = fonts.semibold.measure(notice_, 24) + 64.0f;
-        const gfx::Rect pill{kCentreX - w * 0.5f, 140 - 20.0f * (1.0f - in), w, 60};
+        const float max_text_w = gfx::kVirtualWidth - 2.0f * kMargin - 64.0f;
+        const std::vector<std::string> lines =
+            fonts.semibold.font->wrap(notice_, 24, max_text_w);
+        float text_w = 0.0f;
+        const std::size_t shown = std::min<std::size_t>(lines.size(), 2);
+        for (std::size_t i = 0; i < shown; ++i)
+            text_w = std::max(text_w, fonts.semibold.measure(lines[i], 24));
+        const float w = std::min(gfx::kVirtualWidth - 2.0f * kMargin, text_w + 64.0f);
+        const float h = shown > 1 ? 88.0f : 60.0f;
+        const gfx::Rect pill{kCentreX - w * 0.5f, 140 - 20.0f * (1.0f - in), w, h};
         list.push_opacity(std::min(in, out));
         list.shadow({pill.x, pill.y + 8, pill.w, pill.h}, 30, 24, Color::rgb(0x000000, 0.4f));
         list.rounded_rect(pill, 30, kNight.with_alpha(0.92f));
         list.bordered_rect(pill, 30, kClear, 1.5f, kInk.with_alpha(0.18f));
-        ui::text(list, fonts.semibold, notice_, kCentreX, pill.cy() + 9, 24, kInk, gfx::Align::center);
+        if (shown > 1)
+        {
+            ui::text(list, fonts.semibold, lines[0], kCentreX, pill.cy() - 5, 24, kInk, gfx::Align::center);
+            ui::text(list, fonts.semibold, lines[1], kCentreX, pill.cy() + 25, 24, kInk, gfx::Align::center);
+        }
+        else if (shown == 1)
+        {
+            ui::text(list, fonts.semibold, lines[0], kCentreX, pill.cy() + 9, 24, kInk, gfx::Align::center);
+        }
         list.pop_opacity();
     }
 

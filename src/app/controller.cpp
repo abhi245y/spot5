@@ -61,7 +61,7 @@ std::string failure_text(const cspot::TrackFailure &failure)
     switch (failure.reason)
     {
     case Reason::KEY_REFUSED:
-        text = "Spotify didn't let this PS5 play " + title + ".";
+        text = "Spotify refused " + title + " on this player (common on newer accounts).";
         break;
     case Reason::UNAVAILABLE:
         text = title + " isn't available in your country or for your account.";
@@ -544,6 +544,12 @@ void Controller::step_ready()
     if (!check_engine())
         return;
     publish_now_playing();
+    if (const std::string name = session_->engine().username(); !name.empty())
+    {
+        std::scoped_lock guard(lock_);
+        if (status_.username != name)
+            status_.username = name;
+    }
     step_browser();
     report_playback();
     if (!session_->engine().connected())

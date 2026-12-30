@@ -14,7 +14,8 @@ if(MSVC)
 endif()
 
 # Main library sources
-file(GLOB SOURCES "src/*.cpp" "src/*.c")
+file(GLOB SOURCES "src/*.cpp" "src/*.c" "src/unplayplay/*.cpp"
+    "src/playplay/*.cpp" "src/pplay/*.cpp")
 
 # Use externally specified bell library or the submodule
 if(CSPOT_EXTERNAL_BELL)
@@ -36,4 +37,4 @@ add_library(cspot STATIC ${SOURCES} ${PROTO_SRCS})
 target_compile_definitions(bell PUBLIC PB_ENABLE_MALLOC)
 target_compile_definitions(bell PUBLIC PB_FIELD_32BIT)
 target_link_libraries(cspot PUBLIC ${EXTRA_LIBS})
-target_include_directories(cspot PUBLIC "include" ${CMAKE_CURRENT_BINARY_DIR} ${NANOPB_INCLUDE_DIRS} ${EXTRA_INCLUDES})
+target_include_directories(cspot PUBLIC "include" "src" ${CMAKE_CURRENT_BINARY_DIR} ${NANOPB_INCLUDE_DIRS} ${EXTRA_INCLUDES})

@@ -21,6 +21,7 @@
 
 #include "BellLogger.h"
 #include "nlohmann/json.hpp"
+#include "pplay/playplay_derive.h"
 #include "X509Bundle.h"
 #include "app/config.hpp"
 #include "app/controller.hpp"
@@ -100,6 +101,15 @@ bool init_certificates()
         sys::log("[APP] certificate bundle unusable: %s", e.what());
         return false;
     }
+}
+
+// The PlayPlay derivation (p-code + cipher VM). Not fatal: without it the
+// queue stays on the legacy audio-key path, which older accounts still use.
+void init_playplay()
+{
+    if (!pplay::initResources(paths::kPlayPlayDir))
+        sys::log("[APP] PlayPlay resources unavailable under %s; new accounts "
+                 "may not play", paths::kPlayPlayDir);
 }
 
 // Ends the app the way the system expects: stop drawing, then ask it to close
@@ -446,10 +456,32 @@ void App::run()
     static constexpr int kModes[3][2] = {{1920, 1080}, {2560, 1440}, {3840, 2160}};
     const int *mode = kModes[std::clamp(settings.resolution, 0, 2)];
     ps5::Display display;
-    if (!display.open(mode[0], mode[1]) && (settings.resolution == 0 || !display.open(1920, 1080)))
+    auto open_and_probe = [&](int w, int h) -> bool {
+        if (!display.open(w, h))
+            return false;
+        // On PS5, ps5-output-register can accept a mode in eglSetDisplayModePS5
+        // and only fail (e.g. 0x80290005 on 1440p) during the first swap.
+        glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT);
+        if (!display.swap())
+        {
+            sys::log("[APP] display probe swap failed at %dx%d (asked %dx%d)",
+                     display.width(), display.height(), w, h);
+            display.close();
+            return false;
+        }
+        return true;
+    };
+    const bool non_default = mode[0] != 1920 || mode[1] != 1080;
+    if (!open_and_probe(mode[0], mode[1]))
     {
-        sys::log("[APP] fatal: display open failed");
-        sys::park();
+        if (non_default)
+            sys::log("[APP] display fallback %dx%d -> 1920x1080", mode[0], mode[1]);
+        if (!non_default || !open_and_probe(1920, 1080))
+        {
+            sys::log("[APP] fatal: display open failed");
+            sys::park();
+        }
     }
     sys::log("[APP] display %dx%d (asked %dx%d)", display.width(), display.height(), mode[0], mode[1]);
     // The heap exists by now (made on the first allocation): its size is what
@@ -498,6 +530,7 @@ void App::run()
     Controller controller;
     controller.set_auto_timezone(screens::zone_for_offset(utc_minutes).iana);
     controller.apply(settings); // before start: the first login uses them
+    init_playplay();
     if (!init_certificates() || !controller.start())
     {
         sys::log("[APP] fatal: could not start");

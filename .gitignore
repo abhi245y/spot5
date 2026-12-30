@@ -30,3 +30,6 @@ build/preview/
 
 # Real Home replies and covers for the PC preview (personal data).
 tests/home-fixture/
+
+# Scratch dirs (agent work, decoder experiments).
+tmp/

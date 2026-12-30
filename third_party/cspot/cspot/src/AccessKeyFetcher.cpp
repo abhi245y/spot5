@@ -141,7 +141,24 @@ static std::vector<uint8_t> postProtobuf(
     headers.push_back({"client-token", clientToken});
   }
   try {
-    return bell::HTTPClient::post(url, headers, body)->bytes();
+    auto response = bell::HTTPClient::post(url, headers, body);
+    if (response->statusCode() != 200) {
+      auto text = response->body();
+      CSPOT_LOG(error, "POST %s -> HTTP %d: %.*s", url.c_str(),
+                response->statusCode(),
+                static_cast<int>(std::min<std::size_t>(text.size(), 200)),
+                text.data());
+    }
+    {
+      std::string hex;
+      for (uint8_t b : body) {
+        hex += "0123456789abcdef"[b >> 4];
+        hex += "0123456789abcdef"[b & 15];
+      }
+      CSPOT_LOG(debug, "POST %s body %d bytes: %s", url.c_str(),
+                (int)body.size(), hex.c_str());
+    }
+    return response->bytes();
   } catch (const std::exception& e) {
     // spot5: this runs on the queue's thread, where it would end the app
     CSPOT_LOG(error, "Token request failed: %s", e.what());
@@ -325,8 +342,9 @@ void AccessKeyFetcher::updateAccessKey() {
   static const char* URL = "https://login5.spotify.com/v3/login";
 
   if (!updateClientToken()) {
-    keyPending = false;
-    return;
+    // Not fatal: some client ids (the console's, for one) are not in the
+    // client-token registry; login5 accepts the request without the header.
+    CSPOT_LOG(info, "Client token unavailable, logging in without one");
   }
 
   Login5Request request = Login5Request_init_zero;
