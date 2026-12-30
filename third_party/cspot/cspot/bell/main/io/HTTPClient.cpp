@@ -59,8 +59,16 @@ void HTTPClient::Response::rawRequest(const std::string& url,
     }
 
     socketStream << method << " " << urlParser.path << " HTTP/1.1" << reqEnd;
-    socketStream << "Host: " << urlParser.host << ":" << urlParser.port
-                 << reqEnd;
+    // spot5: omit the scheme's default port (RFC 9110); standard HTTP clients
+    // send "Host: <host>" on 443/80 rather than ":443"/":80".
+    const bool isDefaultPort =
+        (urlParser.schema == "https" && urlParser.port == 443) ||
+        (urlParser.schema == "http" && urlParser.port == 80);
+    socketStream << "Host: " << urlParser.host;
+    if (!isDefaultPort) {
+      socketStream << ":" << urlParser.port;
+    }
+    socketStream << reqEnd;
     socketStream << "Connection: keep-alive" << reqEnd;
     // Default Accept only when the caller sets none: some servers (Spotify
     // clienttoken/login5) honour the first Accept and reply with an empty

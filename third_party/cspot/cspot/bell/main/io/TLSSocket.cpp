@@ -54,6 +54,18 @@ void bell::TLSSocket::open(const std::string& hostUrl, uint16_t port) {
     throw std::runtime_error("mbedtls_ssl_config_defaults failed");
   }
 
+#if defined(MBEDTLS_SSL_ALPN)
+  // spot5: advertise HTTP/1.1 via ALPN (all TLSSocket callers go through
+  // SocketStream -> HTTPClient, which only speaks HTTP/1.1). Avoids a
+  // null-ALPN ClientHello oddity without offering h2 or touching cipher lists
+  // (mbedTLS will not match a CEF/BoringSSL JA3/JA4 fingerprint regardless).
+  static const char* kAlpnProtocols[] = {"http/1.1", nullptr};
+  if ((ret = mbedtls_ssl_conf_alpn_protocols(&conf, kAlpnProtocols)) != 0) {
+    BELL_LOG(error, "http_tls", "failed! alpn config returned %d\n", ret);
+    throw std::runtime_error("mbedtls_ssl_conf_alpn_protocols failed");
+  }
+#endif
+
   // Only verify if the X509 bundle is present
   if (bell::X509Bundle::shouldVerify()) {
     mbedtls_ssl_conf_authmode(&conf, MBEDTLS_SSL_VERIFY_REQUIRED);
