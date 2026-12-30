@@ -1,12 +1,13 @@
 #include "LoginBlob.h"
 
-#include <stdio.h>           // for sprintf
+#include <cstring>           // for strlen
 #include <initializer_list>  // for initializer_list
 #include <stdexcept>         // for runtime_error
 
 #include "BellLogger.h"                  // for AbstractLogger
-#include "ConstantParameters.h"          // for brandName, cspot, protoc...
+#include "ConstantParameters.h"          // for brandName, deviceType, protoc...
 #include "Logger.h"                      // for CSPOT_LOG
+#include "Utils.h"                       // for bytesToHexString
 #include "protobuf/authentication.pb.h"  // for AuthenticationType_AUTHE...
 #ifdef BELL_ONLY_CJSON
 #include "cJSON.h"
@@ -19,12 +20,12 @@
 using namespace cspot;
 
 LoginBlob::LoginBlob(std::string name) {
-  char hash[32];
-  sprintf(hash, "%016zu", std::hash<std::string>{}(name));
-  // base is 142137fd329622137a14901634264e6f332e2411
-  this->deviceId = std::string("142137fd329622137a149016") + std::string(hash);
   this->crypto = std::make_unique<Crypto>();
   this->name = name;
+  // Mirror go-librespot / spotirip: 20 random bytes hex-encoded (40 chars),
+  // persisted in cspot-creds.json so AP, clienttoken, login5, SPIRC, and
+  // zeroconf share one per-install device id.
+  this->deviceId = bytesToHexString(crypto->generateVectorWithRandomData(20));
 
   this->crypto->dhInit();
 }
@@ -156,6 +157,14 @@ void LoginBlob::loadJson(const std::string& json) {
   std::string authDataObject =
       cJSON_GetObjectItem(root, "authData")->valuestring;
   this->authData = crypto->base64Decode(authDataObject);
+  // Optional so existing cspot-creds.json files saved without deviceId keep
+  // working (they adopt the newly generated id and persist it on next login).
+  cJSON* deviceIdItem = cJSON_GetObjectItem(root, "deviceId");
+  if (cJSON_IsString(deviceIdItem) && deviceIdItem->valuestring != nullptr &&
+      deviceIdItem->valuestring[0] != '\0' &&
+      strlen(deviceIdItem->valuestring) < sizeof(SystemInfo::device_id)) {
+    this->deviceId = deviceIdItem->valuestring;
+  }
   cJSON_Delete(root);
 #else
   auto root = nlohmann::json::parse(json);
@@ -164,6 +173,14 @@ void LoginBlob::loadJson(const std::string& json) {
   std::string authDataObject = root["authData"];
 
   this->authData = crypto->base64Decode(authDataObject);
+  // Optional so existing cspot-creds.json files saved without deviceId keep
+  // working (they adopt the newly generated id and persist it on next login).
+  if (root.contains("deviceId") && root["deviceId"].is_string()) {
+    std::string storedId = root["deviceId"];
+    if (!storedId.empty() && storedId.size() < sizeof(SystemInfo::device_id)) {
+      this->deviceId = std::move(storedId);
+    }
+  }
 #endif
 }
 
@@ -174,6 +191,9 @@ std::string LoginBlob::toJson() {
                           crypto->base64Encode(authData).c_str());
   cJSON_AddNumberToObject(json_obj, "authType", this->authType);
   cJSON_AddStringToObject(json_obj, "username", this->username.c_str());
+  if (!this->deviceId.empty()) {
+    cJSON_AddStringToObject(json_obj, "deviceId", this->deviceId.c_str());
+  }
 
   char* str = cJSON_PrintUnformatted(json_obj);
   cJSON_Delete(json_obj);
@@ -186,6 +206,9 @@ std::string LoginBlob::toJson() {
   obj["authData"] = crypto->base64Encode(authData);
   obj["authType"] = this->authType;
   obj["username"] = this->username;
+  if (!this->deviceId.empty()) {
+    obj["deviceId"] = this->deviceId;
+  }
 
   return obj.dump();
 #endif
@@ -220,6 +243,8 @@ std::string LoginBlob::buildZeroconfInfo() {
   cJSON_AddStringToObject(json_obj, "version", cspot::protocolVersion);
   cJSON_AddStringToObject(json_obj, "libraryVersion", cspot::swVersion);
   cJSON_AddStringToObject(json_obj, "accountReq", "PREMIUM");
+  // modelDisplayName and remoteName remain the user-visible device name
+  // (settings.device_name, default "PS5") so the user recognizes this target.
   cJSON_AddStringToObject(json_obj, "brandDisplayName", cspot::brandName);
   cJSON_AddStringToObject(json_obj, "modelDisplayName", name.c_str());
   cJSON_AddStringToObject(json_obj, "voiceSupport", "NO");
@@ -234,7 +259,7 @@ std::string LoginBlob::buildZeroconfInfo() {
   cJSON_AddStringToObject(json_obj, "deviceID", deviceId.c_str());
   cJSON_AddStringToObject(json_obj, "remoteName", name.c_str());
   cJSON_AddStringToObject(json_obj, "publicKey", encodedKey.c_str());
-  cJSON_AddStringToObject(json_obj, "deviceType", "deviceType");
+  cJSON_AddStringToObject(json_obj, "deviceType", cspot::deviceType);
 
   char* str = cJSON_PrintUnformatted(json_obj);
   cJSON_Delete(json_obj);
@@ -250,6 +275,8 @@ std::string LoginBlob::buildZeroconfInfo() {
   obj["spotifyError"] = 0;
   obj["libraryVersion"] = cspot::swVersion;
   obj["accountReq"] = "PREMIUM";
+  // modelDisplayName and remoteName remain the user-visible device name
+  // (settings.device_name, default "PS5") so the user recognizes this target.
   obj["brandDisplayName"] = cspot::brandName;
   obj["modelDisplayName"] = name;
   obj["voiceSupport"] = "NO";
@@ -263,7 +290,7 @@ std::string LoginBlob::buildZeroconfInfo() {
   obj["deviceID"] = deviceId;
   obj["remoteName"] = name;
   obj["publicKey"] = encodedKey;
-  obj["deviceType"] = "SPEAKER";
+  obj["deviceType"] = cspot::deviceType;
 
   return obj.dump();
 #endif

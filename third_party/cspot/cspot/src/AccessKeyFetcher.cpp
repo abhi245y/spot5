@@ -1,6 +1,5 @@
 #include "AccessKeyFetcher.h"
 
-#include <sys/utsname.h>     // for uname
 #include <chrono>            // for steady_clock
 #include <cstring>           // for strncpy
 #include <initializer_list>  // for initializer_list
@@ -8,9 +7,10 @@
 
 #include <mbedtls/sha1.h>  // for mbedtls_sha1
 
-#include "BellLogger.h"    // for AbstractLogger
-#include "BellUtils.h"     // for BELL_SLEEP_MS
-#include "CSpotContext.h"  // for Context
+#include "BellLogger.h"          // for AbstractLogger
+#include "BellUtils.h"           // for BELL_SLEEP_MS
+#include "CSpotContext.h"        // for Context
+#include "ConstantParameters.h"  // for clientVersion, userAgent, linux*
 #include "HTTPClient.h"
 #include "Logger.h"        // for CSPOT_LOG
 #include "TimeProvider.h"  // for TimeProvider
@@ -21,9 +21,6 @@
 
 using namespace cspot;
 
-// Desktop client version librespot 0.8.0 reports to clienttoken.
-static const char* CLIENT_VERSION = "1.2.52.442";
-static const char* USER_AGENT = "Spotify/124200290 Linux/0 (cspot)";
 static const int MAX_TRIES = 3;
 
 // Encodes a nanopb struct; returns empty on failure.
@@ -136,7 +133,7 @@ static std::vector<uint8_t> postProtobuf(
   bell::HTTPClient::Headers headers = {
       {"Content-Type", "application/x-protobuf"},
       {"Accept", "application/x-protobuf"},
-      {"User-Agent", USER_AGENT}};
+      {"User-Agent", cspot::userAgent}};
   if (!clientToken.empty()) {
     headers.push_back({"client-token", clientToken});
   }
@@ -225,7 +222,8 @@ bool AccessKeyFetcher::updateClientToken() {
   request.which_request = ClientTokenRequest_client_data_tag;
   auto& data = request.request.client_data;
   data.has_client_version = true;
-  copyString(data.client_version, sizeof(data.client_version), CLIENT_VERSION);
+  copyString(data.client_version, sizeof(data.client_version),
+             cspot::clientVersion);
   data.has_client_id = true;
   copyString(data.client_id, sizeof(data.client_id), ctx->config.clientId);
   data.which_data = ClientDataRequest_connectivity_sdk_data_tag;
@@ -236,16 +234,20 @@ bool AccessKeyFetcher::updateClientToken() {
   sdk.platform_specific_data.which_data =
       PlatformSpecificData_desktop_linux_tag;
   auto& desktop = sdk.platform_specific_data.data.desktop_linux;
-  struct utsname uts = {};
-  uname(&uts);
+  // Static Linux x86_64 desktop fields matching the claimed 1.3.12 client.
+  // Calling uname() on PS5 leaks Orbis kernel strings ("0.0-prototype",
+  // "r227872/releases/...", "amd64") inside a desktop_linux payload.
   desktop.has_system_name = true;
-  copyString(desktop.system_name, sizeof(desktop.system_name), "Linux");
+  copyString(desktop.system_name, sizeof(desktop.system_name),
+             cspot::linuxSystemName);
   desktop.has_system_release = true;
-  copyString(desktop.system_release, sizeof(desktop.system_release), uts.release);
+  copyString(desktop.system_release, sizeof(desktop.system_release),
+             cspot::linuxSystemRelease);
   desktop.has_system_version = true;
-  copyString(desktop.system_version, sizeof(desktop.system_version), uts.version);
+  copyString(desktop.system_version, sizeof(desktop.system_version),
+             cspot::linuxSystemVersion);
   desktop.has_hardware = true;
-  copyString(desktop.hardware, sizeof(desktop.hardware), uts.machine);
+  copyString(desktop.hardware, sizeof(desktop.hardware), cspot::linuxHardware);
 
   auto body = encode(ClientTokenRequest_fields, &request);
 

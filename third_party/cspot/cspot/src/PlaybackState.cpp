@@ -30,6 +30,8 @@ PlaybackState::PlaybackState(std::shared_ptr<cspot::Context> ctx) {
   remoteFrame.state.track.arg = &remoteTracks;
 
   innerFrame.ident = strdup(ctx->config.deviceId.c_str());
+  // Legacy Mercury SPIRC protocol version (2.7.1); go-librespot's "3.2.6"
+  // belongs to the newer dealer ConnectState protocol, not Mercury SPIRC.
   innerFrame.protocol_version = strdup(protocolVersion);
 
   // Prepare default state
@@ -63,7 +65,9 @@ PlaybackState::PlaybackState(std::shared_ptr<cspot::Context> ctx) {
 
   // Prepare player's capabilities
   addCapability(CapabilityType_kCanBePlayer, 1);
-  addCapability(CapabilityType_kDeviceType, 4);
+  // DeviceType_COMPUTER = 1 (connect_devices.proto), matching zeroconf
+  // deviceType "COMPUTER" and the claimed Linux desktop client.
+  addCapability(CapabilityType_kDeviceType, 1);
   addCapability(CapabilityType_kGaiaEqConnectId, 1);
   addCapability(CapabilityType_kSupportsLogout, 0);
   addCapability(CapabilityType_kSupportsPlaylistV2, 1);

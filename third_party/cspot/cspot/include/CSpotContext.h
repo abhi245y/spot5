@@ -47,6 +47,9 @@ struct Context {
         json_obj, "authType",
         AuthenticationType_AUTHENTICATION_STORED_SPOTIFY_CREDENTIALS);
     cJSON_AddStringToObject(json_obj, "username", config.username.c_str());
+    if (!config.deviceId.empty()) {
+      cJSON_AddStringToObject(json_obj, "deviceId", config.deviceId.c_str());
+    }
 
     char* str = cJSON_PrintUnformatted(json_obj);
     cJSON_Delete(json_obj);
@@ -60,6 +63,9 @@ struct Context {
     obj["authType"] =
         AuthenticationType_AUTHENTICATION_STORED_SPOTIFY_CREDENTIALS;
     obj["username"] = config.username;
+    if (!config.deviceId.empty()) {
+      obj["deviceId"] = config.deviceId;
+    }
 
     return obj.dump();
 #endif
