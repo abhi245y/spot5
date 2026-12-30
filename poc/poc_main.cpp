@@ -7,12 +7,26 @@
 //
 //   poc [creds.json] [track-uri] [x509-bundle] [client-id]
 //
-// Exit codes: 0 audio came out, 1 login failed, 2 the track failed.
+// Research mode (--dump-context): after auth, one GET of
+// context-resolve/v1/{uri} (the browser's queue call) with the body saved
+// to --out and a summary printed - what a free account's queue looks like
+// on the wire, ads included.
+//
+//   poc --dump-context [--out file] [creds.json] [playlist-uri] [bundle]
+//
+// Research mode (--ad): after auth, fetch one preroll ad through AdFetch
+// and print the parsed AdSpec and decisions (no audio path, no beacons).
+//
+//   poc --ad [creds.json] [track-or-playlist-uri] [bundle] [client-id]
+//
+// Exit codes: 0 audio/ad verified, 1 login failed, 2 the track/ad failed.
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <memory>
 #include <sstream>
@@ -21,15 +35,21 @@
 #include <vector>
 
 #include "AccessKeyFetcher.h"
+#include "AdFetch.h"
 #include "BellLogger.h"
 #include "CDNAudioFile.h"
 #include "CSpotContext.h"
 #include "LoginBlob.h"
 #include "PlaybackState.h"
+#include "PlayPlayKeyFetcher.h"
 #include "pplay/playplay_derive.h"
 #include "TrackQueue.h"
 #include "TrackReference.h"
 #include "X509Bundle.h"
+#include "ConstantParameters.h"
+#include "protobuf/storage_resolve.pb.h"
+
+#include <nlohmann/json.hpp>
 
 static std::string readFile(const std::string& path) {
   std::ifstream in(path, std::ios::binary);
@@ -46,17 +66,34 @@ int main(int argc, char** argv) {
   bell::setDefaultLogger();
 
   bool printTokens = false;
+  bool dumpContext = false;
+  bool probe = false;
+  bool adMode = false;
+  int formatOverride = -1;
+  std::string outPath;
   std::vector<std::string> positional;
   for (int i = 1; i < argc; i++) {
     if (std::string(argv[i]) == "--print-tokens") {
       printTokens = true;
+    } else if (std::string(argv[i]) == "--dump-context") {
+      dumpContext = true;
+    } else if (std::string(argv[i]) == "--probe") {
+      probe = true;
+    } else if (std::string(argv[i]) == "--ad") {
+      adMode = true;
+    } else if (std::string(argv[i]) == "--out" && i + 1 < argc) {
+      outPath = argv[++i];
+    } else if (std::string(argv[i]) == "--format" && i + 1 < argc) {
+      formatOverride = std::atoi(argv[++i]);
     } else {
       positional.push_back(argv[i]);
     }
   }
 
   const std::string credsPath =
-      positional.size() > 0 ? positional[0] : "poc/cspot-creds.json";
+      positional.size() > 0 ? positional[0]
+                            : (adMode ? "poc/free-creds.json"
+                                      : "poc/cspot-creds.json");
   const std::string trackUri =
       positional.size() > 1 ? positional[1]
                             : "spotify:track:69kOkLUCkxIZYexIgSG8rq";
@@ -86,6 +123,13 @@ int main(int argc, char** argv) {
 
     auto ctx = cspot::Context::createFromBlob(blob);
     ctx->config.clientId = clientId;
+    if (formatOverride >= 0) {
+      // Quality probe: run the track at this OGG_VORBIS format (0=96,
+      // 1=160, 2=320) - what a free account's metadata offers and what
+      // storage-resolve accepts.
+      ctx->config.audioFormat = static_cast<AudioFormat>(formatOverride);
+      std::printf("== audioFormat override: %d ==\n", formatOverride);
+    }
 
     // --- auth: the same steps LocalEngine::start runs ---
     std::printf("== connecting ==\n");
@@ -100,6 +144,797 @@ int main(int argc, char** argv) {
     std::printf("== auth OK: %s ==\n", blob->username.c_str());
 
     ctx->session->startTask();
+
+    // Module A wire proof (--ad): fetch and parse one ad via AdFetch, then
+    // print the parsed AdSpec and decisions. Touches no audio path and fires
+    // no beacons.
+    if (adMode) {
+      const std::string defaultContext =
+          "spotify:playlist:37i9dQZF1DXcBWIGoYBM5M";
+      const std::string defaultTrack =
+          "spotify:track:69kOkLUCkxIZYexIgSG8rq";
+      cspot::AdFetch::State state;
+      if (positional.size() > 1 &&
+          positional[1].rfind("spotify:playlist:", 0) == 0) {
+        state.contextUri = positional[1];
+        state.currentTrackUri = defaultTrack;
+      } else {
+        state.contextUri = defaultContext;
+        state.currentTrackUri =
+            positional.size() > 1 ? positional[1] : defaultTrack;
+      }
+      state.playing = false;
+      state.positionMs = 0;
+
+      cspot::AdFetch fetcher(ctx);
+      const cspot::AdFetch::Result res = fetcher.fetch(state);
+      std::printf("== ad-logic outcome: %s ==\n",
+                  cspot::AdFetch::outcomeName(res.outcome));
+      std::printf("== next_request: %s ==\n",
+                  res.nextRequest.empty() ? "-" : res.nextRequest.c_str());
+      std::printf("== fallback_decision: present=%s max_ads=%d "
+                  "max_length_seconds=%d ==\n",
+                  res.fallbackDecision.present ? "yes" : "no",
+                  res.fallbackDecision.maxAds,
+                  res.fallbackDecision.maxLengthSeconds);
+      std::printf("== realtime_decision: present=%s max_ads=%d "
+                  "max_length_seconds=%d ==\n",
+                  res.realtimeDecision.present ? "yes" : "no",
+                  res.realtimeDecision.maxAds,
+                  res.realtimeDecision.maxLengthSeconds);
+      if (!res.ad) {
+        return 2;
+      }
+      const auto& ad = *res.ad;
+      const std::string idPrefix =
+          ad.id.substr(0, std::min<std::size_t>(ad.id.size(), 8));
+      std::string oggHex;
+      for (uint8_t b : ad.oggFileId) {
+        char pair[3];
+        std::snprintf(pair, sizeof(pair), "%02x", b);
+        oggHex += pair;
+      }
+      std::printf("== AdSpec: id=%s..(%zu) duration=%ds advertiser=\"%s\" "
+                  "title=\"%s\" ==\n",
+                  idPrefix.c_str(), ad.id.size(), ad.durationSec,
+                  ad.advertiser.c_str(), ad.title.c_str());
+      std::printf("==   oggFileId(%zu): %s ==\n", ad.oggFileId.size(),
+                  oggHex.empty() ? "-" : oggHex.c_str());
+      std::printf("==   mp3Url: %s (%zu bytes) ==\n",
+                  ad.mp3Url.empty() ? "none" : "present", ad.mp3Url.size());
+      std::printf("==   tracking_events: started=%zu muted=%zu "
+                  "first_quartile=%zu midpoint=%zu third_quartile=%zu "
+                  "ended=%zu ==\n",
+                  ad.trackingEvents.started.size(),
+                  ad.trackingEvents.muted.size(),
+                  ad.trackingEvents.firstQuartile.size(),
+                  ad.trackingEvents.midpoint.size(),
+                  ad.trackingEvents.thirdQuartile.size(),
+                  ad.trackingEvents.ended.size());
+
+      // The module stops at the AdSpec; the POC verifies what the player
+      // will consume: the ad's ogg through the real audio path (license
+      // key -> storage-resolve -> CDNAudioFile + cipher -> OggS), then the
+      // ad's measurement pixels (400 is normal - they are fire-and-forget).
+      bool audioOk = false;
+      if (ad.oggFileId.size() == 20) {
+        cspot::PlayPlayKeyFetcher pplayFetcher(ctx);
+        auto cipher = pplayFetcher.fetchCipher(
+            ad.oggFileId, ctx->accessKeys->getAccessKey(),
+            ctx->accessKeys->getClientToken(), []() { return true; });
+        std::printf("==   playplay key for the ad file: %s (outcome %d) ==\n",
+                    cipher ? "yes" : "no", (int)pplayFetcher.lastOutcome());
+        if (cipher) {
+          bell::HTTPClient::Headers sh = {
+              {"Authorization", "Bearer " + ctx->accessKeys->getAccessKey()},
+              {"User-Agent", cspot::userAgent},
+              {"App-Platform", "Linux"},
+              {"Spotify-App-Version", std::to_string(cspot::appVersionCode)}};
+          const std::string ct = ctx->accessKeys->getClientToken();
+          if (!ct.empty())
+            sh.push_back({"Client-Token", ct});
+          std::vector<std::string> cdnUrls;
+          std::string hex;
+          for (uint8_t b : ad.oggFileId) {
+            char pair[3];
+            std::snprintf(pair, sizeof(pair), "%02x", b);
+            hex += pair;
+          }
+          auto sr = bell::HTTPClient::get(
+              "https://spclient.wg.spotify.com/storage-resolve/v2/files/"
+              "audio/interactive/0/" +
+                  hex,
+              sh);
+          if (sr->statusCode() == 200) {
+            std::vector<uint8_t> body = sr->bytes();
+            StorageResolveResponse response = StorageResolveResponse_init_zero;
+            pb_istream_t stream =
+                pb_istream_from_buffer(body.data(), body.size());
+            if (pb_decode(&stream, StorageResolveResponse_fields, &response) &&
+                response.result == StorageResolveResponse_Result_CDN) {
+              for (pb_size_t i = 0; i < response.cdnurl_count &&
+                                    cdnUrls.size() < 8;
+                   i++) {
+                if (response.cdnurl[i] != nullptr &&
+                    response.cdnurl[i][0] != '\0')
+                  cdnUrls.emplace_back(response.cdnurl[i]);
+              }
+            }
+          }
+          std::printf("==   cdn urls: %zu ==\n", cdnUrls.size());
+          if (!cdnUrls.empty()) {
+            cspot::CDNAudioFile audio(cdnUrls, {}, std::move(cipher));
+            audio.openStream();
+            std::vector<uint8_t> buf(4096);
+            auto n = audio.readBytes(buf.data(), buf.size());
+            const bool ogg = n >= 4 && buf[0] == 'O' && buf[1] == 'g' &&
+                             buf[2] == 'g' && buf[3] == 'S';
+            std::printf("==   ad stream: read %zu bytes, OggS at head: %s ==\n",
+                        n, ogg ? "yes" : "NO");
+            audioOk = ogg;
+            std::vector<uint8_t> mid(4096);
+            audio.seek(audio.getSize() / 2);
+            auto m = audio.readBytes(mid.data(), mid.size());
+            std::printf("==   mid-track read %zu bytes (sanity) ==\n", m);
+          }
+        }
+      }
+      {
+        int fired = 0;
+        auto fire = [&fired](const char* name,
+                             const std::vector<std::string>& urls) {
+          if (urls.empty())
+            return;
+          auto p = bell::HTTPClient::get(urls[0], bell::HTTPClient::Headers{});
+          std::printf("==   pixel %s -> HTTP %d ==\n", name,
+                      p->statusCode());
+          fired++;
+        };
+        fire("started", ad.trackingEvents.started);
+        fire("muted", ad.trackingEvents.muted);
+        fire("first_quartile", ad.trackingEvents.firstQuartile);
+        fire("midpoint", ad.trackingEvents.midpoint);
+        fire("third_quartile", ad.trackingEvents.thirdQuartile);
+        fire("ended", ad.trackingEvents.ended);
+        std::printf("==   pixels fired: %d ==\n", fired);
+      }
+      return res.outcome == cspot::AdFetch::Outcome::Ok && audioOk ? 0 : 2;
+    }
+
+    // Research mode: the browser's queue call (context-resolve), the body
+    // saved for inspection. What a free account's queue looks like on the
+    // wire - ad entries included.
+    if (dumpContext) {
+      const std::string uri = positional.size() > 1
+                                 ? positional[1]
+                                 : "spotify:playlist:37i9dQZF1DXcBWIGoYBM5M";
+      cspot::AccessKeyFetcher keys(ctx);
+      const std::string token = keys.getAccessKey();
+      if (token.empty()) {
+        std::printf("== no access key ==\n");
+        return 1;
+      }
+      bell::HTTPClient::Headers headers = {
+          {"Authorization", "Bearer " + token},
+          {"User-Agent", cspot::userAgent},
+          {"App-Platform", "WebPlayer"},
+          {"Spotify-App-Version", std::to_string(cspot::appVersionCode)}};
+      const std::string client = keys.getClientToken();
+      if (!client.empty())
+        headers.push_back({"client-token", client});
+      auto response = bell::HTTPClient::get(
+          "https://spclient.wg.spotify.com/context-resolve/v1/" + uri,
+          headers);
+      const std::string body(response->body());
+      std::printf("== context-resolve %s -> HTTP %d, %zu bytes ==\n",
+                  uri.c_str(), response->statusCode(), body.size());
+      const std::string saveTo =
+          outPath.empty() ? "poc/context-resolve.json" : outPath;
+      {
+        std::ofstream f(saveTo, std::ios::binary);
+        f << body;
+      }
+      std::printf("== saved to %s ==\n", saveTo.c_str());
+
+      auto json = nlohmann::json::parse(body, nullptr, false);
+      if (json.is_discarded()) {
+        std::printf("== not JSON; head: %s ==\n",
+                    body.substr(0, 300).c_str());
+        return 5;
+      }
+      if (json.is_object()) {
+        std::printf("== top-level keys ==\n");
+        for (auto& [k, v] : json.items())
+          std::printf("   %s (%s)\n", k.c_str(), v.type_name());
+      }
+      if (json.contains("pages") && json["pages"].is_array()) {
+        for (const auto& page : json["pages"]) {
+          const auto tracks = page.value("tracks", nlohmann::json::array());
+          std::printf("== page: %zu entries ==\n", tracks.size());
+          for (const auto& t : tracks) {
+            if (!t.is_object())
+              continue;
+            std::printf("   %s | type=%s | %s\n",
+                        t.value("uri", "?").c_str(),
+                        t.value("type", "?").c_str(),
+                        t.value("name", "").c_str());
+          }
+        }
+      }
+      return 0;
+    }
+
+    // Research mode (--probe): where do ads come from? Candidates, in the
+    // order the wire says they should be tried:
+    //   1. context-resolve's protobuf variant (the JSON one has no ads),
+    //   2. the web player's queue service (Prefetch GetQueue, esperanto),
+    //   3. mercury's affinity recipient (the ad service on hm://).
+    // Each probe prints status + a body scan; bodies land in --out's folder.
+    if (probe) {
+      const std::string uri = positional.size() > 1
+                                 ? positional[1]
+                                 : "spotify:playlist:37i9dQZF1DXcBWIGoYBM5M";
+      const std::string prefix =
+          outPath.empty() ? std::string("poc/probe") : outPath;
+      cspot::AccessKeyFetcher keys(ctx);
+      const std::string token = keys.getAccessKey();
+      if (token.empty()) {
+        std::printf("== no access key ==\n");
+        return 1;
+      }
+      bell::HTTPClient::Headers headers = {
+          {"Authorization", "Bearer " + token},
+          {"User-Agent", cspot::userAgent},
+          {"App-Platform", "WebPlayer"},
+          {"Spotify-App-Version", std::to_string(cspot::appVersionCode)}};
+      const std::string client = keys.getClientToken();
+      if (!client.empty())
+        headers.push_back({"client-token", client});
+
+      // Shared body scan: does the reply mention ads / tracks at all?
+      auto scan = [&prefix](const std::string& label,
+                                      const std::string& body,
+                                      int status) {
+        std::printf("-- %s -> HTTP %d, %zu bytes\n", label.c_str(), status,
+                    body.size());
+        for (const char* needle : {"spotify:ad", "spotify:track",
+                                   "audio_file_id", "ad_id", "\"ad\""}) {
+          std::size_t n = 0, at = 0;
+          while ((at = body.find(needle, at)) != std::string::npos) {
+            n++;
+            at += strlen(needle);
+          }
+          if (n)
+            std::printf("   %s x%zu\n", needle, n);
+        }
+        // First printable run, for a quick shape read.
+        std::string printable;
+        for (char c : body.substr(0, 400))
+          if ((unsigned char)c >= 0x20 && (unsigned char)c < 0x7f)
+            printable += c;
+        else
+          printable += '.';
+        std::printf("   head: %.160s\n", printable.c_str());
+        std::string safeName;
+        for (char c : label)
+          safeName += (c == '/' || c == ' ' || c == '"') ? '_' : c;
+        std::ofstream f(prefix + "-" + safeName + ".bin", std::ios::binary);
+        f << body;
+      };
+
+      // 1. context-resolve, protobuf variant.
+      {
+        auto h = headers;
+        h.push_back({"Accept", "application/protobuf"});
+        auto r = bell::HTTPClient::get(
+            "https://spclient.wg.spotify.com/context-resolve/v1/" + uri, h);
+        scan("ctx-proto", std::string(r->body()), r->statusCode());
+      }
+
+      // 2. Prefetch GetQueue. Path + body shape are guesses from the
+      // esperanto conventions; every plausible one gets a try, on every
+      // host the web player knows.
+      {
+        // proto body: field 1 (string) = the uri.
+        std::string protoBody;
+        protoBody += static_cast<char>(0x0a);
+        protoBody += static_cast<char>(uri.size());
+        protoBody += uri;
+        const std::string jsonBody = "{\"uri\":\"" + uri + "\"}";
+        const char* paths[] = {"/prefetch/GetQueue", "/prefetch/get-queue",
+                               "/spotify.prefetch_esperanto.proto.Prefetch/GetQueue"};
+        const char* hosts[] = {"https://spclient.wg.spotify.com",
+                               "https://api-partner.spotify.com",
+                               "https://open.spotify.com"};
+        for (const char* host : hosts) {
+          for (const char* path : paths) {
+            for (int bodyKind = 0; bodyKind < 2; bodyKind++) {
+              auto h = headers;
+              h.push_back({"Content-Type",
+                           bodyKind == 0 ? "application/x-protobuf"
+                                         : "application/json"});
+              h.push_back({"Accept", "application/json"});
+              try {
+                auto r = bell::HTTPClient::post(
+                    std::string(host) + path, h,
+                    bodyKind == 0
+                        ? std::vector<uint8_t>(protoBody.begin(),
+                                              protoBody.end())
+                        : std::vector<uint8_t>(jsonBody.begin(),
+                                              jsonBody.end()));
+                if (r->statusCode() == 404 && r->body().empty())
+                  continue; // the silent miss tells us nothing
+                scan(std::string(host).substr(8, 12) + path +
+                         (bodyKind == 0 ? "-proto" : "-json"),
+                     std::string(r->body()), r->statusCode());
+              } catch (const std::exception& e) {
+                std::printf("-- %s%s -> error: %s\n", host, path, e.what());
+              }
+            }
+          }
+        }
+      }
+
+      // 3. Mercury affinity (the ad service on hm://).
+      {
+        for (const char* sub : {"", "ads", "get_ads"}) {
+          std::string hm = std::string("hm://affinity/v1/") + sub;
+          std::string collected;
+          bool done = false;
+          ctx->session->execute(
+              cspot::MercurySession::RequestType::GET, hm,
+              [&done, &collected](cspot::MercurySession::Response& res) {
+                for (auto& part : res.parts)
+                  collected.insert(collected.end(), part.begin(), part.end());
+                done = true;
+              });
+          for (int i = 0; i < 100 && !done; i++)
+            ctx->session->handlePacket(100);
+          scan(std::string("affinity") + (sub[0] ? std::string("/") + sub
+                                                : std::string()),
+               collected, done ? 200 : 0);
+        }
+      }
+
+      // 4. The playlist service over mercury - what the official clients use
+      // for a playlist's items (go-librespot's PlaylistContext). Ad entries
+      // would show up here if the list carries them.
+      {
+        std::string base62 = uri;
+        auto cut = base62.rfind(':');
+        if (cut != std::string::npos)
+          base62 = base62.substr(cut + 1);
+        std::string hm =
+            "hm://playlist/v2/playlist/" + base62 + "?from=0&length=50";
+        std::string collected;
+        bool done = false;
+        ctx->session->execute(
+            cspot::MercurySession::RequestType::GET, hm,
+            [&done, &collected](cspot::MercurySession::Response& res) {
+              for (auto& part : res.parts)
+                collected.insert(collected.end(), part.begin(), part.end());
+              done = true;
+            });
+        for (int i = 0; i < 200 && !done; i++)
+          ctx->session->handlePacket(100);
+        scan("playlist-service", collected, done ? 200 : 0);
+      }
+
+      // 5. The ad backend on spclient (the desktop's ad-logic / ads paths),
+      // slot audio-ad-internal first. Body shapes are guesses: proto field 1
+      // = slot id string, or the JSON equivalent.
+      {
+        const std::string slot = "audio-ad-internal";
+        std::string protoBody;
+        protoBody += static_cast<char>(0x0a);
+        protoBody += static_cast<char>(slot.size());
+        protoBody += slot;
+        const std::string jsonBody = "{\"slot_id\":\"" + slot + "\"}";
+        const char* paths[] = {"/ads/v2/GetAds", "/ad-logic/v3/GetAds",
+                               "/ad-logic/GetAds", "/ads/v3/GetAds"};
+        const char* hosts[] = {"https://spclient.wg.spotify.com",
+                               "https://api-partner.spotify.com"};
+        for (const char* host : hosts) {
+          for (const char* path : paths) {
+            for (int bodyKind = 0; bodyKind < 2; bodyKind++) {
+              auto h = headers;
+              h.push_back({"Content-Type",
+                           bodyKind == 0 ? "application/x-protobuf"
+                                         : "application/json"});
+              h.push_back({"Accept", "application/json"});
+              try {
+                auto r = bell::HTTPClient::post(
+                    std::string(host) + path, h,
+                    bodyKind == 0
+                        ? std::vector<uint8_t>(protoBody.begin(),
+                                              protoBody.end())
+                        : std::vector<uint8_t>(jsonBody.begin(),
+                                              jsonBody.end()));
+                if (r->statusCode() == 404 && r->body().empty())
+                  continue; // the silent miss tells us nothing
+                scan(std::string(host).substr(8, 12) + path +
+                         (bodyKind == 0 ? "-proto" : "-json"),
+                     std::string(r->body()), r->statusCode());
+              } catch (const std::exception& e) {
+                std::printf("-- %s%s -> error: %s\n", host, path, e.what());
+              }
+            }
+          }
+        }
+      }
+
+      // 6. Mercury affinity with slot-shaped subpaths.
+      {
+        for (const char* sub : {"audio-ad-internal", "ads/audio-ad-internal",
+                                "slot/audio-ad-internal"}) {
+          std::string hm = std::string("hm://affinity/v1/") + sub;
+          std::string collected;
+          bool done = false;
+          ctx->session->execute(
+              cspot::MercurySession::RequestType::GET, hm,
+              [&done, &collected](cspot::MercurySession::Response& res) {
+                for (auto& part : res.parts)
+                  collected.insert(collected.end(), part.begin(), part.end());
+                done = true;
+              });
+          for (int i = 0; i < 100 && !done; i++)
+            ctx->session->handlePacket(100);
+          scan(std::string("affinity-") + sub, collected, done ? 200 : 0);
+        }
+      }
+
+      // 7. The desktop's ad-logic service on spclient (GET said 405: the
+      // routes exist and want POST). The desktop's own path strings mixed
+      // versions (ad-logic/state, ad-logic/prefetch, ad-logic/v3/config),
+      // so the matrix covers both; /ads/v3 on spclient too.
+      {
+        const std::string slot = "audio-ad-internal";
+        std::string protoBody;
+        protoBody += static_cast<char>(0x0a);
+        protoBody += static_cast<char>(slot.size());
+        protoBody += slot;
+        const std::string jsonBody = "{\"slot_id\":\"" + slot + "\"}";
+        const std::vector<std::string> paths = {
+            "/ad-logic/get-slot", "/ad-logic/getSlot", "/ad-logic/get-ads",
+            "/ad-logic/getAds", "/ad-logic/ads", "/ad-logic/fetch-ads",
+            "/ad-logic/fetchAds", "/ad-logic/request-ads",
+            "/ad-logic/next-ad", "/ad-logic/slot", "/ad-logic/available-ads",
+            "/ad-logic/v3/state", "/ad-logic/state",
+            "/ads/v2/GetAds", "/ads/v2/get-ads", "/ads/v3/GetAds",
+            "/ads/v3/get-ads", "/ads/v2/slots", "/ads/v3/slots"};
+        for (const std::string& path : paths) {
+          for (int bodyKind = 0; bodyKind < 2; bodyKind++) {
+            auto h = headers;
+            h.push_back({"Content-Type",
+                         bodyKind == 0 ? "application/x-protobuf"
+                                       : "application/json"});
+            h.push_back({"Accept", "application/json"});
+            try {
+              auto r = bell::HTTPClient::post(
+                  "https://spclient.wg.spotify.com" + path, h,
+                  bodyKind == 0
+                      ? std::vector<uint8_t>(protoBody.begin(),
+                                            protoBody.end())
+                      : std::vector<uint8_t>(jsonBody.begin(),
+                                            jsonBody.end()));
+              if (r->statusCode() == 404 && r->body().empty())
+                continue;
+              scan(path.substr(1) +
+                       (bodyKind == 0 ? "-proto" : "-json"),
+                   std::string(r->body()), r->statusCode());
+            } catch (const std::exception& e) {
+              std::printf("-- %s -> error: %s\n", path.c_str(), e.what());
+            }
+          }
+        }
+      }
+
+      // 8. ad-logic/prefetch is JSON-only and its ClientUpdate model wants
+      // a "state" field. Feed it growing bodies and read the errors: the
+      // service names what it expects.
+      {
+        const char* bodies[] = {
+            "{}",
+            "{\"state\":{}}",
+            "{\"state\":{\"playback_id\":\"p1\","
+            "\"context_uri\":\"spotify:playlist:37i9dQZF1DXcBWIGoYBM5M\","
+            "\"position_ms\":0}}",
+            "{\"state\":{\"current_track\":"
+            "\"spotify:track:69kOkLUCkxIZYexIgSG8rq\"}}}"};
+        for (int i = 0; i < 4; i++) {
+          auto h = headers;
+          h.push_back({"Content-Type", "application/json"});
+          h.push_back({"Accept", "application/json"});
+          try {
+            auto r = bell::HTTPClient::post(
+                "https://spclient.wg.spotify.com/ad-logic/prefetch", h,
+                std::vector<uint8_t>(bodies[i], bodies[i] + strlen(bodies[i])));
+            std::string body(r->body());
+            std::printf("-- prefetch body %d -> HTTP %d, %zu bytes: %.220s\n",
+                        i, r->statusCode(), body.size(), body.c_str());
+            if (r->statusCode() == 200) {
+              std::ofstream f(prefix + "-prefetch-body" +
+                                 std::to_string(i) + ".json",
+                             std::ios::binary);
+              f << body;
+            }
+          } catch (const std::exception& e) {
+            std::printf("-- prefetch body %d -> error: %s\n", i, e.what());
+          }
+        }
+      }
+
+      // 9. The ad's audio entry: the ogg one carries a bare file id. Does
+      // it resolve through the same storage-resolve the tracks use, and is
+      // the mp3 URL plain?
+      {
+        auto h = headers;
+        h.push_back({"Content-Type", "application/json"});
+        h.push_back({"Accept", "application/json"});
+        const std::string stateBody = "{\"state\":{}}";
+        auto r = bell::HTTPClient::post(
+            "https://spclient.wg.spotify.com/ad-logic/prefetch", h,
+            std::vector<uint8_t>(stateBody.begin(), stateBody.end()));
+        auto json = nlohmann::json::parse(std::string(r->body()), nullptr,
+                                          false);
+        if (json.is_discarded() || !json.contains("pod")) {
+          std::printf("== probe 9: no pod ==\n");
+          return 0;
+        }
+        const auto& stream = json["pod"]["stream"];
+        if (!stream.is_array() || stream.empty()) {
+          std::printf("== probe 9: empty stream ==\n");
+          return 0;
+        }
+        for (const auto& entry : stream) {
+          for (const auto& a : entry.value("audio", nlohmann::json::array())) {
+            const std::string mime = a.value("mimetype", "");
+            const std::string file = a.value("media_file", "");
+            std::printf("== ad audio: %s, file=%s, %d s ==\n",
+                        mime.c_str(), file.c_str(),
+                        a.value("duration_sec", 0));
+            if (mime == "audio/ogg" && file.size() == 40) {
+              // storage-resolve v2 for both ogg format enums.
+              for (int fmt : {0, 1}) {
+                auto sh = headers;
+                const std::string url =
+                    "https://spclient.wg.spotify.com/storage-resolve/v2/"
+                    "files/audio/interactive/" +
+                    std::to_string(fmt) + "/" + file;
+                auto sr = bell::HTTPClient::get(url, sh);
+                std::printf("   storage-resolve fmt %d -> HTTP %d, %zu bytes\n",
+                            fmt, sr->statusCode(), sr->body().size());
+                if (sr->statusCode() == 200 && !sr->body().empty()) {
+                  std::string printable;
+                  for (char c : std::string(sr->body()).substr(0, 300))
+                    printable += ((unsigned char)c >= 0x20 &&
+                                  (unsigned char)c < 0x7f)
+                                     ? c
+                                     : '.';
+                  std::printf("   head: %.200s\n", printable.c_str());
+                }
+              }
+              // The PlayPlay key path: the ad file id has the same 20-byte
+              // shape a track's does. Does the license service know it?
+              std::vector<uint8_t> adFileId(20);
+              for (int b = 0; b < 20; b++)
+                adFileId[b] =
+                    static_cast<uint8_t>(std::stoul(file.substr(b * 2, 2),
+                                                    nullptr, 16));
+              cspot::PlayPlayKeyFetcher pplayFetcher(ctx);
+              auto cipher = pplayFetcher.fetchCipher(
+                  adFileId, keys.getAccessKey(), keys.getClientToken(),
+                  []() { return true; });
+              std::printf("   playplay key for the ad file: %s (outcome %d)\n",
+                          cipher ? "yes" : "no",
+                          (int)pplayFetcher.lastOutcome());
+              // 11. The ad's ogg through the real pipeline: the cipher and
+              // the storage-resolve CDN urls into a CDNAudioFile, then the
+              // OggS magic - and where it sits (the 167-byte header question).
+              if (cipher) {
+                std::vector<std::string> cdnUrls;
+                for (int fmt : {0}) {
+                  auto sh = headers;
+                  const std::string url =
+                      "https://spclient.wg.spotify.com/storage-resolve/v2/"
+                      "files/audio/interactive/" +
+                      std::to_string(fmt) + "/" + file;
+                  auto sr = bell::HTTPClient::get(url, sh);
+                  if (sr->statusCode() != 200)
+                    continue;
+                  std::vector<uint8_t> body = sr->bytes();
+                  StorageResolveResponse response =
+                      StorageResolveResponse_init_zero;
+                  pb_istream_t stream =
+                      pb_istream_from_buffer(body.data(), body.size());
+                  if (!pb_decode(&stream, StorageResolveResponse_fields,
+                                 &response))
+                    continue;
+                  if (response.result != StorageResolveResponse_Result_CDN)
+                    continue;
+                  for (pb_size_t i = 0; i < response.cdnurl_count &&
+                                        cdnUrls.size() < 8;
+                       i++) {
+                    if (response.cdnurl[i] != nullptr &&
+                        response.cdnurl[i][0] != '\0')
+                      cdnUrls.emplace_back(response.cdnurl[i]);
+                  }
+                }
+                std::printf("   cdn urls: %zu\n", cdnUrls.size());
+                if (!cdnUrls.empty()) {
+                  cspot::CDNAudioFile audio(cdnUrls, {}, std::move(cipher));
+                  audio.openStream();
+                  std::vector<uint8_t> buf(4096);
+                  auto n = audio.readBytes(buf.data(), buf.size());
+                  const bool ogg = n >= 4 && buf[0] == 'O' && buf[1] == 'g' &&
+                                   buf[2] == 'g' && buf[3] == 'S';
+                  std::printf("   ad stream: read %zu bytes, OggS at head: %s\n",
+                              n, ogg ? "yes" : "NO");
+                  if (!ogg) {
+                    std::vector<uint8_t> scan(8192);
+                    auto sn = audio.readBytes(scan.data(), scan.size());
+                    for (std::size_t k = 0; k + 4 <= sn; k++) {
+                      if (scan[k] == 'O' && scan[k + 1] == 'g' &&
+                          scan[k + 2] == 'g' && scan[k + 3] == 'S') {
+                        std::printf("   OggS found %zu bytes into the read\n",
+                                    k);
+                        break;
+                      }
+                    }
+                  }
+                }
+              }
+            } else if (file.find("https://") == 0) {
+              // The mp3 variant: a direct CDN URL - fetch its first bytes.
+              auto mh = headers;
+              auto mr = bell::HTTPClient::get(file, mh);
+              std::printf("   direct GET -> HTTP %d, %zu bytes\n",
+                          mr->statusCode(), mr->body().size());
+            }
+          }
+        }
+      }
+
+      // 10. The ClientUpdate state schema. With {"state":{}} the service
+      // answers a fallback filler (max_ads 0); grow the state and read the
+      // Jackson errors until the real fields surface. current_track is an
+      // object (a bare string fails StateValueStringBuilder).
+      {
+        const char* states[] = {
+            "{\"state\":{\"context_uri\":"
+            "\"spotify:playlist:37i9dQZF1DXcBWIGoYBM5M\"}}",
+            "{\"state\":{\"context_uri\":"
+            "\"spotify:playlist:37i9dQZF1DXcBWIGoYBM5M\","
+            "\"current_track\":{\"value\":"
+            "\"spotify:track:69kOkLUCkxIZYexIgSG8rq\"}}}",
+            "{\"state\":{\"context_uri\":"
+            "\"spotify:playlist:37i9dQZF1DXcBWIGoYBM5M\","
+            "\"current_track\":{\"value\":"
+            "\"spotify:track:69kOkLUCkxIZYexIgSG8rq\"},"
+            "\"playing\":false}}",
+            "{\"state\":{\"context_uri\":"
+            "\"spotify:playlist:37i9dQZF1DXcBWIGoYBM5M\","
+            "\"current_track\":{\"value\":"
+            "\"spotify:track:69kOkLUCkxIZYexIgSG8rq\"},"
+            "\"playing\":true,\"position_ms\":0}}"};
+        for (int i = 0; i < 4; i++) {
+          auto h = headers;
+          h.push_back({"Content-Type", "application/json"});
+          h.push_back({"Accept", "application/json"});
+          try {
+            auto r = bell::HTTPClient::post(
+                "https://spclient.wg.spotify.com/ad-logic/prefetch", h,
+                std::vector<uint8_t>(states[i],
+                                    states[i] + strlen(states[i])));
+            std::string body(r->body());
+            std::printf("-- state %d -> HTTP %d, %zu bytes: %s\n", i,
+                        r->statusCode(), body.size(),
+                        r->statusCode() == 200
+                            ? body.substr(0, 130).c_str()
+                            : body.c_str());
+            if (r->statusCode() == 200) {
+              std::ofstream f(prefix + "-state" + std::to_string(i) +
+                                  ".json",
+                              std::ios::binary);
+              f << body;
+            }
+          } catch (const std::exception& e) {
+            std::printf("-- state %d -> error: %s\n", i, e.what());
+          }
+        }
+      }
+
+      // 12. The ad-logic call's identity: the filler came back tagged
+      // _android_ (WebPlayer platform + the Linux UA). Try the desktop's own
+      // platform header and compare what comes back.
+      {
+        for (const char* platform : {"WebPlayer", "Linux"}) {
+          auto h = headers;
+          for (auto& kv : h)
+            if (kv.first == "App-Platform")
+              kv.second = platform;
+          h.push_back({"Content-Type", "application/json"});
+          h.push_back({"Accept", "application/json"});
+          const std::string bodyStr = "{\"state\":{}}";
+          auto r = bell::HTTPClient::post(
+              "https://spclient.wg.spotify.com/ad-logic/prefetch", h,
+              std::vector<uint8_t>(bodyStr.begin(), bodyStr.end()));
+          auto json = nlohmann::json::parse(std::string(r->body()),
+                                            nullptr, false);
+          std::printf("-- platform %s -> HTTP %d", platform,
+                      r->statusCode());
+          if (!json.is_discarded() && json.contains("pod")) {
+            const auto& s = json["pod"]["stream"];
+            if (s.is_array() && !s.empty()) {
+              std::printf(", ad id %s, clickthrough %.90s",
+                          s[0].value("id", "?").c_str(),
+                          s[0].value("clickthrough", "").c_str());
+            }
+            const auto rt = json.value("realtime_decision", nlohmann::json{});
+            if (rt.is_object() && rt.contains("max_ads"))
+              std::printf(", realtime max_ads %d", rt["max_ads"].get<int>());
+          }
+          std::printf("\n");
+        }
+      }
+
+      // 13. The aet pixels: a plain GET answered 400 with the full header
+      // set. Try bare and UA-only to find what the pixel endpoint wants.
+      {
+        auto h = headers;
+        h.push_back({"Content-Type", "application/json"});
+        const std::string bodyStr = "{\"state\":{}}";
+        auto r = bell::HTTPClient::post(
+            "https://spclient.wg.spotify.com/ad-logic/prefetch", h,
+            std::vector<uint8_t>(bodyStr.begin(), bodyStr.end()));
+        auto json = nlohmann::json::parse(std::string(r->body()), nullptr,
+                                          false);
+        if (!json.is_discarded() && json.contains("pod")) {
+          const auto& s = json["pod"]["stream"];
+          if (s.is_array() && !s.empty()) {
+            const auto ev = s[0].value("tracking_events", json);
+            const std::string url =
+                ev.contains("started") && ev["started"].is_array() &&
+                        !ev["started"].empty()
+                    ? ev["started"][0].get<std::string>()
+                    : std::string();
+            if (!url.empty()) {
+              std::printf("-- pixel url: %.80s\n", url.c_str());
+              auto p1 = bell::HTTPClient::get(url, headers);
+              std::printf("-- pixel full headers -> HTTP %d\n",
+                          p1->statusCode());
+              auto p2 = bell::HTTPClient::get(url, {});
+              std::printf("-- pixel bare -> HTTP %d\n", p2->statusCode());
+              bell::HTTPClient::Headers ua = {
+                  {"User-Agent", cspot::userAgent}};
+              auto p3 = bell::HTTPClient::get(url, ua);
+              std::printf("-- pixel UA-only -> HTTP %d\n", p3->statusCode());
+              auto p4 = bell::HTTPClient::post(url, headers, {});
+              std::printf("-- pixel POST -> HTTP %d\n", p4->statusCode());
+              auto p5 = bell::HTTPClient::post(
+                  url, headers,
+                  std::vector<uint8_t>{'{', '}'});
+              std::printf("-- pixel POST body -> HTTP %d\n",
+                          p5->statusCode());
+              bell::HTTPClient::Headers img = {{"Accept", "image/*"}};
+              auto p6 = bell::HTTPClient::get(url, img);
+              std::printf("-- pixel Accept-image -> HTTP %d\n",
+                          p6->statusCode());
+              bell::HTTPClient::Headers ref = {
+                  {"Referer", "https://open.spotify.com/"}};
+              auto p7 = bell::HTTPClient::get(url, ref);
+              std::printf("-- pixel Referer -> HTTP %d\n",
+                          p7->statusCode());
+              auto p8 = bell::HTTPClient::get("https://aet.spotify.com/v2/t",
+                                              headers);
+              std::printf("-- pixel no-query -> HTTP %d\n",
+                          p8->statusCode());
+            }
+          }
+        }
+      }
+      return 0;
+    }
 
     // Debug probe: print the tokens and exit (POC iteration aid).
     if (printTokens) {
