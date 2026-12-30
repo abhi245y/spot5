@@ -91,10 +91,11 @@ bell_sources=(
     "$bell/main/utilities/NanoPBExtensions.cpp"
     "$bell/main/platform/linux/WrappedSemaphore.cpp"
 )
-for name in AccessKeyFetcher ApResolve AuthChallenges EventPublisher LoginBlob \
-    MercurySession PlainConnection Session ShannonConnection Shannon \
-    TimeProvider Utils TrackQueue TrackReference CDNAudioFile PlaybackState \
-    PlayPlayKeyFetcher pplay/pcode_runtime pplay/cvm pplay/playplay_derive; do
+for name in AccessKeyFetcher AdFetch ApResolve AuthChallenges EventPublisher \
+    LoginBlob MercurySession PlainConnection Session ShannonConnection \
+    Shannon TimeProvider Utils TrackQueue TrackReference CDNAudioFile \
+    PlaybackState PlayPlayKeyFetcher pplay/pcode_runtime pplay/cvm \
+    pplay/playplay_derive; do
     bell_sources+=("$cspot/src/$name.cpp")
 done
 bell_sources+=("$root/poc/poc_main.cpp")

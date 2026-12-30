@@ -136,11 +136,11 @@ bell_sources=(
     "$bell/main/io/BellHTTPServer.cpp"
     "$bell/external/civetweb/CivetServer.cpp"
 )
-for name in AccessKeyFetcher ApResolve AuthChallenges EventPublisher LoginBlob \
-    MercurySession PlainConnection Session ShannonConnection Shannon \
-    TimeProvider Utils TrackQueue TrackReference CDNAudioFile PlaybackState \
-    SpircHandler TrackPlayer PlayPlayKeyFetcher pplay/pcode_runtime pplay/cvm \
-    pplay/playplay_derive; do
+for name in AccessKeyFetcher AdFetch ApResolve AuthChallenges EventPublisher \
+    LoginBlob MercurySession PlainConnection Session ShannonConnection \
+    Shannon TimeProvider Utils TrackQueue TrackReference CDNAudioFile \
+    PlaybackState SpircHandler TrackPlayer PlayPlayKeyFetcher \
+    pplay/pcode_runtime pplay/cvm pplay/playplay_derive; do
     bell_sources+=("$cspot/src/$name.cpp")
 done
 compile "$out/bell" bell_flags "${bell_sources[@]}"
