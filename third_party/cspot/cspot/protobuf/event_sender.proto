@@ -86,6 +86,24 @@ message PublishEventsResponse {
   }
 }
 
+// Subset of spotify.event_sender.EndAd (gabito.proto). The preroll ad's
+// play record: the file it played, its playback/song ids, and the source
+// boundaries it ran to. Only the honest fields a consumed preroll can
+// populate are kept - the preroll runs to its end, unclicked, unskipped, so
+// skipped/ad_clicked are false and the end counters (ms_played, source_end)
+// carry the consumed duration.
+message EndAd {
+  optional bytes file_id = 1;
+  optional bytes playback_id = 2;
+  optional bytes song_id = 3;
+  optional string source_start = 4;
+  optional string reason_start = 5;
+  optional string source_end = 6;
+  optional int64 ms_played = 10;
+  optional bool skipped = 20;
+  optional bool ad_clicked = 21;
+}
+
 // Subset of spotify.event_sender.RawCoreStream (fragment: message).
 // Only fields Spot5 can populate honestly when a track starts playing are kept.
 message RawCoreStream {

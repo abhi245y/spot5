@@ -36,6 +36,9 @@ PB_BIND(PublishEventsResponse, PublishEventsResponse, AUTO)
 PB_BIND(PublishEventsResponse_EventError, PublishEventsResponse_EventError, AUTO)
 
 
+PB_BIND(EndAd, EndAd, AUTO)
+
+
 PB_BIND(RawCoreStream, RawCoreStream, 2)
 
 

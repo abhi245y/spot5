@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "TrackReference.h"
+#include "protobuf/event_sender.pb.h"
 #include "protobuf/metadata.pb.h"
 
 namespace cspot {
@@ -33,12 +34,28 @@ class EventPublisher {
     bool isSequential = false;
   };
 
+  // The preroll ad's play record for the EndAd event. file_id is the ad's
+  // ogg file id; song_id the ad's own id. The preroll runs to its end, so
+  // msPlayed is what was actually consumed and skipped/ad_clicked stay false.
+  struct AdEvent {
+    std::vector<uint8_t> fileId;
+    std::vector<uint8_t> songId;
+    int64_t durationMs = 0;
+    int64_t msPlayed = 0;
+    std::string reasonStart = "playbtn";
+  };
+
   explicit EventPublisher(std::shared_ptr<Context> ctx);
 
   // Builds and POSTs one PublishEventsRequest carrying a single RawCoreStream
   // EventEnvelope. Fire-and-forget: catches all errors, logs at debug, drops.
   void publishTrackStart(const TrackEvent& event, const std::string& accessKey,
                          const std::string& clientToken);
+
+  // The same envelope shape carrying a single EndAd event - the preroll
+  // ad's play record. Fire-and-forget like publishTrackStart.
+  void publishEndAd(const AdEvent& event, const std::string& accessKey,
+                    const std::string& clientToken);
 
  private:
   std::shared_ptr<Context> ctx;
@@ -50,6 +67,11 @@ class EventPublisher {
   std::vector<uint8_t> sessionId;
   std::vector<uint8_t> sequenceId;
   std::atomic<int64_t> sequenceNumber{0};
+
+  // Builds the five context fragments every event carries (application,
+  // device, installation, client, time) and appends them to `envelope`.
+  // nowMs feeds the time fragment; 0 omits it.
+  void appendContextFragments(EventEnvelope& envelope, int64_t nowMs);
 };
 
 }  // namespace cspot
