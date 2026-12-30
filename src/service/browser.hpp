@@ -165,7 +165,7 @@ class Browser
     std::string timezone_; // under lock_ (set_timezone from the controller thread)
     std::string country_;  // under lock_ (set_country, likewise)
     std::string country();
-    std::unique_ptr<cspot::AccessKeyFetcher> keys_; // worker thread only
+    std::shared_ptr<cspot::AccessKeyFetcher> keys_; // worker thread only
 
     // Worker thread only.
     std::vector<home::Section> sections_;

@@ -48,7 +48,18 @@ class PlayPlayKeyFetcher {
       const std::vector<uint8_t>& fileId, const std::string& accessKey,
       const std::string& clientToken, const std::function<bool()>& alive);
 
+  /**
+   * Why the last fetchCipher() failed, so the queue can say which failure it
+   * saw: Refused is the license endpoint answering 403 (the token this build
+   * carries was retired) - the queue latches on it and stops firing
+   * dead-token requests. Read on the queue thread right after the call;
+   * fetchCipher serialises on gLicenseMutex and has one caller.
+   */
+  enum class Outcome { Ok, Refused, Network, Malformed };
+  Outcome lastOutcome() const { return outcome; }
+
  private:
   std::shared_ptr<Context> ctx;
+  Outcome outcome = Outcome::Ok;
 };
 }  // namespace cspot

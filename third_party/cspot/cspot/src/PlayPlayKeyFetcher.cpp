@@ -238,6 +238,7 @@ std::unique_ptr<pplay::Cipher> PlayPlayKeyFetcher::fetchCipher(
     const std::vector<uint8_t>& fileId, const std::string& accessKey,
     const std::string& clientToken, const std::function<bool()>& alive) {
   if (fileId.size() != 20 || accessKey.empty()) {
+    outcome = Outcome::Malformed;
     return {};
   }
 
@@ -309,13 +310,23 @@ std::unique_ptr<pplay::Cipher> PlayPlayKeyFetcher::fetchCipher(
       } else {
         // The reply text says why (stale token, wrong platform, ...).
         auto text = response->body();
-        CSPOT_LOG(info, "PlayPlay key request failed: HTTP %d: %.*s", status,
+        // spot5: the body is protobuf (a bare 0803 on refusal) - log it as
+        // hex; the raw control bytes garble a text log.
+        std::string hex;
+        for (std::size_t i = 0; i < text.size() && i < 32; i++) {
+          hex += "0123456789abcdef"[static_cast<uint8_t>(text[i]) >> 4];
+          hex += "0123456789abcdef"[static_cast<uint8_t>(text[i]) & 0xf];
+        }
+        CSPOT_LOG(info, "PlayPlay key request failed: HTTP %d: %s (%.*s)",
+                  status, hex.c_str(),
                   static_cast<int>(std::min<std::size_t>(text.size(), 160)),
                   text.data());
+        outcome = status == 403 ? Outcome::Refused : Outcome::Network;
         return {};
       }
     } catch (const std::exception& e) {
       CSPOT_LOG(error, "PlayPlay key request errored: %s", e.what());
+      outcome = Outcome::Network;
       return {};
     }
 
@@ -331,6 +342,7 @@ std::unique_ptr<pplay::Cipher> PlayPlayKeyFetcher::fetchCipher(
         CSPOT_LOG(info, "PlayPlay key request: %d ms retry budget exhausted, "
                        "giving up",
                   kRetryBudgetMs);
+        outcome = Outcome::Network;
         return {};
       }
       waitMs = std::min(waitMs, budgetLeftMs);
@@ -344,6 +356,7 @@ std::unique_ptr<pplay::Cipher> PlayPlayKeyFetcher::fetchCipher(
       while (sleptMs < waitMs) {
         if (!alive()) {
           CSPOT_LOG(info, "PlayPlay key request cancelled while waiting");
+          outcome = Outcome::Network;
           return {};
         }
         const int sliceMs = std::min(100, waitMs - sleptMs);
@@ -358,28 +371,30 @@ std::unique_ptr<pplay::Cipher> PlayPlayKeyFetcher::fetchCipher(
   if (reply.size() != 24) {
     CSPOT_LOG(error, "PlayPlay reply is not the expected 24 bytes (%d)",
               static_cast<int>(reply.size()));
+    outcome = Outcome::Malformed;
     return {};
   }
   const auto obfuscated = parseObfuscatedKey(reply);
-  if (obfuscated.size() == 16) {
-    std::string ob;
-    for (uint8_t b : obfuscated) {
-      char t[3];
-      snprintf(t, 3, "%02x", b);
-      ob += t;
-    }
-    CSPOT_LOG(info, "PlayPlay obfuscated key: %s", ob.c_str());
+  // spot5: the key material itself stays out of the logs (the console
+  // serves them to anyone); its length is what a wire check needs.
+  if (obfuscated.size() != 16) {
+    CSPOT_LOG(debug, "PlayPlay reply carries no 16-byte obfuscated key (%d)",
+              static_cast<int>(obfuscated.size()));
   }
 
   uint8_t record[pplay::kRecordSize];
   if (!pplay::deriveRecord(reply.data(), record)) {
     CSPOT_LOG(error, "PlayPlay derivation produced no record");
+    outcome = Outcome::Malformed;
     return {};
   }
   CSPOT_LOG(info, "PlayPlay record: %s", pplay::recordHex(record).c_str());
   auto cipher = pplay::createCipher(record);
   if (!cipher) {
     CSPOT_LOG(error, "PlayPlay cipher creation failed");
+    outcome = Outcome::Malformed;
+  } else {
+    outcome = Outcome::Ok;
   }
   return cipher;
 }

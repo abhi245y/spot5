@@ -54,7 +54,11 @@ Reply call(cspot::AccessKeyFetcher &keys, const std::string &path, const char *a
         if (token.empty())
             return reply;
         bell::HTTPClient::Headers headers = {{"Authorization", "Bearer " + token},
-                                             {"User-Agent", cspot::userAgent}};
+                                             {"User-Agent", cspot::userAgent},
+                                             // spot5: the browsing side is
+                                             // the desktop's web-player layer.
+                                             {"App-Platform", "WebPlayer"},
+                                             {"Spotify-App-Version", std::to_string(cspot::appVersionCode)}};
         const std::string client = keys.getClientToken();
         if (!client.empty())
             headers.push_back({"client-token", client});
@@ -166,7 +170,11 @@ Reply pathfinder(cspot::AccessKeyFetcher &keys, const char *operation, const std
 Browser::Browser(std::shared_ptr<cspot::Context> ctx, std::string timezone)
     : ctx_(std::move(ctx)), timezone_(std::move(timezone))
 {
-    keys_ = std::make_unique<cspot::AccessKeyFetcher>(ctx_);
+    // spot5: the context's fetcher when there is one - the queue and the
+    // browser then share one token session, so a device_id mints one
+    // (client_token, access_token) pair instead of two.
+    keys_ = ctx_->accessKeys ? ctx_->accessKeys
+                            : std::make_shared<cspot::AccessKeyFetcher>(ctx_);
     ids_ = parse_ids(app::read_file(app::paths::kWebPlayerIds)); // the last ones read, if any
     {
         screens::Library cached;

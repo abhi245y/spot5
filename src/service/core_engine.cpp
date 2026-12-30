@@ -248,7 +248,9 @@ void CoreEngine::handle(const std::string &text)
         {
             const json &from = message["failure"];
             failure_ = cspot::TrackFailure{
-                static_cast<cspot::TrackFailure::Reason>(std::clamp(from.value("reason", 2), 0, 2)),
+                static_cast<cspot::TrackFailure::Reason>(
+                    std::clamp(from.value("reason", 2), 0,
+                              static_cast<int>(cspot::TrackFailure::Reason::KEY_OUTDATED))),
                 from.value("name", std::string()), from.value("repeated", false)};
         }
         if (message.contains("position"))

@@ -63,6 +63,11 @@ std::string failure_text(const cspot::TrackFailure &failure)
     case Reason::KEY_REFUSED:
         text = "Spotify refused " + title + " on this player (common on newer accounts).";
         break;
+    case Reason::KEY_OUTDATED:
+        // Observed fact + the action; a 403 alone cannot prove the token was
+        // retired, so the message does not claim more than it saw.
+        text = title + " won't play here: Spotify stopped answering this player's key requests. Check for a Spot5 update.";
+        break;
     case Reason::UNAVAILABLE:
         text = title + " isn't available in your country or for your account.";
         break;

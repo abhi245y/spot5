@@ -4,6 +4,7 @@
 #include <memory>
 #include <mutex>
 
+#include "AccessKeyFetcher.h"
 #include "Crypto.h"
 #include "LoginBlob.h"
 #include "MercurySession.h"
@@ -42,6 +43,12 @@ struct Context {
   // on the queue thread. Everything else in ConfigState is written once,
   // before the threads start.
   std::mutex timeZoneMutex;
+
+  // spot5: one token session per context - the queue and the browser share
+  // it, so a device_id mints one (client_token, access_token) pair instead
+  // of two. Created by createFromBlob, before any thread starts; a context
+  // built by other means leaves it null and makes its own.
+  std::shared_ptr<AccessKeyFetcher> accessKeys;
 
   std::shared_ptr<TimeProvider> timeProvider;
   std::shared_ptr<cspot::MercurySession> session;
@@ -89,6 +96,7 @@ struct Context {
     ctx->config.authData = blob->authData;
     ctx->config.volume = 0;
     ctx->config.username = blob->getUserName();
+    ctx->accessKeys = std::make_shared<AccessKeyFetcher>(ctx);
 
     return ctx;
   }

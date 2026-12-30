@@ -102,7 +102,8 @@ class QueuedTrack {
 
   void stepLoadAudioFile(
       std::mutex& trackListMutex,
-      std::shared_ptr<bell::WrappedSemaphore> updateSemaphore);
+      std::shared_ptr<bell::WrappedSemaphore> updateSemaphore,
+      bool playPlayRetired = false);
 
   void stepLoadCDNUrl(const std::string& accessKey,
                       const std::string& clientToken = "");
@@ -233,6 +234,12 @@ class TrackQueue : public bell::Task {
   int16_t currentTracksIndex = -1;
   int haltedIndex = -1;  // spot5: see halt()
   unsigned loadCount = 0;
+  // spot5: the PlayPlay license endpoint refused the key (403) at least once
+  // this session - the token this build carries is stale. Latched on the
+  // queue thread; from then on the dead token is not requested again and the
+  // legacy AP path carries what it can (old accounts keep playing; newer
+  // accounts refuse and the app says "check for an update").
+  bool playPlayRetired = false;
   std::weak_ptr<QueuedTrack> consumed;  // spot5: the decoder took it last
   bool consumedSequential = false;      // spot5: true on next-track advance
 

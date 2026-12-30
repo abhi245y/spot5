@@ -571,8 +571,13 @@ class Core
                                         {"repeated", failure_->repeated}}}});
             failure_.reset();
         }
-        else if (!app_.connected() && failure_ && !failure_->repeated)
-            failure_.reset(); // nobody to tell, and the music went on
+        else if (!app_.connected() && failure_ && !failure_->repeated &&
+                 !now.track_id.empty())
+            // spot5: drop it only when the music went on (a transient
+            // failure of a queue that continued); an idle player means the
+            // failure stopped the queue - keep it, the app learns it when it
+            // reconnects.
+            failure_.reset();
 
         service::CardState card;
         card.signed_in = engine_ != nullptr;

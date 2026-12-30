@@ -307,14 +307,15 @@ void QueuedTrack::stepParseMetadata(Track* pbTrack, Episode* pbEpisode) {
 
 void QueuedTrack::stepLoadAudioFile(
     std::mutex& trackListMutex,
-    std::shared_ptr<bell::WrappedSemaphore> updateSemaphore) {
+    std::shared_ptr<bell::WrappedSemaphore> updateSemaphore,
+    bool playPlayRetired) {
   // spot5: before the request, or a quick answer would be overwritten
   state = State::PENDING_KEY;
 
   // Request audio key
   this->pendingAudioKeyRequest = ctx->session->requestAudioKey(
       trackId, fileId,
-      [this, &trackListMutex, updateSemaphore](
+      [this, &trackListMutex, updateSemaphore, playPlayRetired](
           bool success, const std::vector<uint8_t>& audioKey) {
         std::scoped_lock lock(trackListMutex);
 
@@ -323,18 +324,13 @@ void QueuedTrack::stepLoadAudioFile(
         }
 
         if (success) {
-          CSPOT_LOG(info, "Got audio key");
           this->audioKey =
               std::vector<uint8_t>(audioKey.begin() + 4, audioKey.end());
-          {
-            std::string kh;
-            char t[3];
-            for (size_t k = 4; k < audioKey.size(); k++) {
-              snprintf(t, 3, "%02x", audioKey[k]);
-              kh += t;
-            }
-            CSPOT_LOG(info, "audio key: %s", kh.c_str());
-          }
+          // spot5: the key material itself stays out of the logs (the
+          // console serves them to anyone); the length is what verification
+          // needs.
+          CSPOT_LOG(info, "Got audio key (%d bytes)",
+                    static_cast<int>(this->audioKey.size()));
 
           state = State::CDN_REQUIRED;
         } else {
@@ -347,7 +343,11 @@ void QueuedTrack::stepLoadAudioFile(
             CSPOT_LOG(error, "Failed to get audio key (error %d %d)",
                       audioKey.size() > 5 ? audioKey[4] : -1,
                       audioKey.size() > 5 ? audioKey[5] : -1);
-            failReason = TrackFailure::Reason::KEY_REFUSED;
+            // spot5: after a PlayPlay refusal the AP refusal means "this
+            // account needs the new build's keys", not "newer accounts".
+            failReason = playPlayRetired
+                             ? TrackFailure::Reason::KEY_OUTDATED
+                             : TrackFailure::Reason::KEY_REFUSED;
           }
           state = State::FAILED;
           loadedSemaphore->give();
@@ -377,6 +377,10 @@ void QueuedTrack::stepLoadCDNUrl(const std::string& accessKey,
     bell::HTTPClient::Headers headers = {
         {"Authorization", "Bearer " + accessKey},
         {"User-Agent", cspot::userAgent},
+        // spot5: the same client identity the PlayPlay and event-sender
+        // requests carry; this endpoint belongs to the core's own platform.
+        {"App-Platform", "Linux"},
+        {"Spotify-App-Version", std::to_string(cspot::appVersionCode)},
     };
     if (!clientToken.empty()) {
       headers.push_back({"Client-Token", clientToken});
@@ -500,7 +504,9 @@ TrackQueue::TrackQueue(std::shared_ptr<cspot::Context> ctx,
     : bell::Task("CSpotTrackQueue", 1024 * 32, 2, 1),
       playbackState(state),
       ctx(ctx) {
-  accessKeyFetcher = std::make_shared<cspot::AccessKeyFetcher>(ctx);
+  accessKeyFetcher = ctx->accessKeys
+                         ? ctx->accessKeys
+                         : std::make_shared<cspot::AccessKeyFetcher>(ctx);
   playPlayKeyFetcher = std::make_shared<cspot::PlayPlayKeyFetcher>(ctx);
   eventPublisher = std::make_shared<cspot::EventPublisher>(ctx);
   processSemaphore = std::make_shared<bell::WrappedSemaphore>();
@@ -703,19 +709,15 @@ void TrackQueue::processTrack(std::shared_ptr<QueuedTrack> track) {
       const bool canPlayPlay =
           pplay::resourcesReady() &&
           std::getenv("SPOT5_NO_PLAYPLAY") == nullptr;
-      // spot5: legacy AP audio key stays reachable only when (a) !canPlayPlay
-      // (broken install without pplay resources, or SPOT5_NO_PLAYPLAY set) or
-      // (b) SPOT5_LEGACY_AUDIO_KEY explicitly re-enables fallback after
-      // PlayPlay fails.
-      const bool allowLegacy =
-          !canPlayPlay || std::getenv("SPOT5_LEGACY_AUDIO_KEY") != nullptr;
       if (canPlayPlay && accessKey.empty()) {
         // spot5: wait for login5 to supply an access key; the queue task wakes
         // at least every 100 ms and CDN resolution downstream needs it too.
         break;
       }
-      if (canPlayPlay && !track->playPlayTried) {
+      bool playPlayTriedThisTrack = false;
+      if (canPlayPlay && !playPlayRetired && !track->playPlayTried) {
         track->playPlayTried = true;
+        playPlayTriedThisTrack = true;
         auto cipher = playPlayKeyFetcher->fetchCipher(
             track->getFileId(), accessKey,
             accessKeyFetcher->getClientToken(),
@@ -730,20 +732,40 @@ void TrackQueue::processTrack(std::shared_ptr<QueuedTrack> track) {
           processSemaphore->give();
           break;
         }
-        if (!allowLegacy) {
-          CSPOT_LOG(error, "PlayPlay unavailable for %s, skipping",
-                    track->identifier.c_str());
-          track->failReason = TrackFailure::Reason::KEY_REFUSED;
-          track->state = QueuedTrack::State::FAILED;
-          track->loadedSemaphore->give();
-          break;
+        if (playPlayKeyFetcher->lastOutcome() ==
+            PlayPlayKeyFetcher::Outcome::Refused) {
+          // spot5: the endpoint refused this session's token (403) - latch
+          // it: no more dead-token requests, the AP path carries what it can.
+          playPlayRetired = true;
+          CSPOT_LOG(info,
+                    "PlayPlay refused the key: latching for the session, the "
+                    "audio key path carries what it can");
         }
-        CSPOT_LOG(info, "PlayPlay cipher unavailable, trying the audio key");
+      }
+      // spot5: the legacy AP audio key stays reachable when (a) !canPlayPlay
+      // (broken install without pplay resources, or SPOT5_NO_PLAYPLAY set),
+      // (b) SPOT5_LEGACY_AUDIO_KEY explicitly re-enables fallback after
+      // PlayPlay fails, or (c) playPlayRetired - the refusal above.
+      const bool allowLegacy =
+          !canPlayPlay || playPlayRetired ||
+          std::getenv("SPOT5_LEGACY_AUDIO_KEY") != nullptr;
+      if (playPlayTriedThisTrack && !allowLegacy) {
+        CSPOT_LOG(error, "PlayPlay unavailable for %s, skipping",
+                  track->identifier.c_str());
+        track->failReason = TrackFailure::Reason::KEY_REFUSED;
+        track->state = QueuedTrack::State::FAILED;
+        track->loadedSemaphore->give();
+        break;
       }
       if (!allowLegacy) {
         break;
       }
-      track->stepLoadAudioFile(tracksMutex, processSemaphore);
+      if (playPlayTriedThisTrack) {
+        CSPOT_LOG(info, "PlayPlay cipher unavailable for %s, trying the audio "
+                        "key",
+                  track->identifier.c_str());
+      }
+      track->stepLoadAudioFile(tracksMutex, processSemaphore, playPlayRetired);
       break;
     }
     case QueuedTrack::State::CDN_REQUIRED:
