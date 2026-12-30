@@ -196,6 +196,8 @@ void LocalEngine::set_quality(int quality)
 void LocalEngine::set_timezone(std::string timezone)
 {
     // PlayPlayKeyFetcher sends it as Time-Zone with the next key request.
+    // The queue thread reads it, so the write goes under the context's mutex.
+    std::scoped_lock lock(ctx_->timeZoneMutex);
     ctx_->config.timeZone = std::move(timezone);
 }
 

@@ -2,6 +2,7 @@
 
 #include <stdint.h>
 #include <memory>
+#include <mutex>
 
 #include "Crypto.h"
 #include "LoginBlob.h"
@@ -35,6 +36,12 @@ struct Context {
   };
 
   ConfigState config;
+
+  // spot5: guards ConfigState::timeZone only - LocalEngine::set_timezone
+  // writes it from the controller thread while PlayPlayKeyFetcher reads it
+  // on the queue thread. Everything else in ConfigState is written once,
+  // before the threads start.
+  std::mutex timeZoneMutex;
 
   std::shared_ptr<TimeProvider> timeProvider;
   std::shared_ptr<cspot::MercurySession> session;

@@ -179,6 +179,7 @@ bool AccessKeyFetcher::isExpired() {
 }
 
 std::string AccessKeyFetcher::getAccessKey() {
+  std::scoped_lock lock(mutex);
   if (!isExpired()) {
     return accessKey;
   }
@@ -205,6 +206,7 @@ std::string AccessKeyFetcher::getAccessKey() {
  * if the server sends one.
  */
 std::string AccessKeyFetcher::getClientToken() {
+  std::scoped_lock lock(mutex);
   return updateClientToken() ? clientToken : std::string();
 }
 

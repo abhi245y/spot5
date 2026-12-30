@@ -256,6 +256,11 @@ void TrackPlayer::runTask() {
         continue;
       }
 
+      // spot5: the stream really opened - the track-start event is
+      // enqueued here (telemetryTask publishes it), so a track whose CDN
+      // open failed emits nothing.
+      trackQueue->noteTrackStarted(track);
+
       // spot5: also when the tracks before this one all failed
       if ((trackOffset == 0 || !announced) && pendingSeekPositionMs == 0) {
         this->trackLoaded(track, startPaused);

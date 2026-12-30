@@ -257,8 +257,15 @@ std::unique_ptr<pplay::Cipher> PlayPlayKeyFetcher::fetchCipher(
   if (!ctx->config.clientId.empty()) {
     headers.push_back({"X-Client-Id", ctx->config.clientId});
   }
-  if (!ctx->config.timeZone.empty()) {
-    headers.push_back({"Time-Zone", ctx->config.timeZone});
+  // spot5: the engine thread may reassign it (Settings change); read under
+  // the context's mutex.
+  std::string timeZone;
+  {
+    std::scoped_lock lock(ctx->timeZoneMutex);
+    timeZone = ctx->config.timeZone;
+  }
+  if (!timeZone.empty()) {
+    headers.push_back({"Time-Zone", timeZone});
   }
   // spot5: the same Client-Token the other endpoints send (E2's rule: every
   // endpoint carries it); empty until the token is fetched, so it is optional.

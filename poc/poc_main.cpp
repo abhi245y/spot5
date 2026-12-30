@@ -159,6 +159,10 @@ int main(int argc, char** argv) {
     auto audio = track->getAudioFile();
     audio->openStream();
 
+    // spot5: the stream opened - enqueue the track-start event the way
+    // TrackPlayer does; telemetryTask publishes it.
+    queue.noteTrackStarted(track);
+
     std::vector<uint8_t> buf(4096);
     auto n = audio->readBytes(buf.data(), buf.size());
     const bool ogg = n >= 4 && buf[0] == 'O' && buf[1] == 'g' &&

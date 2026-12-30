@@ -597,16 +597,25 @@ void TrackQueue::stopTask() {
   }
 }
 
-// spot5: one thread drains the pending track-start events. The queue thread
-// enqueues them (consumeTrack, and when a consumed track becomes READY); here
+// spot5: one thread drains the pending track-start events. The player
+// enqueues them via noteTrackStarted() once a track's stream opened; here
 // each event goes through the event-sender with the session's credentials,
 // fire-and-forget: failures log and drop, never fail a track.
 void TrackQueue::telemetryTask() {
   while (telemetryRunning) {
     telemetrySemaphore->twait(100);
 
-    // The access key of the moment; the fetcher refreshes it on expiry (the
-    // same call the browser makes from its own thread).
+    {
+      // spot5: nothing to publish, nothing to fetch: the fetcher is polled
+      // by the queue thread at 10 Hz, and a refresh must not start for an
+      // event that is not waiting.
+      std::scoped_lock lock(tracksMutex);
+      if (pendingTelemetry.empty()) {
+        continue;
+      }
+    }
+
+    // The access key of the moment; the fetcher serializes the refreshes.
     const std::string accessKey = accessKeyFetcher->getAccessKey();
     if (accessKey.empty()) {
       continue;  // not signed in; the events wait in the queue
@@ -644,7 +653,6 @@ std::shared_ptr<QueuedTrack> TrackQueue::consumeTrack(
     consumed = preloadedTracks[0];
     consumedSequential = false;
     if (preloadedTracks[0]->state == QueuedTrack::State::READY) {
-      enqueueTelemetryUnlocked(preloadedTracks[0], false);
       processSemaphore->give();
     }
     return preloadedTracks[0];
@@ -676,7 +684,6 @@ std::shared_ptr<QueuedTrack> TrackQueue::consumeTrack(
   consumed = preloadedTracks[offset];
   consumedSequential = (prevTrackIter != preloadedTracks.end());
   if (preloadedTracks[offset]->state == QueuedTrack::State::READY) {
-    enqueueTelemetryUnlocked(preloadedTracks[offset], consumedSequential);
     processSemaphore->give();
   }
   return preloadedTracks[offset];
@@ -752,17 +759,17 @@ void TrackQueue::processTrack(std::shared_ptr<QueuedTrack> track) {
           // Queue a new track to preload
           queueNextTrack(preloadedTracks.size());
         }
-        // spot5: if the player/POC already took this track while it was
-        // loading, enqueue its track-start event once it becomes READY.
-        if (consumed.lock() == track) {
-          enqueueTelemetryUnlocked(track, consumedSequential);
-        }
       }
       break;
     default:
       // Do not perform any action
       break;
   }
+}
+
+void TrackQueue::noteTrackStarted(const std::shared_ptr<QueuedTrack>& track) {
+  std::scoped_lock lock(tracksMutex);
+  enqueueTelemetryUnlocked(track, consumedSequential);
 }
 
 void TrackQueue::enqueueTelemetryUnlocked(

@@ -182,6 +182,11 @@ class TrackQueue : public bell::Task {
   std::shared_ptr<QueuedTrack> consumeTrack(
       std::shared_ptr<QueuedTrack> prevSong, int& offset);
 
+  // spot5: the player took `track` and opened its stream: enqueue its
+  // track-start event (telemetryTask publishes it). The event fires here,
+  // not at consume time, so a track whose CDN open fails emits nothing.
+  void noteTrackStarted(const std::shared_ptr<QueuedTrack>& track);
+
   /* Atomically validate a "track reached playback" notification against the
    * queue and advance it when appropriate. Validation and advancement must
    * happen under a single tracksMutex hold: a Load/Replace frame can rebuild

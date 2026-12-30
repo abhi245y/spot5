@@ -4,6 +4,7 @@
 #include <chrono>      // for steady_clock
 #include <functional>  // for function
 #include <memory>      // for shared_ptr
+#include <mutex>       // for mutex
 #include <string>      // for string
 
 namespace cspot {
@@ -51,6 +52,11 @@ class AccessKeyFetcher {
   // Client token sent as a header on login5 requests
   std::string clientToken;
   long long int clientTokenExpiresAt = 0;
+
+  // spot5: the queue thread and the telemetry thread share one fetcher; the
+  // refreshes (clienttoken + login5) and the members they write are
+  // serialized, so two threads can never mint tokens at the same time.
+  std::mutex mutex;
 
   bool updateClientToken();
 };
