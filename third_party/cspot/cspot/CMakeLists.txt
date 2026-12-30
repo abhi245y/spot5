@@ -14,8 +14,7 @@ if(MSVC)
 endif()
 
 # Main library sources
-file(GLOB SOURCES "src/*.cpp" "src/*.c" "src/unplayplay/*.cpp"
-    "src/playplay/*.cpp" "src/pplay/*.cpp")
+file(GLOB SOURCES "src/*.cpp" "src/*.c" "src/pplay/*.cpp")
 
 # Use externally specified bell library or the submodule
 if(CSPOT_EXTERNAL_BELL)

@@ -3,7 +3,7 @@
 // The PlayPlay key path: a raw license-endpoint reply becomes a cipher.
 //
 //   response (24 bytes, field 1 + field 2 of the PlayPlay reply)
-//     -> p-code derive   (SpotiRip's clean-room runtime of the 1.3.8.620
+//     -> p-code derive   (SpotiRip's clean-room runtime of the 1.3.12.2781
 //                         client's key derivation)      -> record (28 bytes)
 //     -> init VM        (the client's cipher key setup) -> pplay::Cipher
 //

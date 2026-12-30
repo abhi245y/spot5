@@ -94,9 +94,7 @@ bell_sources=(
 for name in AccessKeyFetcher ApResolve AuthChallenges LoginBlob MercurySession \
     PlainConnection Session ShannonConnection Shannon TimeProvider Utils \
     TrackQueue TrackReference CDNAudioFile PlaybackState \
-    PlayPlayKeyFetcher unplayplay/decrypt_key unplayplay/bind_key \
-    playplay/playplay_leaves playplay/playplay_pipeline \
-    pplay/pcode_runtime pplay/cvm pplay/playplay_derive; do
+    PlayPlayKeyFetcher pplay/pcode_runtime pplay/cvm pplay/playplay_derive; do
     bell_sources+=("$cspot/src/$name.cpp")
 done
 bell_sources+=("$root/poc/poc_main.cpp")
