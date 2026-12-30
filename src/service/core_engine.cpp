@@ -153,6 +153,7 @@ bool CoreEngine::login(const EngineConfig &config, const std::string &login, std
     json command = {{"cmd", "login"},
                     {"login", login},
                     {"client_id", config.client_id},
+                    {"device_id", config.device_id},
                     {"device_name", config.device_name},
                     {"timezone", config.timezone},
                     {"quality", config.quality},

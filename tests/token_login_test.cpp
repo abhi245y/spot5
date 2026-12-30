@@ -238,5 +238,17 @@ int main()
     assert(reloaded.username == "someone" && reloaded.authType == 1 && reloaded.authData == bytes("reusable"));
     assert(reloaded.getDeviceId() == blob->getDeviceId());
 
+    // App -> core handoff: toJson() carries deviceId and setDeviceId() adopts
+    // a valid id while ignoring empty or oversized values.
+    cspot::LoginBlob handoff("OtherName");
+    handoff.loadJson(reloaded.toJson());
+    assert(handoff.getDeviceId() == blob->getDeviceId());
+    const std::string explicit_id(40, 'a');
+    handoff.setDeviceId(explicit_id);
+    assert(handoff.getDeviceId() == explicit_id);
+    handoff.setDeviceId("");
+    handoff.setDeviceId(std::string(sizeof(SystemInfo::device_id), 'b'));
+    assert(handoff.getDeviceId() == explicit_id);
+
     std::puts("token login: ok");
 }

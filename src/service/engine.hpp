@@ -42,6 +42,7 @@ struct PlayList
 struct EngineConfig
 {
     std::string client_id;
+    std::string device_id;     // empty: keep the blob's own id
     std::string device_name;   // the name in the phone's Connect list
     std::string timezone;      // IANA zone name for PlayPlay; empty omits Time-Zone
     int quality = 2;           // Settings::quality

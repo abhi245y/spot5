@@ -56,6 +56,8 @@ std::unique_ptr<LocalEngine> LocalEngine::start(const EngineConfig &config,
     std::unique_ptr<LocalEngine> engine(new LocalEngine());
     try
     {
+        if (!config.device_id.empty())
+            login->setDeviceId(config.device_id);
         engine->ctx_ = cspot::Context::createFromBlob(login);
         auto &ctx = *engine->ctx_;
         ctx.config.clientId = config.client_id;

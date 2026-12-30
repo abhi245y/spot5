@@ -398,10 +398,12 @@ void Controller::start_pairing()
         status_.sign_in = {};
     }
     // First the code: the pairing helper below can take seconds to answer.
-    // Its client id is the default one even with a config.json: Spotify allows
+    // Keep the keymaster id even though native calls use Config::client_id
+    // (or a config.json override): the desktop's own web login page
+    // (login.spa) uses this id for that OAuth flow, and Spotify allows
     // signing in with a code for few ids.
     if (!code_)
-        code_ = service::CodeLogin::start(Config{}.client_id, "https://accounts.spotify.com");
+        code_ = service::CodeLogin::start("65b708073fc0480ea92a077233ca87bd", "https://accounts.spotify.com");
     start_phone_pairing();
     set_state(State::Pairing);
 }

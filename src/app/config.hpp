@@ -38,7 +38,11 @@ constexpr const char *kPlayPlayDir = "/app0/assets/playplay";
 struct Config
 {
     // Spotify client id logins are made for. Default: librespot's public
-    // keymaster id (core/src/config.rs); config.json "client_id" overrides it.
+    // keymaster id (the same id go-librespot sends for clienttoken/login5);
+    // config.json "client_id" overrides it. Note: the desktop 1.3.12 binary
+    // and the official PS5 app carry 9b18101888dd42948afd0b8792122bec in their
+    // native layer, but clienttoken and login5's stored-credential flow reject
+    // it (bad response / LOGIN5_BAD_REQUEST), so cspot's flows keep this id.
     std::string client_id = "65b708073fc0480ea92a077233ca87bd";
 };
 

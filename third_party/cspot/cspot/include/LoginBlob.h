@@ -41,6 +41,7 @@ class LoginBlob {
 
   std::string buildZeroconfInfo();
   std::string getDeviceId();
+  void setDeviceId(const std::string& deviceId);
   std::string getDeviceName();
   std::string getUserName();
 

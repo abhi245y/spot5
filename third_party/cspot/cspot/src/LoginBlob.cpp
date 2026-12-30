@@ -299,6 +299,11 @@ std::string LoginBlob::buildZeroconfInfo() {
 std::string LoginBlob::getDeviceId() {
   return this->deviceId;
 }
+void LoginBlob::setDeviceId(const std::string& deviceId) {
+  if (!deviceId.empty() && deviceId.size() < sizeof(SystemInfo::device_id)) {
+    this->deviceId = deviceId;
+  }
+}
 std::string LoginBlob::getDeviceName() {
   return this->name;
 }

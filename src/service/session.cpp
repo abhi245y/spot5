@@ -33,6 +33,7 @@ std::unique_ptr<Session> Session::start(const app::Config &config, const screens
     NowNote::remove(app::paths::kNowNote); // of a run that crashed; the core writes its own
     EngineConfig engine_config;
     engine_config.client_id = config.client_id;
+    engine_config.device_id = login->getDeviceId();
     engine_config.device_name = settings.device_name;
     engine_config.timezone = timezone;
     engine_config.quality = settings.quality;

@@ -419,6 +419,7 @@ class Core
     {
         service::EngineConfig config;
         config.client_id = command.value("client_id", std::string());
+        config.device_id = command.value("device_id", std::string());
         config.device_name = command.value("device_name", std::string("PS5"));
         config.timezone = command.value("timezone", std::string());
         config.quality = command.value("quality", 2);
@@ -434,10 +435,12 @@ class Core
             sink_->reload();
         auto blob = std::make_shared<cspot::LoginBlob>(config.device_name);
         blob->loadJson(command.value("login", std::string()));
+        if (!config.device_id.empty())
+            blob->setDeviceId(config.device_id);
 
         // Spot5 was opened again: the music goes on as it is.
         if (engine_ && engine_->connected() && engine_->username() == blob->username &&
-            config.device_name == device_name_)
+            config.device_name == device_name_ && config.client_id == client_id_)
         {
             hui::sys::log("[CORE] already signed in: going on");
             engine_->set_quality(config.quality);
@@ -447,6 +450,8 @@ class Core
             engine_->set_volume(volume_, phone_volume_);
             if (config.hold_ms > 0)
                 engine_->hold_first_play(config.hold_ms);
+            // Keep the app's browsing context on the core's device id and active credentials.
+            app_.send({{"credentials", engine_->credentials()}});
             publish(); // send state ahead of the login reply so app gets username/country
             return true;
         }
@@ -467,6 +472,7 @@ class Core
             return false;
         }
         device_name_ = config.device_name;
+        client_id_ = config.client_id;
         app_.send({{"credentials", engine_->credentials()}});
         // The app needs the country for Home; it comes in a packet soon after the login.
         for (const std::int64_t until = hui::sys::monotonic_us() + 5 * kSecond;
@@ -584,7 +590,7 @@ class Core
     service::CardWatch card_;
 
     bool quit_ = false;
-    std::string stage_ = "idle", error_, device_name_;
+    std::string stage_ = "idle", error_, device_name_, client_id_;
     int volume_ = 10;
     bool phone_volume_ = true;
     std::string last_state_;
