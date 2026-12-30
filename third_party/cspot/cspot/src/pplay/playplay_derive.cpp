@@ -52,6 +52,17 @@ bool initResources(const std::string& directory) {
 
   std::vector<uint8_t> initProgramData, seekProgramData;
 
+  auto clearStore = [&]() {
+    std::vector<uint8_t>().swap(r.pcodeProgram);
+    std::vector<uint8_t>().swap(r.pcodeMemory);
+    std::vector<uint8_t>().swap(r.initImageData);
+    std::vector<uint8_t>().swap(r.seekImageData);
+    std::vector<uint8_t>().swap(r.transformData);
+    r.initProgram.reset();
+    r.seekProgram.reset();
+    r.transformOk = false;
+  };
+
   if (!readFile(directory, "program.bin", r.pcodeProgram) ||
       !readFile(directory, "initial-memory.bin", r.pcodeMemory) ||
       !readFile(directory, "cipher-init-program.bin", initProgramData) ||
@@ -61,6 +72,7 @@ bool initResources(const std::string& directory) {
       !readFile(directory, "cipher-transform.bin", r.transformData)) {
     CSPOT_LOG(error, "PlayPlay resources: a file is missing under %s",
               directory.c_str());
+    clearStore();
     return false;
   }
 
@@ -69,6 +81,7 @@ bool initResources(const std::string& directory) {
   r.transformOk = decodeTransform(r.transformData, r.transform);
   if (!r.initProgram || !r.seekProgram || !r.transformOk) {
     CSPOT_LOG(error, "PlayPlay resources: a cipher VM file is malformed");
+    clearStore();
     return false;
   }
   r.ready = true;
@@ -95,6 +108,9 @@ bool deriveRecord(const uint8_t response[24], uint8_t record[kRecordSize]) {
     return false;
   }
   const int ok = clean_derive(runtime, response, 24, record);
+  if (ok != 0) {
+    CSPOT_LOG(error, "PlayPlay p-code derive failed: %s", clean_error(runtime));
+  }
   clean_close(runtime);
   return ok == 0;
 }

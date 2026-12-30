@@ -608,10 +608,13 @@ int main()
     service::NowNote::remove(kNowNote); // of a core that crashed
     bell::setDefaultLogger();
     bell::X509Bundle::init(spot5_x509_bundle, spot5_x509_bundle_size);
-    // The PlayPlay derivation resources; the payload's view of the app's
-    // asset folder is not guaranteed, so the staging copy is the fallback.
+    // The PlayPlay derivation resources; the payload runs outside the app's
+    // sandbox so /app0 is not guaranteed. Fall back to the staging copy and
+    // the standard homebrew/sandbox install paths.
     if (!pplay::initResources("/app0/assets/playplay") &&
-        !pplay::initResources("/data/spot5/playplay"))
+        !pplay::initResources("/data/spot5/playplay") &&
+        !pplay::initResources("/mnt/sandbox/PPSA99061_000/app0/assets/playplay") &&
+        !pplay::initResources("/data/homebrew/PPSA99061/assets/playplay"))
         hui::sys::log("[CORE] PlayPlay resources not found; new accounts "
                      "may not play");
     spotify.run();

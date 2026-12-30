@@ -1,19 +1,13 @@
 #include "pcode_runtime.h"
 
 #include <algorithm>
-#include <cerrno>
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
-#include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <string>
-#ifdef _WIN32
-#include <windows.h>
-#else
-#include <sys/mman.h>
-#endif
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -85,9 +79,14 @@ struct Instruction {
     std::vector<Operation> operations;
 };
 
+struct FreeDeleter {
+    void operator()(void *p) const noexcept { std::free(p); }
+};
+
 struct Range {
-    uint64_t start;
-    uint64_t end;
+    uint64_t start = 0;
+    uint64_t end = 0;
+    std::unique_ptr<uint8_t[], FreeDeleter> data;
 };
 
 struct ChainCell {
@@ -272,7 +271,6 @@ struct clean_runtime {
     std::vector<Instruction> instructions;
     std::unordered_map<uint64_t, size_t> addresses;
     std::vector<Range> ranges;
-    std::vector<Range> allocations;
     std::vector<uint8_t> entropyOverride;
     uint64_t history[32]{};
     size_t historyCount = 0;
@@ -296,59 +294,53 @@ struct clean_runtime {
     }
 
     bool map(uint64_t address, size_t size) {
-#ifdef _WIN32
-        constexpr uint64_t granularityMask = 0xffff;
-        const uint64_t reserveStart = address & ~granularityMask;
-        const uint64_t reserveEnd = (address + size + granularityMask) & ~granularityMask;
-        bool covered = false;
-        for (const Range &allocation : allocations) {
-            if (allocation.start <= reserveStart && allocation.end >= reserveEnd) {
-                covered = true;
-                break;
+        if (!size || address + size < address) {
+            return fail("invalid memory mapping at %#llx (%zu bytes)",
+                        static_cast<unsigned long long>(address), size);
+        }
+        const uint64_t end = address + size;
+        auto it = std::upper_bound(
+            ranges.begin(), ranges.end(), address,
+            [](uint64_t addr, const Range &r) { return addr < r.start; });
+        if (it != ranges.begin()) {
+            const Range &prev = *(it - 1);
+            if (address < prev.end) {
+                return fail("overlapping memory mapping at %#llx (%zu bytes)",
+                            static_cast<unsigned long long>(address), size);
             }
         }
-        if (!covered && VirtualAlloc(reinterpret_cast<LPVOID>(reserveStart), reserveEnd - reserveStart,
-                                     MEM_RESERVE, PAGE_NOACCESS) == nullptr) {
-            return fail("memory mapping at %#llx: Windows error %lu", address, static_cast<unsigned long>(GetLastError()));
+        if (it != ranges.end() && end > it->start) {
+            return fail("overlapping memory mapping at %#llx (%zu bytes)",
+                        static_cast<unsigned long long>(address), size);
         }
-        void *result = VirtualAlloc(reinterpret_cast<LPVOID>(address), size, MEM_COMMIT, PAGE_READWRITE);
-        if (result != reinterpret_cast<void *>(address)) {
-            if (!covered) VirtualFree(reinterpret_cast<LPVOID>(reserveStart), 0, MEM_RELEASE);
-            return fail("memory mapping at %#llx: Windows error %lu", address, static_cast<unsigned long>(GetLastError()));
+        std::unique_ptr<uint8_t[], FreeDeleter> buffer(
+            static_cast<uint8_t *>(std::calloc(1, size)));
+        if (!buffer) {
+            return fail("memory mapping at %#llx (%zu bytes): out of memory",
+                        static_cast<unsigned long long>(address), size);
         }
-        if (!covered) allocations.push_back({reserveStart, reserveEnd});
-#else
-        // MAP_FIXED_NOREPLACE is Linux-only; PS5's libc does not define it.
-        // The fallback overwrites whatever sits at the address, which is the
-        // runtime's own exclusive range by design; a collision that matters
-        // shows up as a failed mapping below (fail() keeps the message).
-#ifdef MAP_FIXED_NOREPLACE
-        constexpr int kFixed = MAP_FIXED_NOREPLACE;
-#else
-        constexpr int kFixed = MAP_FIXED;
-#endif
-        void *result = mmap(reinterpret_cast<void *>(address), size, PROT_READ | PROT_WRITE,
-                            MAP_PRIVATE | MAP_ANONYMOUS | kFixed, -1, 0);
-        if (result == MAP_FAILED) return fail("memory mapping at %#llx: %s", address, std::strerror(errno));
-        allocations.push_back({address, address + size});
-#endif
-        ranges.push_back({address, address + size});
+        ranges.insert(it, {address, end, std::move(buffer)});
         return true;
     }
 
     bool mapHeap(uint64_t imageCursor) {
-#ifdef _WIN32
-        void *result = VirtualAlloc(nullptr, kHeapSize, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-        if (result == nullptr) return fail("memory mapping heap: Windows error %lu", static_cast<unsigned long>(GetLastError()));
-#else
-        void *result = mmap(nullptr, kHeapSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-        if (result == MAP_FAILED) return fail("memory mapping heap: %s", std::strerror(errno));
-#endif
-        heapBase = reinterpret_cast<uintptr_t>(result);
-        heap = heapBase + (imageCursor - kImageHeap);
-        ranges.push_back({heapBase, heapBase + kHeapSize});
-        allocations.push_back({heapBase, heapBase + kHeapSize});
+        if (!map(kImageHeap, kHeapSize)) return false;
+        heapBase = kImageHeap;
+        heap = imageCursor;
         return true;
+    }
+
+    uint8_t *translate(uint64_t address, size_t size) {
+        if (!size || address + size < address) return nullptr;
+        auto it = std::upper_bound(
+            ranges.begin(), ranges.end(), address,
+            [](uint64_t addr, const Range &r) { return addr < r.start; });
+        if (it == ranges.begin()) return nullptr;
+        const Range &range = *--it;
+        if (address + size <= range.end) {
+            return range.data.get() + (address - range.start);
+        }
+        return nullptr;
     }
 
     bool loadMemory(const void *data, size_t size) {
@@ -361,9 +353,7 @@ struct clean_runtime {
         }
         const uint64_t imageCursor = heap;
         if (imageCursor < kImageHeap || imageCursor > kImageHeap + kHeapSize) return fail("invalid heap in memory image");
-        ranges.reserve(32);
-        allocations.reserve(32);
-        bool relocated = false;
+        ranges.reserve(48);
         for (uint32_t index = 0; index < count;) {
             Reader contents = reader;
             uint64_t rangeStart = 0;
@@ -372,7 +362,8 @@ struct clean_runtime {
                 Reader next = reader;
                 uint64_t address;
                 uint32_t length;
-                if (!next.get(address) || !next.get(length) || length != kPage || !next.skip(length)) {
+                if (!next.get(address) || !next.get(length) || length != kPage || address + length < address ||
+                    !next.skip(length)) {
                     return fail("truncated memory image");
                 }
                 if (rangeEnd && address != rangeEnd) break;
@@ -381,57 +372,37 @@ struct clean_runtime {
                 reader = next;
             }
             const bool imageHeap = rangeStart >= kImageHeap && rangeEnd <= kImageHeap + kHeapSize;
-            uint64_t outputStart = rangeStart;
             if (imageHeap) {
                 if (!heapBase && !mapHeap(imageCursor)) return false;
-                outputStart = heapBase + (rangeStart - kImageHeap);
-                relocated = true;
             } else if (!map(rangeStart, rangeEnd - rangeStart)) {
                 return false;
             }
             for (uint64_t address = rangeStart; address < rangeEnd; address += kPage) {
                 uint64_t storedAddress;
                 uint32_t length;
-                const uint64_t outputAddress = imageHeap ? outputStart + (address - rangeStart) : address;
-                if (!contents.get(storedAddress) || !contents.get(length) || storedAddress != address ||
-                    !contents.bytes(reinterpret_cast<void *>(outputAddress), length)) return fail("invalid memory image");
+                uint8_t *dst = translate(address, kPage);
+                if (!dst || !contents.get(storedAddress) || !contents.get(length) || storedAddress != address ||
+                    !contents.bytes(dst, length)) return fail("invalid memory image");
             }
         }
         if (reader.position() != reader.size()) return fail("unexpected bytes in memory image");
-        if (!heapBase && !mapHeap(kImageHeap)) return false;
-        if (relocated) {
-            for (const Range &range : ranges) {
-                for (uint64_t address = range.start; address + sizeof(uint64_t) <= range.end; address += sizeof(uint64_t)) {
-                    uint64_t value;
-                    std::memcpy(&value, reinterpret_cast<const void *>(address), sizeof(value));
-                    if (value < kImageHeap || value >= kImageHeap + kHeapSize) continue;
-                    value = heapBase + (value - kImageHeap);
-                    std::memcpy(reinterpret_cast<void *>(address), &value, sizeof(value));
-                }
-            }
-        }
+        if (!heapBase && !mapHeap(imageCursor)) return false;
         return true;
-    }
-
-    bool contains(uint64_t address, size_t size) const {
-        if (address + size < address) return false;
-        for (const Range &range : ranges) {
-            if (address >= range.start && address + size <= range.end) return true;
-        }
-        return false;
     }
 
     bool read(uint64_t address, void *output, size_t size) {
         if (!size) return true;
-        if (!contains(address, size)) return fail("invalid memory access at %#llx (%zu bytes), PC=%#llx", address, size, pc);
-        std::memcpy(output, reinterpret_cast<const void *>(address), size);
+        const uint8_t *src = translate(address, size);
+        if (!src) return fail("invalid memory access at %#llx (%zu bytes), PC=%#llx", address, size, pc);
+        std::memcpy(output, src, size);
         return true;
     }
 
     bool write(uint64_t address, const void *data, size_t size) {
         if (!size) return true;
-        if (!contains(address, size)) return fail("invalid memory access at %#llx (%zu bytes), PC=%#llx", address, size, pc);
-        std::memcpy(reinterpret_cast<void *>(address), data, size);
+        uint8_t *dst = translate(address, size);
+        if (!dst) return fail("invalid memory access at %#llx (%zu bytes), PC=%#llx", address, size, pc);
+        std::memcpy(dst, data, size);
         return true;
     }
 
@@ -904,26 +875,35 @@ struct clean_runtime {
 
 clean_runtime *clean_open(const void *program, size_t program_size, const void *memory, size_t memory_size,
                           char *error, size_t error_size) {
-    clean_runtime *runtime = new (std::nothrow) clean_runtime;
-    if (!runtime) {
-        std::snprintf(error, error_size, "allocating runtime");
+    try {
+        std::unique_ptr<clean_runtime> runtime(new (std::nothrow) clean_runtime);
+        if (!runtime) {
+            std::snprintf(error, error_size, "allocating runtime");
+            return nullptr;
+        }
+        if (!runtime->loadMemory(memory, memory_size) || !runtime->loadProgram(program, program_size) ||
+            !runtime->buildChainEnvironment()) {
+            std::snprintf(error, error_size, "%s", runtime->error.c_str());
+            return nullptr;
+        }
+        return runtime.release();
+    } catch (const std::bad_alloc &) {
+        std::snprintf(error, error_size, "out of memory opening runtime");
         return nullptr;
     }
-    if (!runtime->loadMemory(memory, memory_size) || !runtime->loadProgram(program, program_size) ||
-        !runtime->buildChainEnvironment()) {
-        std::snprintf(error, error_size, "%s", runtime->error.c_str());
-        clean_close(runtime);
-        return nullptr;
-    }
-    return runtime;
 }
 
 int clean_derive(clean_runtime *runtime, const void *response, size_t response_size, uint8_t result[28]) {
     if (!runtime || runtime->failed) return -1;
     if (response_size != 24) return runtime->fail("expected a 24-byte PlayPlay response"), -1;
-    if (!runtime->prepareChain(response)) return -1;
-    runtime->entropyOffset = 0;
-    return runtime->run(runtime->entryAddress, result);
+    try {
+        if (!runtime->prepareChain(response)) return -1;
+        runtime->entropyOffset = 0;
+        return runtime->run(runtime->entryAddress, result);
+    } catch (const std::bad_alloc &) {
+        runtime->fail("out of memory during derivation");
+        return -1;
+    }
 }
 
 int clean_set_entropy(clean_runtime *runtime, const void *data, size_t size) {
@@ -937,11 +917,5 @@ int clean_set_entropy(clean_runtime *runtime, const void *data, size_t size) {
 const char *clean_error(const clean_runtime *runtime) { return runtime ? runtime->error.c_str() : "no runtime"; }
 
 void clean_close(clean_runtime *runtime) {
-    if (!runtime) return;
-#ifdef _WIN32
-    for (auto it = runtime->allocations.rbegin(); it != runtime->allocations.rend(); ++it) VirtualFree(reinterpret_cast<LPVOID>(it->start), 0, MEM_RELEASE);
-#else
-    for (auto it = runtime->allocations.rbegin(); it != runtime->allocations.rend(); ++it) munmap(reinterpret_cast<void *>(it->start), it->end - it->start);
-#endif
     delete runtime;
 }
