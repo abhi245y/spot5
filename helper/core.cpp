@@ -420,6 +420,7 @@ class Core
         service::EngineConfig config;
         config.client_id = command.value("client_id", std::string());
         config.device_name = command.value("device_name", std::string("PS5"));
+        config.timezone = command.value("timezone", std::string());
         config.quality = command.value("quality", 2);
         config.volume = std::clamp(command.value("volume", 10), 0, 10);
         config.hold_ms = command.value("hold_ms", 0u);

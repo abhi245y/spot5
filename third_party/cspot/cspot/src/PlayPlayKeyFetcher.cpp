@@ -1,15 +1,20 @@
 #include "PlayPlayKeyFetcher.h"
 
-#include <cstdint>  // for uint8_t, uint64_t
-#include <cstdio>   // for snprintf
+#include <algorithm>    // for min
+#include <cstdint>      // for int64_t, uint8_t, uint64_t
+#include <cstdio>       // for snprintf, sscanf
+#include <cstring>      // for strcmp
+#include <mutex>        // for mutex, scoped_lock
 #include <string>
+#include <string_view>
 #include <vector>
 
-#include "CSpotContext.h"   // for Context, timeProvider
-#include "HTTPClient.h"     // for bell::HTTPClient
-#include "Logger.h"         // for CSPOT_LOG
-#include "TimeProvider.h"   // for getSyncedTimestamp
-#include "Utils.h"                 // for bytesToHexString
+#include "BellUtils.h"              // for BELL_SLEEP_MS
+#include "CSpotContext.h"           // for Context, timeProvider
+#include "HTTPClient.h"             // for bell::HTTPClient
+#include "Logger.h"                 // for CSPOT_LOG
+#include "TimeProvider.h"           // for getSyncedTimestamp
+#include "Utils.h"                  // for bytesToHexString
 #include "pplay/playplay_derive.h"  // p-code derivation + cipher VM
 
 using namespace cspot;
@@ -25,7 +30,16 @@ constexpr const char* kPlayPlayUrl =
 constexpr const char* kUserAgent = "Spotify/131202781 Linux/Unknown";
 constexpr const char* kAppPlatform = "Linux";
 constexpr const char* kAppVersion = "131202781";
+// No language setting in settings.json; matches the reference's "en" fallback.
 constexpr const char* kAcceptLanguage = "en";
+
+// Bounded retries on transient statuses so the queue thread is not held long.
+constexpr int kMaxRetries = 2;
+constexpr int kDefaultRetryWaitMs = 1000;
+constexpr int kMaxRetryWaitMs = 5000;
+
+// Spotify's PlayPlay rate limit is account-wide, including separate sessions.
+std::mutex gLicenseMutex;
 
 // The PlayPlay license token of that client (field 2 of the request).
 constexpr uint8_t kCurrentToken[16] = {
@@ -41,6 +55,99 @@ constexpr uint8_t kTagTimestamp = 0x30;      // field 6, varint
 constexpr int32_t kPlayPlayVersion = 5;
 constexpr int32_t kInteractivityInteractive = 1;
 constexpr int32_t kContentTypeAudioTrack = 1;
+
+bool isRetryableStatus(int status) {
+  return status == 429 || status == 500 || status == 502 || status == 503 ||
+         status == 504;
+}
+
+// Days since 1970-01-01 in the Gregorian calendar.
+int64_t daysFromCivil(int64_t year, unsigned month, unsigned day) {
+  year -= month <= 2 ? 1 : 0;
+  const int64_t era = (year >= 0 ? year : year - 399) / 400;
+  const unsigned yoe = static_cast<unsigned>(year - era * 400);
+  const unsigned mp = month > 2 ? month - 3 : month + 9;
+  const unsigned doy = (153 * mp + 2) / 5 + day - 1;
+  const unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+  return era * 146097 + static_cast<int64_t>(doe) - 719468;
+}
+
+// Parses Retry-After (integer seconds or IMF-fixdate) into milliseconds,
+// capped at kMaxRetryWaitMs; returns 0 when absent, invalid, or non-positive.
+int parseRetryAfterMs(std::string_view value, uint64_t nowSeconds) {
+  while (!value.empty() &&
+         (value.front() == ' ' || value.front() == '\t' ||
+          value.front() == '\r' || value.front() == '\n')) {
+    value.remove_prefix(1);
+  }
+  while (!value.empty() &&
+         (value.back() == ' ' || value.back() == '\t' ||
+          value.back() == '\r' || value.back() == '\n')) {
+    value.remove_suffix(1);
+  }
+  if (value.empty()) {
+    return 0;
+  }
+
+  // delay-seconds form (e.g. "3").
+  bool allDigits = true;
+  int64_t seconds = 0;
+  for (char c : value) {
+    if (c < '0' || c > '9') {
+      allDigits = false;
+      break;
+    }
+    if (seconds < kMaxRetryWaitMs / 1000) {
+      seconds = seconds * 10 + (c - '0');
+    }
+  }
+  if (allDigits) {
+    if (seconds <= 0) return 0;
+    return static_cast<int>(
+        std::min<int64_t>(seconds * 1000, kMaxRetryWaitMs));
+  }
+
+  // HTTP-date form (IMF-fixdate, e.g. "Wed, 21 Oct 2015 07:28:00 GMT").
+  std::string text(value);
+  int day = 0, year = 0, hour = 0, minute = 0, second = 0;
+  char mon[4] = {};
+  char tz[4] = {};
+  if (std::sscanf(text.c_str(), "%*[^,], %d %3s %d %d:%d:%d %3s", &day, mon,
+                  &year, &hour, &minute, &second, tz) != 7) {
+    return 0;
+  }
+  if (std::strcmp(tz, "GMT") != 0 && std::strcmp(tz, "UTC") != 0) {
+    return 0;
+  }
+  static constexpr const char* kMonths[12] = {
+      "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+      "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+  unsigned month = 0;
+  for (unsigned i = 0; i < 12; ++i) {
+    if (std::strcmp(mon, kMonths[i]) == 0) {
+      month = i + 1;
+      break;
+    }
+  }
+  if (month == 0 || year < 1970 || year > 9999 || day < 1 || day > 31 ||
+      hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 ||
+      second > 60) {
+    return 0;
+  }
+  const int64_t targetSeconds =
+      daysFromCivil(year, month, static_cast<unsigned>(day)) * 86400 +
+      static_cast<int64_t>(hour) * 3600 +
+      static_cast<int64_t>(minute) * 60 + second;
+  const int64_t now = static_cast<int64_t>(nowSeconds);
+  if (targetSeconds <= now) {
+    return 0;
+  }
+  const int64_t deltaSeconds = targetSeconds - now;
+  if (deltaSeconds >= kMaxRetryWaitMs / 1000) {
+    return kMaxRetryWaitMs;
+  }
+  return static_cast<int>(deltaSeconds * 1000);
+}
 
 void putVarint(std::vector<uint8_t>& out, uint64_t value) {
   while (value & ~static_cast<uint64_t>(0x7f)) {
@@ -128,9 +235,8 @@ std::unique_ptr<pplay::Cipher> PlayPlayKeyFetcher::fetchCipher(
     return {};
   }
 
-  const uint64_t timestampSeconds =
-      static_cast<uint64_t>(ctx->timeProvider->getSyncedTimestamp()) / 1000;
-  const std::vector<uint8_t> body = buildLicenseRequest(timestampSeconds);
+  std::scoped_lock lock(gLicenseMutex);
+
   const std::string url =
       std::string(kPlayPlayUrl) + bytesToHexString(fileId);
 
@@ -141,32 +247,64 @@ std::unique_ptr<pplay::Cipher> PlayPlayKeyFetcher::fetchCipher(
       {"User-Agent", kUserAgent},
       {"App-Platform", kAppPlatform},
       {"Spotify-App-Version", kAppVersion},
-      {"X-Client-Id", ctx->config.clientId},
-      {"Time-Zone", "UTC"},
-      {"Accept-Language", kAcceptLanguage},
-      {"Sec-Fetch-Site", "same-origin"},
-      {"Sec-Fetch-Mode", "no-cors"},
-      {"Sec-Fetch-Dest", "empty"},
-      {"Priority", "u=4, i"},
-      {"Origin", "https://spclient.wg.spotify.com"},
   };
+  if (!ctx->config.clientId.empty()) {
+    headers.push_back({"X-Client-Id", ctx->config.clientId});
+  }
+  if (!ctx->config.timeZone.empty()) {
+    headers.push_back({"Time-Zone", ctx->config.timeZone});
+  }
+  headers.push_back({"Accept-Language", kAcceptLanguage});
+  headers.push_back({"Sec-Fetch-Site", "same-origin"});
+  headers.push_back({"Sec-Fetch-Mode", "no-cors"});
+  headers.push_back({"Sec-Fetch-Dest", "empty"});
+  headers.push_back({"Priority", "u=4, i"});
+  headers.push_back({"Origin", "https://spclient.wg.spotify.com"});
 
   std::vector<uint8_t> reply;
-  try {
-    auto response = bell::HTTPClient::post(url, headers, body);
-    const int status = response->statusCode();
-    if (status != 200) {
-      // The reply text says why (stale token, wrong platform, ...).
-      auto text = response->body();
-      CSPOT_LOG(info, "PlayPlay key request failed: HTTP %d: %.*s", status,
-                static_cast<int>(std::min<std::size_t>(text.size(), 160)),
-                text.data());
+  for (int attempt = 0; attempt <= kMaxRetries; ++attempt) {
+    const uint64_t timestampSeconds =
+        static_cast<uint64_t>(ctx->timeProvider->getSyncedTimestamp()) / 1000;
+    const std::vector<uint8_t> body = buildLicenseRequest(timestampSeconds);
+
+    int status = 0;
+    int waitMs = 0;
+    bool retry = false;
+    try {
+      auto response = bell::HTTPClient::post(url, headers, body);
+      status = response->statusCode();
+      if (status == 200) {
+        reply = response->bytes();
+        break;
+      }
+      if (attempt < kMaxRetries && isRetryableStatus(status)) {
+        // bell::HTTPClient::Response::header compares against lowercase names.
+        const int retryAfterMs = parseRetryAfterMs(
+            response->header("retry-after"), timestampSeconds);
+        const int fallbackMs = kDefaultRetryWaitMs * (attempt + 1);
+        waitMs = std::min(retryAfterMs > 0 ? retryAfterMs : fallbackMs,
+                          kMaxRetryWaitMs);
+        retry = true;
+      } else {
+        // The reply text says why (stale token, wrong platform, ...).
+        auto text = response->body();
+        CSPOT_LOG(info, "PlayPlay key request failed: HTTP %d: %.*s", status,
+                  static_cast<int>(std::min<std::size_t>(text.size(), 160)),
+                  text.data());
+        return {};
+      }
+    } catch (const std::exception& e) {
+      CSPOT_LOG(error, "PlayPlay key request errored: %s", e.what());
       return {};
     }
-    reply = response->bytes();
-  } catch (const std::exception& e) {
-    CSPOT_LOG(error, "PlayPlay key request errored: %s", e.what());
-    return {};
+
+    if (retry) {
+      CSPOT_LOG(info,
+                "PlayPlay key request returned HTTP %d, retrying in %d ms "
+                "(%d/%d)",
+                status, waitMs, attempt + 1, kMaxRetries);
+      BELL_SLEEP_MS(waitMs);
+    }
   }
 
   // The derivation consumes the raw reply: field 1 (obfuscated key) and

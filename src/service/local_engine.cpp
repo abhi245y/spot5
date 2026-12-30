@@ -59,6 +59,7 @@ std::unique_ptr<LocalEngine> LocalEngine::start(const EngineConfig &config,
         engine->ctx_ = cspot::Context::createFromBlob(login);
         auto &ctx = *engine->ctx_;
         ctx.config.clientId = config.client_id;
+        ctx.config.timeZone = config.timezone;
         ctx.config.audioFormat = static_cast<AudioFormat>(std::clamp(config.quality, 0, 2));
         ctx.config.volume = 65535; // reported to the phone; applied in software
 

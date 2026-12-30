@@ -154,6 +154,7 @@ bool CoreEngine::login(const EngineConfig &config, const std::string &login, std
                     {"login", login},
                     {"client_id", config.client_id},
                     {"device_name", config.device_name},
+                    {"timezone", config.timezone},
                     {"quality", config.quality},
                     {"volume", config.volume},
                     {"phone_volume", config.phone_volume},

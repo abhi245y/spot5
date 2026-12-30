@@ -43,6 +43,7 @@ struct EngineConfig
 {
     std::string client_id;
     std::string device_name;   // the name in the phone's Connect list
+    std::string timezone;      // IANA zone name for PlayPlay; empty omits Time-Zone
     int quality = 2;           // Settings::quality
     int volume = 10;           // Settings::volume
     bool phone_volume = true;  // Settings::phone_volume

@@ -31,6 +31,7 @@ struct Context {
 
     std::string username;
     std::string countryCode;
+    std::string timeZone;  // IANA zone name (e.g. "Asia/Kolkata"); empty omits Time-Zone
   };
 
   ConfigState config;
