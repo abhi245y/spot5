@@ -8,8 +8,10 @@
 
 #include "BellLogger.h"        // for AbstractLogger
 #include "BellUtils.h"         // for BELL_SLEEP_MS
+#include "CSpotContext.h"       // for Context::session (the account type)
 #include "Logger.h"            // for CSPOT_LOG
 #include "Packet.h"            // for cspot
+#include "PrerollPlayer.h"     // for the preroll gate
 #include "TrackQueue.h"        // for CDNTrackStream, CDNTrackStream::TrackInfo
 #include "WrappedSemaphore.h"  // for WrappedSemaphore
 
@@ -60,6 +62,7 @@ TrackPlayer::TrackPlayer(std::shared_ptr<cspot::Context> ctx,
   this->failedCallback = failed;
   this->trackQueue = trackQueue;
   this->playbackSemaphore = std::make_unique<bell::WrappedSemaphore>(5);
+  this->prerollPlayer_ = std::make_shared<PrerollPlayer>(ctx);
 
   // Initialize vorbis callbacks
   vorbisFile = {};
@@ -241,6 +244,19 @@ void TrackPlayer::runTask() {
                    ? TrackFailure::Reason::DOWNLOAD
                    : track->failReason.load());
         continue;
+      }
+    }
+
+    // spot5: the free account's preroll - consume the ad before this track's
+    // audio. Runs once per fresh playback session (requestPreroll), and only
+    // for non-premium accounts; premium goes straight to the music.
+    if (prerollPending.exchange(false)) {
+      const std::string accountType = ctx->session->getAccountType();
+      if (!accountType.empty() && accountType != "premium") {
+        prerollPlayer_->consume(track->ref.context, track->ref.uri,
+                                [this]() {
+                                  return isRunning && !pendingReset;
+                                });
       }
     }
 

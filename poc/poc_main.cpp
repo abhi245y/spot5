@@ -42,6 +42,7 @@
 #include "LoginBlob.h"
 #include "PlaybackState.h"
 #include "PlayPlayKeyFetcher.h"
+#include "PrerollPlayer.h"
 #include "pplay/playplay_derive.h"
 #include "TrackQueue.h"
 #include "TrackReference.h"
@@ -297,6 +298,17 @@ int main(int argc, char** argv) {
         fire("third_quartile", ad.trackingEvents.thirdQuartile);
         fire("ended", ad.trackingEvents.ended);
         std::printf("==   pixels fired: %d ==\n", fired);
+      }
+
+      // The full preroll path through PrerollPlayer - what the player's gate
+      // calls: fetch + resolve + paced consumption + pixels + EndAd.
+      {
+        cspot::PrerollPlayer preroll(ctx);
+        const int64_t consumed =
+            preroll.consume(state.contextUri, state.currentTrackUri,
+                            []() { return true; });
+        std::printf("== preroll consumed: %lld ms ==\n",
+                    static_cast<long long>(consumed));
       }
       return res.outcome == cspot::AdFetch::Outcome::Ok && audioOk ? 0 : 2;
     }

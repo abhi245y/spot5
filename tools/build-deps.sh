@@ -139,7 +139,7 @@ bell_sources=(
 for name in AccessKeyFetcher AdFetch ApResolve AuthChallenges EventPublisher \
     LoginBlob MercurySession PlainConnection Session ShannonConnection \
     Shannon TimeProvider Utils TrackQueue TrackReference CDNAudioFile \
-    PlaybackState SpircHandler TrackPlayer PlayPlayKeyFetcher \
+    PlaybackState PrerollPlayer SpircHandler TrackPlayer PlayPlayKeyFetcher \
     pplay/pcode_runtime pplay/cvm pplay/playplay_derive; do
     bell_sources+=("$cspot/src/$name.cpp")
 done

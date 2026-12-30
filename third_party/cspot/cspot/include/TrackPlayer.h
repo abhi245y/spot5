@@ -27,6 +27,7 @@ class WrappedSemaphore;
 namespace cspot {
 class TrackProvider;
 class TrackQueue;
+class PrerollPlayer;
 struct Context;
 struct TrackReference;
 
@@ -67,6 +68,10 @@ class TrackPlayer : bell::Task {
   void stop();
   void start();
 
+  // spot5: a fresh playback session started (loadContext / Load frame); the
+  // next track's gate consumes the preroll when the account is not premium.
+  void requestPreroll() { prerollPending = true; }
+
  private:
   std::shared_ptr<cspot::Context> ctx;
   std::shared_ptr<cspot::TrackQueue> trackQueue;
@@ -101,6 +106,12 @@ class TrackPlayer : bell::Task {
   std::atomic<bool> decodedToEnd = false;
   std::atomic<size_t> pendingSeekPositionMs = 0;
   std::atomic<bool> startPaused = false;
+
+  // spot5: the free account's preroll - consumed before the first track's
+  // audio. requestPreroll() marks a fresh playback session; the gate in
+  // runTask consumes it once, and only for non-premium accounts.
+  std::atomic<bool> prerollPending{false};
+  std::shared_ptr<PrerollPlayer> prerollPlayer_;
 
   std::mutex runningMutex;
   std::mutex startMutex;

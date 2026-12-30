@@ -129,6 +129,9 @@ bool SpircHandler::loadContext(const std::string& contextUri,
 
   // Stop the current track, if any
   trackPlayer->resetState();
+  // spot5: a fresh playback session - the first track's gate consumes the
+  // preroll when the account is not premium.
+  trackPlayer->requestPreroll();
   return true;
 }
 
@@ -291,6 +294,8 @@ void SpircHandler::handleFrame(std::vector<uint8_t>& data) {
 
       // Stop the current track, if any
       trackPlayer->resetState();
+      // spot5: a fresh playback session from a remote Load frame.
+      trackPlayer->requestPreroll();
       break;
     }
     case MessageType_kMessageTypeReplace: {
