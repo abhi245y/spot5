@@ -27,7 +27,7 @@ namespace screens
 
 // The touchpad: released within kTapSeconds it is a tap; held kQuitSeconds, it quits.
 constexpr float kTapSeconds = 0.3f;
-constexpr float kQuitSeconds = 3.0f;
+constexpr float kQuitSeconds = 2.0f;
 constexpr float kHomeHoldSeconds = 0.6f; // Circle held on a page: all the way Home
 constexpr float kDrainSeconds = 0.45f; // a released ring empties this fast
 constexpr int kTabCount = 3;           // Home, Library, Search
@@ -575,27 +575,28 @@ void Shell::draw_overlays(gfx::DrawList &list, const Model &model)
         const float out =
             notice_stays_ ? 1.0f : 1.0f - tween::smoothstep((notice_age_ - (kNoticeSeconds - 0.4f)) / 0.4f);
         const float max_text_w = gfx::kVirtualWidth - 2.0f * kMargin - 64.0f;
-        const std::vector<std::string> lines =
+        std::vector<std::string> lines =
             fonts.semibold.font->wrap(notice_, 24, max_text_w);
+        const bool clipped = lines.size() > 3;
+        const std::size_t shown = std::min<std::size_t>(lines.size(), 3);
+        if (clipped)
+            lines[2] = fonts.semibold.font->fit(lines[2] + "\xE2\x80\xA6", 24, max_text_w);
         float text_w = 0.0f;
-        const std::size_t shown = std::min<std::size_t>(lines.size(), 2);
         for (std::size_t i = 0; i < shown; ++i)
             text_w = std::max(text_w, fonts.semibold.measure(lines[i], 24));
         const float w = std::min(gfx::kVirtualWidth - 2.0f * kMargin, text_w + 64.0f);
-        const float h = shown > 1 ? 88.0f : 60.0f;
+        const float h = shown == 1 ? 60.0f : 32.0f + 28.0f * static_cast<float>(shown);
         const gfx::Rect pill{kCentreX - w * 0.5f, 140 - 20.0f * (1.0f - in), w, h};
         list.push_opacity(std::min(in, out));
         list.shadow({pill.x, pill.y + 8, pill.w, pill.h}, 30, 24, Color::rgb(0x000000, 0.4f));
         list.rounded_rect(pill, 30, kNight.with_alpha(0.92f));
         list.bordered_rect(pill, 30, kClear, 1.5f, kInk.with_alpha(0.18f));
-        if (shown > 1)
+        if (shown > 0)
         {
-            ui::text(list, fonts.semibold, lines[0], kCentreX, pill.cy() - 5, 24, kInk, gfx::Align::center);
-            ui::text(list, fonts.semibold, lines[1], kCentreX, pill.cy() + 25, 24, kInk, gfx::Align::center);
-        }
-        else if (shown == 1)
-        {
-            ui::text(list, fonts.semibold, lines[0], kCentreX, pill.cy() + 9, 24, kInk, gfx::Align::center);
+            const float first_y = pill.cy() - 14.0f * static_cast<float>(shown - 1) + 9.0f;
+            for (std::size_t i = 0; i < shown; ++i)
+                ui::text(list, fonts.semibold, lines[i], kCentreX, first_y + 28.0f * static_cast<float>(i), 24,
+                         kInk, gfx::Align::center);
         }
         list.pop_opacity();
     }

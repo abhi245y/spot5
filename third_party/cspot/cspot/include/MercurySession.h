@@ -1,7 +1,8 @@
 #pragma once
 
-#include <atomic>         // for atomic
-#include <cstdint>        // for uint8_t, uint64_t, uint32_t
+#include <atomic>              // for atomic
+#include <condition_variable>  // for condition_variable
+#include <cstdint>             // for uint8_t, uint64_t, uint32_t
 #include <functional>     // for function
 #include <memory>         // for shared_ptr
 #include <mutex>          // for mutex
@@ -99,6 +100,11 @@ class MercurySession : public bell::Task, public cspot::Session {
 
   void disconnect();
 
+  // spot5: wait until runTask() holds isRunningMutex before returning, so
+  // an immediate disconnect()/teardown cannot destroy this before the
+  // detached thread starts.
+  bool startTask();
+
   void disable() { isRunning = false; }
 
   // False while the receive loop is reconnecting after a lost connection
@@ -135,6 +141,9 @@ class MercurySession : public bell::Task, public cspot::Session {
   std::string accountTypeName;
 
   std::mutex isRunningMutex, connectingMutex;
+  std::mutex startMutex;
+  std::condition_variable startCv;
+  bool taskEntered = false;
   std::atomic<bool> isRunning = false;
   std::atomic<bool> connected = false;
   std::atomic<bool> executeEstabilishedCallback = false;

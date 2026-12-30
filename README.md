@@ -118,7 +118,7 @@ Open an [issue](../../issues) and attach the log of the run with the problem, wi
 | Where | Button | Action |
 |---|---|---|
 | Anywhere | Touchpad (tap) | Open / close Settings |
-| Anywhere | Touchpad (hold 3 s) | Quit Spot5 |
+| Anywhere | Touchpad (hold 2 s) | Quit Spot5 |
 | Anywhere | L3 (press the left stick) | Play / pause |
 | Any song | Options | Song menu: song radio, go to album or artist, details |
 | Home, Library, Search | L1 / R1 | Move between Home, Your Library and Search |
@@ -166,6 +166,7 @@ Spot5 grows in small releases.
 - ✅ **v1.0.0** — first release: Home, Your Library, playlist, album and artist pages, Now Playing, Settings, sign-in from your phone, Spotify Connect.
 - ✅ **v1.1.0** — faster artwork, names in more languages, button hints.
 - ✅ **v1.2.0** — Background play with the Control Center card, sign-in with a code, Search, Lyrics, Canvas, song menu, repeat.
+- ✅ **v1.2.1** — PlayPlay audio key path for newer Premium accounts, 1440p startup fallback, Spotify display-name & PS5 console-name detection, Punjabi/Gujarati script fonts, session and log hardening.
 
 ## Releases and branches
 

@@ -1,6 +1,5 @@
 #include "playplay_derive.h"
 
-#include <cstdio>  // for snprintf
 #include <fstream>
 #include <mutex>
 
@@ -125,17 +124,6 @@ std::unique_ptr<Cipher> createCipher(const uint8_t record[kRecordSize]) {
   resources.seekImage = &r.seekImageData;
   resources.transform = r.transformOk ? &r.transform : nullptr;
   return Cipher::create(record, resources);
-}
-
-std::string recordHex(const uint8_t record[kRecordSize]) {
-  std::string out;
-  out.reserve(kRecordSize * 2);
-  char pair[3] = {0, 0, 0};
-  for (int i = 0; i < kRecordSize; i++) {
-    snprintf(pair, 3, "%02x", record[i]);
-    out += pair;
-  }
-  return out;
 }
 
 }  // namespace pplay

@@ -84,7 +84,12 @@ std::unique_ptr<LocalEngine> LocalEngine::start(const EngineConfig &config,
     // Same order as cspot's CLI: spirc, Mercury task, then the player.
     progress(Stage::starting);
     engine->handler_ = std::make_shared<cspot::SpircHandler>(engine->ctx_);
-    engine->ctx_->session->startTask();
+    if (!engine->ctx_->session->startTask())
+    {
+        engine->handler_->disconnect();
+        error = "Couldn't start the Spotify session. Restart Spot5.";
+        return nullptr;
+    }
     engine->player_ = std::make_unique<Player>(engine->handler_, std::move(sink));
     if (!engine->player_->ok())
     {

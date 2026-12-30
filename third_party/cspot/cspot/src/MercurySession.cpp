@@ -31,9 +31,28 @@ MercurySession::~MercurySession() {
   std::scoped_lock lock(this->isRunningMutex);
 }
 
+bool MercurySession::startTask() {
+  std::unique_lock lock(this->startMutex);
+  this->isRunning = true;
+  this->taskEntered = false;
+  if (!bell::Task::startTask()) {
+    this->isRunning = false;
+    return false;
+  }
+  this->startCv.wait(lock, [this]() { return this->taskEntered; });
+  return true;
+}
+
 void MercurySession::runTask() {
-  isRunning = true;
   std::scoped_lock lock(this->isRunningMutex);
+  {
+    std::scoped_lock startLock(this->startMutex);
+    this->taskEntered = true;
+  }
+  this->startCv.notify_all();
+  if (!isRunning) {
+    return;
+  }
 
   this->executeEstabilishedCallback = true;
   connected = true;  // the session authenticates before starting this task

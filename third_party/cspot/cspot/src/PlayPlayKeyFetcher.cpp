@@ -308,19 +308,11 @@ std::unique_ptr<pplay::Cipher> PlayPlayKeyFetcher::fetchCipher(
                           kMaxRetryWaitMs);
         retry = true;
       } else {
-        // The reply text says why (stale token, wrong platform, ...).
+        // spot5: log HTTP status and response size only - avoid writing raw
+        // response bytes into FTP-readable console logs.
         auto text = response->body();
-        // spot5: the body is protobuf (a bare 0803 on refusal) - log it as
-        // hex; the raw control bytes garble a text log.
-        std::string hex;
-        for (std::size_t i = 0; i < text.size() && i < 32; i++) {
-          hex += "0123456789abcdef"[static_cast<uint8_t>(text[i]) >> 4];
-          hex += "0123456789abcdef"[static_cast<uint8_t>(text[i]) & 0xf];
-        }
-        CSPOT_LOG(info, "PlayPlay key request failed: HTTP %d: %s (%.*s)",
-                  status, hex.c_str(),
-                  static_cast<int>(std::min<std::size_t>(text.size(), 160)),
-                  text.data());
+        CSPOT_LOG(info, "PlayPlay key request failed: HTTP %d (%zu bytes)",
+                  status, text.size());
         outcome = status == 403 ? Outcome::Refused : Outcome::Network;
         return {};
       }
@@ -388,7 +380,7 @@ std::unique_ptr<pplay::Cipher> PlayPlayKeyFetcher::fetchCipher(
     outcome = Outcome::Malformed;
     return {};
   }
-  CSPOT_LOG(info, "PlayPlay record: %s", pplay::recordHex(record).c_str());
+  CSPOT_LOG(info, "PlayPlay record derived");
   auto cipher = pplay::createCipher(record);
   if (!cipher) {
     CSPOT_LOG(error, "PlayPlay cipher creation failed");

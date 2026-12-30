@@ -34,10 +34,11 @@ inline void draw_top_bar(gfx::DrawList &list, const Context &context, const Mode
             list.rounded_rect({x, 106, w, 4}, 2, kInk);
         x += w + 48;
     }
-    if (!model.username.empty())
+    const std::string &account = !model.display_name.empty() ? model.display_name : model.username;
+    if (!account.empty())
     {
         list.circle(1800, 82, 24, kInk.with_alpha(0.16f));
-        ui::text(list, fonts.semibold, ui::initial(model.username), 1800, 91, 24, kInk, gfx::Align::center);
+        ui::text(list, fonts.semibold, ui::initial(account), 1800, 91, 24, kInk, gfx::Align::center);
     }
     list.pop_opacity();
 }

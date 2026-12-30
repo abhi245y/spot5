@@ -39,7 +39,7 @@ class LoginBlob {
   // learns it from Spotify's welcome. Throws if the token cannot be sent.
   void loadAccessToken(const std::string& token);
 
-  std::string buildZeroconfInfo();
+  std::string buildZeroconfInfo(const std::string& clientId = "");
   std::string getDeviceId();
   void setDeviceId(const std::string& deviceId);
   std::string getDeviceName();

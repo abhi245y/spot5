@@ -40,11 +40,13 @@ class AccessKeyFetcher {
   std::string getClientToken();
 
  private:
-  std::shared_ptr<cspot::Context> ctx;
+  // spot5: weak back-reference breaks the Context <-> AccessKeyFetcher
+  // ownership cycle created by Context::createFromBlob().
+  std::weak_ptr<cspot::Context> ctx;
 
   std::atomic<bool> keyPending = false;
   std::string accessKey;
-  long long int expiresAt;  // time to refresh, half the lifetime
+  long long int expiresAt = 0;  // time to refresh, half the lifetime
   long long int validUntil = 0;
   // spot5: no new try before this, after one that failed
   std::chrono::steady_clock::time_point retryAt{};
@@ -58,6 +60,8 @@ class AccessKeyFetcher {
   // serialized, so two threads can never mint tokens at the same time.
   std::mutex mutex;
 
-  bool updateClientToken();
+  bool isExpiredLocked(const std::shared_ptr<cspot::Context>& context) const;
+  bool updateClientTokenLocked(const std::shared_ptr<cspot::Context>& context);
+  void updateAccessKeyLocked(const std::shared_ptr<cspot::Context>& context);
 };
 }  // namespace cspot

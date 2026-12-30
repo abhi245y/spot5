@@ -51,7 +51,9 @@ struct Config
 bool load_config(Config &config, std::string &error);
 
 // Control Room's settings; defaults for anything missing or unreadable.
-screens::Settings load_settings(const std::string &path = paths::kSettings);
+// `default_device_name` is the console's own system name when available.
+screens::Settings load_settings(const std::string &path = paths::kSettings,
+                                const std::string &default_device_name = "PS5");
 // Written to a temporary file and renamed, so a crash never leaves half a file.
 bool save_settings(const screens::Settings &settings);
 

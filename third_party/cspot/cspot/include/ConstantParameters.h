@@ -30,15 +30,17 @@ constexpr const char* const linuxHardware = "x86_64";
 constexpr const char* const informationString = "Spotify 1.3.12";
 constexpr const char* const versionString = "Spotify 1.3.12.2781";
 
-// Zeroconf + SPIRC identity. protocolVersion stays "2.7.1" for both zeroconf
-// getInfo (matches go-librespot) and legacy Mercury SPIRC (go-librespot's
-// "3.2.6" is for the newer dealer ConnectState protocol). swVersion aligns
-// with the claimed client version. brandName and deviceType drop "cspot" and
-// SPEAKER in favor of the claimed desktop client; the user-visible device name
-// still comes from settings.device_name (default "PS5").
+// Zeroconf + SPIRC identity. protocolVersion stays "2.7.1" for legacy Mercury
+// SPIRC (go-librespot's "3.2.6" is for the newer dealer ConnectState protocol),
+// while zeroconfProtocolVersion matches librespot / go-librespot's getInfo
+// ("2.9.0") so modern Spotify mobile apps mint login5-compatible credentials.
+// swVersion aligns with the claimed client version. brandName and deviceType
+// drop "cspot" and SPEAKER in favor of the claimed desktop client; the
+// user-visible device name still comes from settings.device_name (default "PS5").
 constexpr const char* const brandName = "Spotify";
 constexpr const char* const deviceType = "COMPUTER";
 constexpr const char* const protocolVersion = "2.7.1";
+constexpr const char* const zeroconfProtocolVersion = "2.9.0";
 constexpr const char* const defaultDeviceName = "Spot5";
 constexpr const char* const swVersion = "1.3.12.2781";
 

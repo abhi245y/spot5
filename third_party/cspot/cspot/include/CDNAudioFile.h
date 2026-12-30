@@ -29,10 +29,14 @@ class CDNAudioFile {
 
  public:
   // spot5: `cipher` (the PlayPlay derivation) replaces the 16-byte AES key
-  // when present; the legacy AES-128-CTR path runs without it.
+  // when present; the legacy AES-128-CTR path runs without it. Two overloads
+  // keep callers with only the forward declaration of pplay::Cipher from
+  // instantiating unique_ptr's deleter for a defaulted argument.
+  CDNAudioFile(const std::vector<std::string>& cdnUrls,
+               const std::vector<uint8_t>& audioKey);
   CDNAudioFile(const std::vector<std::string>& cdnUrls,
                const std::vector<uint8_t>& audioKey,
-               std::unique_ptr<pplay::Cipher> cipher = nullptr);
+               std::unique_ptr<pplay::Cipher> cipher);
 
   // Out of line: the unique_ptr member needs the complete pplay::Cipher,
   // and some includers of this header only have the forward declaration.

@@ -232,7 +232,7 @@ void LoginBlob::loadZeroconfQuery(
   this->loadZeroconf(blobBytes, secretKey, deviceId, username);
 }
 
-std::string LoginBlob::buildZeroconfInfo() {
+std::string LoginBlob::buildZeroconfInfo(const std::string& clientId) {
   // Encode publicKey into base64
 
   auto encodedKey = crypto->base64Encode(crypto->publicKey);
@@ -240,7 +240,8 @@ std::string LoginBlob::buildZeroconfInfo() {
   cJSON* json_obj = cJSON_CreateObject();
   cJSON_AddNumberToObject(json_obj, "status", 101);
   cJSON_AddStringToObject(json_obj, "statusString", "OK");
-  cJSON_AddStringToObject(json_obj, "version", cspot::protocolVersion);
+  cJSON_AddNumberToObject(json_obj, "spotifyError", 0);
+  cJSON_AddStringToObject(json_obj, "version", cspot::zeroconfProtocolVersion);
   cJSON_AddStringToObject(json_obj, "libraryVersion", cspot::swVersion);
   cJSON_AddStringToObject(json_obj, "accountReq", "PREMIUM");
   // modelDisplayName and remoteName remain the user-visible device name
@@ -251,10 +252,15 @@ std::string LoginBlob::buildZeroconfInfo() {
   cJSON_AddStringToObject(json_obj, "availability", this->username.c_str());
   cJSON_AddNumberToObject(json_obj, "productID", 0);
   cJSON_AddStringToObject(json_obj, "tokenType", "default");
+  if (!clientId.empty()) {
+    cJSON_AddStringToObject(json_obj, "clientID", clientId.c_str());
+  }
   cJSON_AddStringToObject(json_obj, "groupStatus", "NONE");
-  cJSON_AddStringToObject(json_obj, "resolverVersion", "0");
-  cJSON_AddStringToObject(json_obj, "scope",
-                          "streaming,client-authorization-universal");
+  cJSON_AddStringToObject(json_obj, "resolverVersion", "1");
+  cJSON_AddStringToObject(json_obj, "scope", "streaming");
+  cJSON_AddNumberToObject(json_obj, "supported_capabilities", 1);
+  cJSON_AddItemToObject(json_obj, "supported_drm_media_formats",
+                        cJSON_CreateArray());
   cJSON_AddStringToObject(json_obj, "activeUser", "");
   cJSON_AddStringToObject(json_obj, "deviceID", deviceId.c_str());
   cJSON_AddStringToObject(json_obj, "remoteName", name.c_str());
@@ -271,7 +277,7 @@ std::string LoginBlob::buildZeroconfInfo() {
   nlohmann::json obj;
   obj["status"] = 101;
   obj["statusString"] = "OK";
-  obj["version"] = cspot::protocolVersion;
+  obj["version"] = cspot::zeroconfProtocolVersion;
   obj["spotifyError"] = 0;
   obj["libraryVersion"] = cspot::swVersion;
   obj["accountReq"] = "PREMIUM";
@@ -283,9 +289,14 @@ std::string LoginBlob::buildZeroconfInfo() {
   obj["availability"] = this->username;
   obj["productID"] = 0;
   obj["tokenType"] = "default";
+  if (!clientId.empty()) {
+    obj["clientID"] = clientId;
+  }
   obj["groupStatus"] = "NONE";
-  obj["resolverVersion"] = "0";
-  obj["scope"] = "streaming,client-authorization-universal";
+  obj["resolverVersion"] = "1";
+  obj["scope"] = "streaming";
+  obj["supported_capabilities"] = 1;
+  obj["supported_drm_media_formats"] = nlohmann::json::array();
   obj["activeUser"] = "";
   obj["deviceID"] = deviceId;
   obj["remoteName"] = name;

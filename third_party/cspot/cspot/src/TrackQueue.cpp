@@ -522,12 +522,25 @@ TrackQueue::TrackQueue(std::shared_ptr<cspot::Context> ctx,
   pbTrack = Track_init_zero;
   pbEpisode = Episode_init_zero;
 
-  // Start the task
-  startTask();
-
-  // spot5: telemetry publishes on its own thread (see telemetryTask)
+  // spot5: telemetry publishes on its own thread (see telemetryTask). Start it
+  // before the detached queue worker so a std::thread failure cannot leave a
+  // detached worker running against destroyed members.
   telemetryRunning = true;
   telemetryThread = std::thread(&TrackQueue::telemetryTask, this);
+
+  // Start the task and wait until runTask() holds runningMutex so an immediate
+  // teardown cannot destroy TrackQueue before the detached worker enters it.
+  {
+    std::unique_lock startLock(startMutex);
+    isRunning = true;
+    taskEntered = false;
+    if (startTask()) {
+      startCv.wait(startLock, [this]() { return taskEntered; });
+    } else {
+      isRunning = false;
+      CSPOT_LOG(error, "Failed to start TrackQueue task");
+    }
+  }
 };
 
 TrackQueue::~TrackQueue() {
@@ -538,7 +551,9 @@ TrackQueue::~TrackQueue() {
   // in-flight publish, the event is fire-and-forget.
   telemetryRunning = false;
   telemetrySemaphore->give();
-  telemetryThread.join();
+  if (telemetryThread.joinable()) {
+    telemetryThread.join();
+  }
 
   std::scoped_lock lock(tracksMutex);
 
@@ -558,9 +573,15 @@ TrackInfo TrackQueue::getTrackInfo(std::string_view identifier) {
 }
 
 void TrackQueue::runTask() {
-  isRunning = true;
-
   std::scoped_lock lock(runningMutex);
+  {
+    std::scoped_lock startLock(startMutex);
+    taskEntered = true;
+  }
+  startCv.notify_all();
+  if (!isRunning) {
+    return;
+  }
 
   std::deque<std::shared_ptr<QueuedTrack>> trackQueue;
 
@@ -596,8 +617,7 @@ void TrackQueue::runTask() {
 }
 
 void TrackQueue::stopTask() {
-  if (isRunning) {
-    isRunning = false;
+  if (isRunning.exchange(false)) {
     processSemaphore->give();
     std::scoped_lock lock(runningMutex);
   }
@@ -724,7 +744,7 @@ void TrackQueue::processTrack(std::shared_ptr<QueuedTrack> track) {
             // spot5: wake the retry sleeps on shutdown. An abandoned track
             // keeps loading (a later replay then finds it READY), so
             // abandonment alone does not cancel the fetch.
-            [this]() { return isRunning; });
+            [this]() { return isRunning.load(); });
         if (cipher) {
           CSPOT_LOG(info, "PlayPlay cipher for %s", track->identifier.c_str());
           track->setPlayPlayCipher(std::move(cipher));
@@ -752,7 +772,13 @@ void TrackQueue::processTrack(std::shared_ptr<QueuedTrack> track) {
       if (playPlayTriedThisTrack && !allowLegacy) {
         CSPOT_LOG(error, "PlayPlay unavailable for %s, skipping",
                   track->identifier.c_str());
-        track->failReason = TrackFailure::Reason::KEY_REFUSED;
+        // spot5: only an explicit 403 refusal is a Spotify refusal; network or
+        // malformed license replies map to a download failure.
+        track->failReason =
+            playPlayKeyFetcher->lastOutcome() ==
+                    PlayPlayKeyFetcher::Outcome::Refused
+                ? TrackFailure::Reason::KEY_REFUSED
+                : TrackFailure::Reason::DOWNLOAD;
         track->state = QueuedTrack::State::FAILED;
         track->loadedSemaphore->give();
         break;

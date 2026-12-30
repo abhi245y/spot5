@@ -45,9 +45,23 @@ bool load_config(Config &config, std::string &error)
     return true;
 }
 
-screens::Settings load_settings(const std::string &path)
+screens::Settings load_settings(const std::string &path, const std::string &default_device_name)
 {
+    // mDNS service instance labels are capped at 63 UTF-8 bytes (RFC 1035 / mdnssvc).
+    auto cap_device_name = [](std::string value) {
+        if (value.size() > 63)
+        {
+            std::size_t cut = 63;
+            while (cut > 0 && (static_cast<unsigned char>(value[cut]) & 0xC0) == 0x80)
+                --cut;
+            value.resize(cut);
+        }
+        return value;
+    };
+    const std::string capped_default = cap_device_name(default_device_name);
+    const std::string fallback_name = !capped_default.empty() ? capped_default : "PS5";
     screens::Settings settings;
+    settings.device_name = fallback_name;
     auto json = nlohmann::json::parse(read_file(path), nullptr, false);
     if (json.is_discarded() || !json.is_object())
         return settings;
@@ -73,15 +87,26 @@ screens::Settings load_settings(const std::string &path)
     read("canvas", settings.canvas);
     read("share", settings.share);
     read("repeat", settings.repeat);
-    read("device_name", settings.device_name);
+    std::string saved_name;
+    read("device_name", saved_name);
+    const bool has_custom_flag = json.contains("device_name_custom") && json["device_name_custom"].is_boolean();
+    if (has_custom_flag)
+        settings.device_name_custom = json["device_name_custom"].get<bool>();
+    else if (!saved_name.empty() && saved_name.size() <= 63 && saved_name != "PS5")
+        settings.device_name_custom = true; // legacy settings.json with a user-chosen name
+    if (settings.device_name_custom && !saved_name.empty() && saved_name.size() <= 63)
+        settings.device_name = std::move(saved_name);
+    else
+    {
+        settings.device_name = fallback_name;
+        settings.device_name_custom = false;
+    }
     read("reduced_motion", settings.reduced_motion);
     read("resolution", settings.resolution);
     read("timezone", settings.timezone);
     read("song_menu", settings.song_menu);
     settings.quality = std::clamp(settings.quality, 0, 2);
     settings.volume = std::clamp(settings.volume, 0, 10);
-    if (settings.device_name.empty() || settings.device_name.size() > 64)
-        settings.device_name = "PS5";
     settings.resolution = std::clamp(settings.resolution, 0, 2);
     if (settings.timezone.size() > 64)
         settings.timezone.clear(); // not a zone name: back to Automatic
@@ -101,6 +126,7 @@ bool save_settings(const screens::Settings &settings)
                                  {"share", settings.share},
                                  {"repeat", settings.repeat},
                                  {"device_name", settings.device_name},
+                                 {"device_name_custom", settings.device_name_custom},
                                  {"reduced_motion", settings.reduced_motion},
                                  {"resolution", settings.resolution},
                                  {"timezone", settings.timezone},

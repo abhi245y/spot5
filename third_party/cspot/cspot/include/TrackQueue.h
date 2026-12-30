@@ -2,6 +2,7 @@
 
 #include <stddef.h>  // for size_t
 #include <atomic>
+#include <condition_variable>
 #include <deque>
 #include <functional>
 #include <mutex>
@@ -243,7 +244,10 @@ class TrackQueue : public bell::Task {
   std::weak_ptr<QueuedTrack> consumed;  // spot5: the decoder took it last
   bool consumedSequential = false;      // spot5: true on next-track advance
 
-  bool isRunning = false;
+  std::atomic<bool> isRunning = false;
+  std::mutex startMutex;
+  std::condition_variable startCv;
+  bool taskEntered = false;
 
   void processTrack(std::shared_ptr<QueuedTrack> track);
   void enqueueTelemetryUnlocked(const std::shared_ptr<QueuedTrack>& track,

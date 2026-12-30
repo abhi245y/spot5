@@ -246,6 +246,7 @@ struct Settings
     bool canvas = false;          // Spotify's moving cover in the cover's place, where a song has one
     bool share = false;           // the playing song as a note for other homebrew (service/now_note.hpp)
     std::string device_name = "PS5";
+    bool device_name_custom = false; // true when the user renamed it in Settings (else tracks the console name)
     bool reduced_motion = false;
     int resolution = 2;           // 0: 1080p, 1: 1440p, 2: 4K (the display opens at it on launch)
     std::string timezone;         // IANA name for Home; empty: Automatic (the console's offset)
@@ -277,6 +278,7 @@ struct Model
     std::string message; // why: Error/Reconnecting
     std::string device_name = "PS5";
     std::string username; // the signed-in Spotify account
+    std::string display_name; // human-readable Spotify profile name, when fetched
     SignIn sign_in;
     About about;
 

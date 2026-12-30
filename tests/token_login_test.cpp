@@ -250,5 +250,17 @@ int main()
     handoff.setDeviceId(std::string(sizeof(SystemInfo::device_id), 'b'));
     assert(handoff.getDeviceId() == explicit_id);
 
+    // Zeroconf getInfo advertises the clientID and modern protocol fields so
+    // phone pairing produces credentials login5 accepts.
+    const auto zc = nlohmann::json::parse(handoff.buildZeroconfInfo("65b708073fc0480ea92a077233ca87bd"));
+    assert(zc["status"] == 101 && zc["spotifyError"] == 0);
+    assert(zc["version"] == "2.9.0" && zc["resolverVersion"] == "1");
+    assert(zc["scope"] == "streaming" && zc["supported_capabilities"] == 1);
+    assert(zc["supported_drm_media_formats"].is_array() && zc["supported_drm_media_formats"].empty());
+    assert(zc["clientID"] == "65b708073fc0480ea92a077233ca87bd");
+    assert(zc["deviceID"] == explicit_id && zc["remoteName"] == "OtherName");
+    const auto zc_no_id = nlohmann::json::parse(handoff.buildZeroconfInfo());
+    assert(!zc_no_id.contains("clientID"));
+
     std::puts("token login: ok");
 }

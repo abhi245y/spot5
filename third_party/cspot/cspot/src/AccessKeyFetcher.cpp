@@ -141,31 +141,14 @@ static std::vector<uint8_t> postProtobuf(
     auto response = bell::HTTPClient::post(url, headers, body);
     if (response->statusCode() != 200) {
       auto text = response->body();
-      CSPOT_LOG(error, "POST %s -> HTTP %d: %.*s", url.c_str(),
-                response->statusCode(),
-                static_cast<int>(std::min<std::size_t>(text.size(), 200)),
-                text.data());
+      CSPOT_LOG(error, "POST %s -> HTTP %d (%zu bytes)", url.c_str(),
+                response->statusCode(), text.size());
     }
-    {
-      // spot5: truncate - the login5 body carries the stored credentials
-      // (authData) and these lines land in the persistent logs (the console
-      // serves them over anonymous FTP). The first 64 bytes cover client_info
-      // (client id + device id), which is what wire checks need; the rest
-      // shows only the body length.
-      constexpr std::size_t kLoggedBodyBytes = 64;
-      std::string hex;
-      for (std::size_t i = 0;
-           i < body.size() && i < kLoggedBodyBytes; i++) {
-        hex += "0123456789abcdef"[body[i] >> 4];
-        hex += "0123456789abcdef"[body[i] & 15];
-      }
-      if (body.size() > kLoggedBodyBytes) {
-        hex += "...(+" + std::to_string(body.size() - kLoggedBodyBytes) +
-               " bytes)";
-      }
-      CSPOT_LOG(debug, "POST %s body %d bytes: %s", url.c_str(),
-                (int)body.size(), hex.c_str());
-    }
+    // spot5: log request length only - the login5 body carries stored
+    // credentials (authData) and persistent console logs are readable over
+    // anonymous FTP, so raw request bytes must not be written here.
+    CSPOT_LOG(debug, "POST %s (%d bytes)", url.c_str(),
+              static_cast<int>(body.size()));
     return response->bytes();
   } catch (const std::exception& e) {
     // spot5: this runs on the queue's thread, where it would end the app
@@ -177,21 +160,36 @@ static std::vector<uint8_t> postProtobuf(
 AccessKeyFetcher::AccessKeyFetcher(std::shared_ptr<cspot::Context> ctx)
     : ctx(ctx) {}
 
-bool AccessKeyFetcher::isExpired() {
+bool AccessKeyFetcher::isExpiredLocked(
+    const std::shared_ptr<cspot::Context>& context) const {
   if (accessKey.empty()) {
     return true;
   }
 
-  if (ctx->timeProvider->getSyncedTimestamp() > expiresAt) {
+  if (context->timeProvider->getSyncedTimestamp() > expiresAt) {
     return true;
   }
 
   return false;
 }
 
-std::string AccessKeyFetcher::getAccessKey() {
+bool AccessKeyFetcher::isExpired() {
+  // Lock ctx before mutex so ~Context() can never run while mutex is held.
+  auto context = ctx.lock();
+  if (!context) {
+    return true;
+  }
   std::scoped_lock lock(mutex);
-  if (!isExpired()) {
+  return isExpiredLocked(context);
+}
+
+std::string AccessKeyFetcher::getAccessKey() {
+  auto context = ctx.lock();
+  if (!context) {
+    return {};
+  }
+  std::scoped_lock lock(mutex);
+  if (!isExpiredLocked(context)) {
     return accessKey;
   }
 
@@ -199,13 +197,13 @@ std::string AccessKeyFetcher::getAccessKey() {
   // while it is unreachable or refuses
   const auto now = std::chrono::steady_clock::now();
   if (now >= retryAt) {
-    updateAccessKey();
+    updateAccessKeyLocked(context);
     retryAt = std::chrono::steady_clock::now() + std::chrono::seconds(5);
   }
 
   // spot5: Spotify refuses an old key, and the track would count as failed;
   // without a key the queue waits
-  if (ctx->timeProvider->getSyncedTimestamp() > validUntil) {
+  if (context->timeProvider->getSyncedTimestamp() > validUntil) {
     return {};
   }
   return accessKey;
@@ -217,13 +215,18 @@ std::string AccessKeyFetcher::getAccessKey() {
  * if the server sends one.
  */
 std::string AccessKeyFetcher::getClientToken() {
+  auto context = ctx.lock();
+  if (!context) {
+    return {};
+  }
   std::scoped_lock lock(mutex);
-  return updateClientToken() ? clientToken : std::string();
+  return updateClientTokenLocked(context) ? clientToken : std::string();
 }
 
-bool AccessKeyFetcher::updateClientToken() {
+bool AccessKeyFetcher::updateClientTokenLocked(
+    const std::shared_ptr<cspot::Context>& context) {
   if (!clientToken.empty() &&
-      ctx->timeProvider->getSyncedTimestamp() < clientTokenExpiresAt) {
+      context->timeProvider->getSyncedTimestamp() < clientTokenExpiresAt) {
     return true;
   }
 
@@ -238,11 +241,11 @@ bool AccessKeyFetcher::updateClientToken() {
   copyString(data.client_version, sizeof(data.client_version),
              cspot::clientVersion);
   data.has_client_id = true;
-  copyString(data.client_id, sizeof(data.client_id), ctx->config.clientId);
+  copyString(data.client_id, sizeof(data.client_id), context->config.clientId);
   data.which_data = ClientDataRequest_connectivity_sdk_data_tag;
   auto& sdk = data.data.connectivity_sdk_data;
   sdk.has_device_id = true;
-  copyString(sdk.device_id, sizeof(sdk.device_id), ctx->config.deviceId);
+  copyString(sdk.device_id, sizeof(sdk.device_id), context->config.deviceId);
   sdk.has_platform_specific_data = true;
   sdk.platform_specific_data.which_data =
       PlatformSpecificData_desktop_linux_tag;
@@ -281,7 +284,7 @@ bool AccessKeyFetcher::updateClientToken() {
                           ? granted.expires_after_seconds
                           : 3600;
       clientTokenExpiresAt =
-          ctx->timeProvider->getSyncedTimestamp() + expiresIn * 1000LL;
+          context->timeProvider->getSyncedTimestamp() + expiresIn * 1000LL;
       CSPOT_LOG(info, "Client token fetched");
       pb_release(ClientTokenResponse_fields, &response);
       return true;
@@ -346,6 +349,16 @@ bool AccessKeyFetcher::updateClientToken() {
  * ctx->config.clientId must be the client id the credentials belong to.
  */
 void AccessKeyFetcher::updateAccessKey() {
+  auto context = ctx.lock();
+  if (!context) {
+    return;
+  }
+  std::scoped_lock lock(mutex);
+  updateAccessKeyLocked(context);
+}
+
+void AccessKeyFetcher::updateAccessKeyLocked(
+    const std::shared_ptr<cspot::Context>& context) {
   if (keyPending) {
     // Already pending refresh request
     return;
@@ -356,7 +369,7 @@ void AccessKeyFetcher::updateAccessKey() {
 
   static const char* URL = "https://login5.spotify.com/v3/login";
 
-  if (!updateClientToken()) {
+  if (!updateClientTokenLocked(context)) {
     // Not fatal: some client ids (the console's, for one) are not in the
     // client-token registry; login5 accepts the request without the header.
     CSPOT_LOG(info, "Client token unavailable, logging in without one");
@@ -365,25 +378,26 @@ void AccessKeyFetcher::updateAccessKey() {
   Login5Request request = Login5Request_init_zero;
   request.has_client_info = true;
   copyString(request.client_info.client_id,
-             sizeof(request.client_info.client_id), ctx->config.clientId);
+             sizeof(request.client_info.client_id), context->config.clientId);
   request.client_info.has_client_id = true;
   copyString(request.client_info.device_id,
-             sizeof(request.client_info.device_id), ctx->config.deviceId);
+             sizeof(request.client_info.device_id), context->config.deviceId);
   request.client_info.has_device_id = true;
   request.which_login_method = Login5Request_stored_credential_tag;
   auto& stored = request.login_method.stored_credential;
   stored.has_username = true;
-  copyString(stored.username, sizeof(stored.username), ctx->config.username);
-  if (ctx->config.authData.size() > sizeof(stored.data.bytes)) {
+  copyString(stored.username, sizeof(stored.username),
+             context->config.username);
+  if (context->config.authData.size() > sizeof(stored.data.bytes)) {
     CSPOT_LOG(error, "Stored credentials too large (%d bytes)",
-              (int)ctx->config.authData.size());
+              (int)context->config.authData.size());
     keyPending = false;
     return;
   }
   stored.has_data = true;
-  stored.data.size = ctx->config.authData.size();
-  memcpy(stored.data.bytes, ctx->config.authData.data(),
-         ctx->config.authData.size());
+  stored.data.size = context->config.authData.size();
+  memcpy(stored.data.bytes, context->config.authData.data(),
+         context->config.authData.size());
 
   // Holds the previous response while `request` borrows its login_context
   Login5Response previous = Login5Response_init_zero;
@@ -412,7 +426,7 @@ void AccessKeyFetcher::updateAccessKey() {
                           : 3600;
       // Refresh at half the lifetime
       expiresAt =
-          ctx->timeProvider->getSyncedTimestamp() + expiresIn * 1000LL / 2;
+          context->timeProvider->getSyncedTimestamp() + expiresIn * 1000LL / 2;
       validUntil = expiresAt + expiresIn * 1000LL / 2;
       CSPOT_LOG(info, "Access token sucessfully fetched");
       success = true;

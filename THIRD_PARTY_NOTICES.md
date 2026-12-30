@@ -113,7 +113,7 @@ included.
 | DejaVu Sans Mono | (c) 2003 Bitstream, Inc.; DejaVu changes are public domain | Bitstream Vera licence (`assets/fonts/DejaVu-LICENSE.txt`) |
 | Press Start 2P | (c) 2012 The Press Start 2P Project Authors | SIL Open Font License 1.1 (`assets/fonts/PressStart2P-LICENSE.txt`) |
 | Noto Sans Malayalam | (c) 2022 The Noto Project Authors | SIL Open Font License 1.1 (`assets/fonts/Noto-LICENSE.txt`) |
-| Noto Sans Devanagari, Tamil, Telugu, Kannada, Bengali | (c) The Noto Project Authors | SIL Open Font License 1.1 (`assets/fonts/NotoSansIndic-LICENSE.txt`) |
+| Noto Sans Devanagari, Gurmukhi, Gujarati, Tamil, Telugu, Kannada, Bengali | (c) The Noto Project Authors | SIL Open Font License 1.1 (`assets/fonts/NotoSansIndic-LICENSE.txt`) |
 | Noto Sans Arabic, Hebrew (cut to Regular weight) | (c) The Noto Project Authors | SIL Open Font License 1.1 (`assets/fonts/NotoSansScripts-LICENSE.txt`) |
 | Patrick Hand | (c) 2010-2012 Patrick Wagesreiter | SIL Open Font License 1.1 (`assets/fonts/PatrickHand-LICENSE.txt`) |
 

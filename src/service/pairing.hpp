@@ -35,9 +35,10 @@ bool send_payload(const char *path, std::string &error);
 class Pairing
 {
   public:
-    // Starts advertising as `device_name`. Returns nullptr and sets `error`
-    // (a message for the user) if the helper cannot start.
-    static std::unique_ptr<Pairing> start(const std::string &device_name, std::string &error);
+    // Starts advertising as `device_name` for `client_id`. Returns nullptr and
+    // sets `error` (a message for the user) if the helper cannot start.
+    static std::unique_ptr<Pairing> start(const std::string &device_name, const std::string &client_id,
+                                          std::string &error);
 
     // Stops the helper (advertising and the web server).
     ~Pairing();

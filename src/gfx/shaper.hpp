@@ -23,9 +23,10 @@ class GlBatch;
 // Korean. A title cannot list that folder, so they are named (names and order as
 // the Dcord app reads them, seen on firmware 13.00).
 inline constexpr const char *kShippedFaces[] = {
-    "NotoSansMalayalam-Regular.ttf", "NotoSansDevanagari-VF.ttf", "NotoSansTamil-VF.ttf",
-    "NotoSansKannada-VF.ttf",        "NotoSansTelugu-VF.ttf",     "NotoSansBengali-VF.ttf",
-    "NotoSansArabic-Regular.ttf",    "NotoSansHebrew-Regular.ttf"};
+    "NotoSansMalayalam-Regular.ttf", "NotoSansDevanagari-VF.ttf",    "NotoSansGurmukhi-Regular.ttf",
+    "NotoSansGujarati-Regular.ttf",  "NotoSansTamil-VF.ttf",         "NotoSansKannada-VF.ttf",
+    "NotoSansTelugu-VF.ttf",         "NotoSansBengali-VF.ttf",       "NotoSansArabic-Regular.ttf",
+    "NotoSansHebrew-Regular.ttf"};
 inline constexpr const char *kConsoleFaces[] = {"SSTThai-Roman.otf", "SSTJpPro-Regular.otf",
                                                 "DFHEI5-SONY.ttf", "YoonGothicProSIE760.otf"};
 

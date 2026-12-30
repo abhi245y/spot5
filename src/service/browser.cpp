@@ -20,11 +20,13 @@
 #include "CSpotContext.h"
 #include "ConstantParameters.h"
 #include "HTTPClient.h"
+#include "URLParser.h"
 #include "app/config.hpp"
 #include "nlohmann/json.hpp"
 #include "service/library.hpp"
 #include "service/protobuf.hpp"
 #include "service/reply_json.hpp"
+#include "service/text.hpp"
 #include "platform/ps5/system.hpp"
 
 namespace service
@@ -45,9 +47,10 @@ std::int64_t now_ms()
 
 // One authorised spclient call. Status 0 means it never got an answer.
 Reply call(cspot::AccessKeyFetcher &keys, const std::string &path, const char *accept,
-           const std::string *post_body = nullptr)
+           const std::string *post_body = nullptr, const char *log_label = nullptr)
 {
     Reply reply;
+    const std::string label = log_label ? std::string(log_label) : path.substr(0, path.find('?'));
     try
     {
         const std::string token = keys.getAccessKey();
@@ -80,10 +83,10 @@ Reply call(cspot::AccessKeyFetcher &keys, const std::string &path, const char *a
     }
     catch (const std::exception &e)
     {
-        hui::sys::log("[HOME] %s: %s", path.substr(0, path.find('?')).c_str(), e.what());
+        hui::sys::log("[HOME] %s: %s", label.c_str(), e.what());
     }
     if (reply.status != 200)
-        hui::sys::log("[HOME] %s -> HTTP %d", path.substr(0, path.find('?')).c_str(), reply.status);
+        hui::sys::log("[HOME] %s -> HTTP %d", label.c_str(), reply.status);
     return reply;
 }
 
@@ -309,6 +312,19 @@ void Browser::allow_lyrics(bool on)
     lyrics_allowed_ = on;
 }
 
+void Browser::refresh_profile(const std::string &username)
+{
+    if (username.empty())
+        return;
+    Job job;
+    job.kind = Job::Kind::profile;
+    job.uri = username;
+    std::scoped_lock guard(lock_);
+    std::erase_if(jobs_, [](const Job &queued) { return queued.kind == Job::Kind::profile; });
+    jobs_.push_back(std::move(job));
+    wake_.notify_all();
+}
+
 void Browser::search(const std::string &query)
 {
     Job job;
@@ -435,6 +451,12 @@ std::string Browser::take_notice()
     return std::exchange(notice_, std::string());
 }
 
+std::optional<ProfileName> Browser::take_display_name()
+{
+    std::scoped_lock guard(lock_);
+    return std::exchange(display_name_, std::nullopt);
+}
+
 std::shared_ptr<const screens::Library> Browser::take_library()
 {
     std::scoped_lock guard(lock_);
@@ -498,8 +520,9 @@ std::optional<Resolved> Browser::take_resolved()
 bool Browser::busy()
 {
     std::scoped_lock guard(lock_);
-    return working_ || std::any_of(jobs_.begin(), jobs_.end(),
-                                   [](const Job &job) { return job.kind != Job::Kind::search; });
+    return working_ || std::any_of(jobs_.begin(), jobs_.end(), [](const Job &job) {
+               return job.kind != Job::Kind::search && job.kind != Job::Kind::profile;
+           });
 }
 
 std::int64_t Browser::fetched_ms()
@@ -526,7 +549,7 @@ void Browser::run()
                 return;
             job = std::move(jobs_.front());
             jobs_.pop_front();
-            working_ = job.kind != Job::Kind::search; // busy() leaves searches out
+            working_ = job.kind != Job::Kind::search && job.kind != Job::Kind::profile; // busy() leaves searches/profile out
         }
         work(std::move(job));
         std::scoped_lock guard(lock_);
@@ -602,6 +625,9 @@ void Browser::work(Job job)
             break;
         case Job::Kind::search:
             fetch_search(job.uri);
+            break;
+        case Job::Kind::profile:
+            fetch_profile(job.uri);
             break;
         }
     }
@@ -1047,6 +1073,85 @@ Resolved Browser::fetch_tracks(const screens::PlayRequest &request)
     hui::sys::log("[HOME] resolved %s: %zu tracks%s", resolved.context_uri.c_str(),
                   resolved.tracks.size(), resolved.shuffle ? " (shuffled)" : "");
     return resolved;
+}
+
+void Browser::fetch_profile(const std::string &username)
+{
+    auto clean_name = [](std::string raw) {
+        for (char &ch : raw)
+        {
+            const unsigned char byte = static_cast<unsigned char>(ch);
+            if (byte < 0x20 || byte == 0x7f)
+                ch = ' ';
+        }
+        raw = service::drawable(raw);
+        const std::size_t first = raw.find_first_not_of(' ');
+        if (first == std::string::npos)
+            return std::string();
+        const std::size_t last = raw.find_last_not_of(' ');
+        return raw.substr(first, last - first + 1);
+    };
+
+    std::string display;
+    const Reply reply =
+        call(*keys_,
+             "user-profile-view/v3/profile/" + bell::URLParser::urlEncode(username) +
+                 "?playlist_limit=0&artist_limit=0",
+             "application/json", nullptr, "user-profile-view/v3/profile");
+    if (reply.status == 200)
+    {
+        const auto json = parse_reply(reply.body);
+        if (json.is_object() && json.contains("name") && json["name"].is_string())
+            display = clean_name(json["name"].get<std::string>());
+    }
+    // Only fall back to /v1/me when the primary endpoint answered cleanly with
+    // no usable name or refused/lacked the route - never on 429, 5xx, or
+    // transport failures (status 0), and never if shutting down.
+    const bool allow_fallback =
+        reply.status == 200 || reply.status == 400 || reply.status == 403 || reply.status == 404;
+    bool stopping = false;
+    {
+        std::scoped_lock guard(lock_);
+        stopping = stop_;
+    }
+    if (display.empty() && allow_fallback && !stopping)
+    {
+        try
+        {
+            const std::string token = keys_->getAccessKey();
+            {
+                std::scoped_lock guard(lock_);
+                stopping = stop_;
+            }
+            if (!token.empty() && !stopping)
+            {
+                auto response = bell::HTTPClient::get(
+                    "https://api.spotify.com/v1/me",
+                    {{"Authorization", "Bearer " + token},
+                     {"User-Agent", cspot::userAgent},
+                     {"Accept", "application/json"}});
+                if (response->statusCode() == 200)
+                {
+                    const auto json = parse_reply(std::string(response->body()));
+                    if (json.is_object() && json.contains("display_name") && json["display_name"].is_string())
+                        display = clean_name(json["display_name"].get<std::string>());
+                }
+                else
+                {
+                    hui::sys::log("[HOME] /v1/me -> HTTP %d", response->statusCode());
+                }
+            }
+        }
+        catch (const std::exception &e)
+        {
+            hui::sys::log("[HOME] /v1/me: %s", e.what());
+        }
+    }
+    if (display.empty())
+        return;
+    hui::sys::log("[HOME] profile: display name ready (%zu bytes)", display.size());
+    std::scoped_lock guard(lock_);
+    display_name_ = ProfileName{username, std::move(display)};
 }
 
 } // namespace service

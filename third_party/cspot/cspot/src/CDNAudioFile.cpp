@@ -15,6 +15,10 @@
 using namespace cspot;
 
 CDNAudioFile::CDNAudioFile(const std::vector<std::string>& cdnUrls,
+                           const std::vector<uint8_t>& audioKey)
+    : CDNAudioFile(cdnUrls, audioKey, nullptr) {}
+
+CDNAudioFile::CDNAudioFile(const std::vector<std::string>& cdnUrls,
                            const std::vector<uint8_t>& audioKey,
                            std::unique_ptr<pplay::Cipher> cipher)
     : cdnUrls(cdnUrls), audioKey(audioKey), playPlayCipher(std::move(cipher)) {

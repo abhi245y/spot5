@@ -44,7 +44,4 @@ bool deriveRecord(const uint8_t response[24], uint8_t record[kRecordSize]);
 // The record -> a cipher positioned at block 0. Null on failure.
 std::unique_ptr<Cipher> createCipher(const uint8_t record[kRecordSize]);
 
-// The record as 56 hex characters + NUL (debug logs).
-std::string recordHex(const uint8_t record[kRecordSize]);
-
 }  // namespace pplay
