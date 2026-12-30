@@ -35,13 +35,16 @@ class EventPublisher {
   };
 
   // The preroll ad's play record for the EndAd event. file_id is the ad's
-  // ogg file id; song_id the ad's own id. The preroll runs to its end, so
-  // msPlayed is what was actually consumed and skipped/ad_clicked stay false.
+  // ogg file id; song_id the ad's own id. msPlayed is what was actually
+  // consumed; skipped says whether the preroll ran to its end (a skip, reset
+  // or shutdown mid-ad reports skipped). ad_clicked stays false - nothing is
+  // clickable while the ad is hidden.
   struct AdEvent {
     std::vector<uint8_t> fileId;
     std::vector<uint8_t> songId;
     int64_t durationMs = 0;
     int64_t msPlayed = 0;
+    bool skipped = false;
     std::string reasonStart = "playbtn";
   };
 

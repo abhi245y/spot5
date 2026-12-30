@@ -6,6 +6,7 @@
 
 #include "AccessKeyFetcher.h"
 #include "Crypto.h"
+#include "EventPublisher.h"
 #include "LoginBlob.h"
 #include "MercurySession.h"
 #include "TimeProvider.h"
@@ -49,6 +50,13 @@ struct Context {
   // of two. Created by createFromBlob, before any thread starts; a context
   // built by other means leaves it null and makes its own.
   std::shared_ptr<AccessKeyFetcher> accessKeys;
+
+  // spot5: one event publisher per context, so the track-start (RawCoreStream)
+  // and preroll (EndAd) events carry the same application session_id and a
+  // single sequence stream - what the desktop's one EventSender does. Created
+  // by createFromBlob; a context built by other means leaves it null and makes
+  // its own.
+  std::shared_ptr<EventPublisher> eventPublisher;
 
   std::shared_ptr<TimeProvider> timeProvider;
   std::shared_ptr<cspot::MercurySession> session;
@@ -97,6 +105,7 @@ struct Context {
     ctx->config.volume = 0;
     ctx->config.username = blob->getUserName();
     ctx->accessKeys = std::make_shared<AccessKeyFetcher>(ctx);
+    ctx->eventPublisher = std::make_shared<EventPublisher>(ctx);
 
     return ctx;
   }

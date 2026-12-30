@@ -124,14 +124,14 @@ bool SpircHandler::loadContext(const std::string& contextUri,
   playbackState->setActive(true);
   playbackState->updatePositionMs(0);
   playbackState->setPlaybackState(PlaybackState::State::Playing);
+  // spot5: mark the fresh session BEFORE the queue wakes the player, so the
+  // first track's gate sees the preroll request.
+  trackPlayer->requestPreroll();
   trackQueue->updateTracks(0, true);
   this->notify();
 
   // Stop the current track, if any
   trackPlayer->resetState();
-  // spot5: a fresh playback session - the first track's gate consumes the
-  // preroll when the account is not premium.
-  trackPlayer->requestPreroll();
   return true;
 }
 
@@ -286,6 +286,9 @@ void SpircHandler::handleFrame(std::vector<uint8_t>& data) {
 
       playbackState->syncWithRemote();
 
+      // spot5: mark the fresh session before the queue wakes the player.
+      trackPlayer->requestPreroll();
+
       // Update track list in case we have a new one
       trackQueue->updateTracks(playbackState->remoteFrame.state.position_ms,
                                true);
@@ -294,8 +297,6 @@ void SpircHandler::handleFrame(std::vector<uint8_t>& data) {
 
       // Stop the current track, if any
       trackPlayer->resetState();
-      // spot5: a fresh playback session from a remote Load frame.
-      trackPlayer->requestPreroll();
       break;
     }
     case MessageType_kMessageTypeReplace: {

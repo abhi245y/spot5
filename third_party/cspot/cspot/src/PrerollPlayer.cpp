@@ -66,8 +66,13 @@ std::vector<uint8_t> decodeHex(const std::string& hex) {
 }  // namespace
 
 PrerollPlayer::PrerollPlayer(std::shared_ptr<Context> ctx)
-    : ctx(std::move(ctx)),
-      eventPublisher(std::make_shared<EventPublisher>(this->ctx)) {}
+    : ctx(std::move(ctx)) {
+  // spot5: the context's publisher when there is one - the EndAd then shares
+  // the track-start events' session_id and sequence stream.
+  eventPublisher = this->ctx && this->ctx->eventPublisher
+                       ? this->ctx->eventPublisher
+                       : std::make_shared<EventPublisher>(this->ctx);
+}
 
 int64_t PrerollPlayer::consume(const std::string& contextUri,
                               const std::string& trackUri,
@@ -76,115 +81,140 @@ int64_t PrerollPlayer::consume(const std::string& contextUri,
     return 0;
   }
 
-  // 1. Fetch the pod for this playback position.
-  AdFetch fetcher(ctx);
-  AdFetch::State state;
-  state.contextUri = contextUri;
-  state.currentTrackUri = trackUri;
-  state.playing = false;
-  state.positionMs = 0;
-  const auto res = fetcher.fetch(state);
-  if (res.outcome != AdFetch::Outcome::Ok || !res.ad) {
-    CSPOT_LOG(info, "preroll: no ad (%s)",
-              AdFetch::outcomeName(res.outcome));
-    return 0;
-  }
-  const AdFetch::AdSpec& ad = *res.ad;
-  if (ad.oggFileId.size() != 20) {
-    // The mp3 URL is a download-only fallback (no MP3 decoder here); the
-    // ogg file id is the real path.
-    CSPOT_LOG(info, "preroll: ad carries no ogg file id");
-    return 0;
-  }
-
-  const std::string accessKey = ctx->accessKeys
-                                   ? ctx->accessKeys->getAccessKey()
-                                   : std::string();
-  const std::string clientToken =
-      ctx->accessKeys ? ctx->accessKeys->getClientToken() : std::string();
-  if (accessKey.empty()) {
-    return 0;
-  }
-
-  // 2. Resolve the ad's ogg: the license key, then the CDN urls.
-  PlayPlayKeyFetcher keyFetcher(ctx);
-  auto cipher =
-      keyFetcher.fetchCipher(ad.oggFileId, accessKey, clientToken, alive);
-  if (!cipher) {
-    CSPOT_LOG(info, "preroll: no license key for the ad file");
-    return 0;
-  }
-  std::vector<std::string> cdnUrls;
-  {
-    bell::HTTPClient::Headers sh = {
-        {"Authorization", "Bearer " + accessKey},
-        {"User-Agent", cspot::userAgent},
-        {"App-Platform", cspot::linuxSystemName},
-        {"Spotify-App-Version", std::to_string(cspot::appVersionCode)}};
-    if (!clientToken.empty()) {
-      sh.push_back({"Client-Token", clientToken});
+  // The whole operation is fail-open: a refusal, a dead stream, or any
+  // network/CDN exception returns 0 and the caller proceeds to the music.
+  // The gate runs this on the player thread, which has no exception boundary
+  // of its own, so an escape would terminate the process.
+  try {
+    // 1. Fetch the pod for this playback position.
+    AdFetch fetcher(ctx);
+    AdFetch::State state;
+    state.contextUri = contextUri;
+    state.currentTrackUri = trackUri;
+    state.playing = false;
+    state.positionMs = 0;
+    const auto res = fetcher.fetch(state);
+    if (res.outcome != AdFetch::Outcome::Ok || !res.ad) {
+      CSPOT_LOG(info, "preroll: no ad (%s)",
+                AdFetch::outcomeName(res.outcome));
+      return 0;
     }
-    auto sr = bell::HTTPClient::get(kStorageResolvePrefix +
-                                        toHex(ad.oggFileId),
-                                    sh);
-    if (sr->statusCode() == 200) {
-      std::vector<uint8_t> body = sr->bytes();
-      StorageResolveResponse response = StorageResolveResponse_init_zero;
-      pb_istream_t stream =
-          pb_istream_from_buffer(body.data(), body.size());
-      if (pb_decode(&stream, StorageResolveResponse_fields, &response) &&
-          response.result == StorageResolveResponse_Result_CDN) {
-        for (pb_size_t i = 0; i < response.cdnurl_count && cdnUrls.size() < 8;
-             i++) {
-          if (response.cdnurl[i] != nullptr && response.cdnurl[i][0] != '\0') {
-            cdnUrls.emplace_back(response.cdnurl[i]);
+    const AdFetch::AdSpec& ad = *res.ad;
+    if (ad.oggFileId.size() != 20) {
+      // The mp3 URL is a download-only fallback (no MP3 decoder here); the
+      // ogg file id is the real path.
+      CSPOT_LOG(info, "preroll: ad carries no ogg file id");
+      return 0;
+    }
+    // A missing or absurd duration would spin the pacing loop forever; the
+    // cap keeps a bad payload from stalling playback.
+    if (ad.durationSec <= 0) {
+      CSPOT_LOG(info, "preroll: ad carries no duration");
+      return 0;
+    }
+    int64_t durationMs = static_cast<int64_t>(ad.durationSec) * 1000;
+    constexpr int64_t kMaxDurationMs = 120000;
+    if (durationMs > kMaxDurationMs) {
+      durationMs = kMaxDurationMs;
+    }
+
+    const std::string accessKey = ctx->accessKeys
+                                     ? ctx->accessKeys->getAccessKey()
+                                     : std::string();
+    const std::string clientToken =
+        ctx->accessKeys ? ctx->accessKeys->getClientToken() : std::string();
+    if (accessKey.empty()) {
+      return 0;
+    }
+
+    // 2. Resolve the ad's ogg: the license key, then the CDN urls.
+    PlayPlayKeyFetcher keyFetcher(ctx);
+    auto cipher =
+        keyFetcher.fetchCipher(ad.oggFileId, accessKey, clientToken, alive);
+    if (!cipher) {
+      CSPOT_LOG(info, "preroll: no license key for the ad file");
+      return 0;
+    }
+    std::vector<std::string> cdnUrls;
+    {
+      bell::HTTPClient::Headers sh = {
+          {"Authorization", "Bearer " + accessKey},
+          {"User-Agent", cspot::userAgent},
+          {"App-Platform", cspot::linuxSystemName},
+          {"Spotify-App-Version", std::to_string(cspot::appVersionCode)}};
+      if (!clientToken.empty()) {
+        sh.push_back({"Client-Token", clientToken});
+      }
+      auto sr = bell::HTTPClient::get(kStorageResolvePrefix +
+                                          toHex(ad.oggFileId),
+                                      sh);
+      if (sr->statusCode() == 200) {
+        std::vector<uint8_t> body = sr->bytes();
+        StorageResolveResponse response = StorageResolveResponse_init_zero;
+        // cdnurl/fileid are FT_POINTER - the guard releases them.
+        struct ResponseGuard {
+          StorageResolveResponse& msg;
+          ~ResponseGuard() { pb_release(StorageResolveResponse_fields, &msg); }
+        } responseGuard{response};
+        pb_istream_t stream =
+            pb_istream_from_buffer(body.data(), body.size());
+        if (pb_decode(&stream, StorageResolveResponse_fields, &response) &&
+            response.result == StorageResolveResponse_Result_CDN) {
+          for (pb_size_t i = 0; i < response.cdnurl_count &&
+                                cdnUrls.size() < 8;
+               i++) {
+            if (response.cdnurl[i] != nullptr &&
+                response.cdnurl[i][0] != '\0') {
+              cdnUrls.emplace_back(response.cdnurl[i]);
+            }
           }
         }
       }
     }
-  }
-  if (cdnUrls.empty()) {
-    CSPOT_LOG(info, "preroll: no CDN url for the ad file");
-    return 0;
-  }
+    if (cdnUrls.empty()) {
+      CSPOT_LOG(info, "preroll: no CDN url for the ad file");
+      return 0;
+    }
 
-  // 3. Open the stream and consume it at real-time pace. No ad audio reaches
-  // the sink - the bytes are read and decrypted here and dropped - so the
-  // ad's clock runs to its end without the music being interrupted.
-  CDNAudioFile audio(cdnUrls, {}, std::move(cipher));
-  audio.openStream();
+    // 3. Open the stream and consume it at real-time pace. No ad audio reaches
+    // the sink - the bytes are read and decrypted here and dropped - so the
+    // ad's clock runs to its end without the music being interrupted.
+    CDNAudioFile audio(cdnUrls, {}, std::move(cipher));
+    audio.cancelled = [&alive]() { return alive && !alive(); };
+    audio.openStream();
 
-  // The measurement pixels: fire-and-forget (the endpoint's 400 is normal).
-  auto fire = [](const std::vector<std::string>& urls) {
-    for (const auto& url : urls) {
-      try {
-        bell::HTTPClient::get(url, bell::HTTPClient::Headers{});
-      } catch (...) {
+    // The measurement pixels: fire-and-forget.
+    auto fire = [](const std::vector<std::string>& urls) {
+      for (const auto& url : urls) {
+        try {
+          bell::HTTPClient::get(url, bell::HTTPClient::Headers{});
+        } catch (...) {
+        }
       }
-    }
-  };
+    };
 
-  fire(ad.trackingEvents.started);
-  fire(ad.trackingEvents.muted);
+    fire(ad.trackingEvents.started);
+    fire(ad.trackingEvents.muted);
 
-  const int64_t durationMs = ad.durationSec > 0 ? ad.durationSec * 1000 : 0;
-  const size_t total = audio.getSize();
-  const auto start = std::chrono::steady_clock::now();
-  std::vector<uint8_t> buf(32768);
-  size_t read = 0;
-  bool q1 = false, q2 = false, q3 = false;
-  int64_t elapsedMs = 0;
-  while (!alive || alive()) {
-    elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
-                   std::chrono::steady_clock::now() - start)
-                    .count();
-    if (durationMs > 0 && elapsedMs >= durationMs) {
-      break;
-    }
-    if (total > 0 && read >= total) {
-      break;
-    }
-    if (durationMs > 0) {
+    const size_t total = audio.getSize();
+    const auto start = std::chrono::steady_clock::now();
+    std::vector<uint8_t> buf(32768);
+    size_t read = 0;
+    bool q1 = false, q2 = false, q3 = false;
+    bool completed = false;
+    int64_t elapsedMs = 0;
+    while (!alive || alive()) {
+      elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                     std::chrono::steady_clock::now() - start)
+                       .count();
+      if (elapsedMs >= durationMs) {
+        completed = true;
+        break;
+      }
+      if (total > 0 && read >= total) {
+        completed = true;
+        break;
+      }
       if (!q1 && elapsedMs * 4 >= durationMs) {
         q1 = true;
         fire(ad.trackingEvents.firstQuartile);
@@ -197,39 +227,44 @@ int64_t PrerollPlayer::consume(const std::string& contextUri,
         q3 = true;
         fire(ad.trackingEvents.thirdQuartile);
       }
-    }
-    // Read just enough bytes to stay on the ad's clock; hold when ahead.
-    const size_t target =
-        total > 0 && durationMs > 0
-            ? static_cast<size_t>(static_cast<int64_t>(total) * elapsedMs /
-                                  durationMs)
-            : read;
-    if (read < target) {
-      const size_t want = std::min(buf.size(), target - read);
-      const auto n = audio.readBytes(buf.data(), want);
-      if (n == 0 || audio.failed()) {
-        break;
+      // Read just enough bytes to stay on the ad's clock; hold when ahead.
+      const size_t target = static_cast<size_t>(
+          static_cast<int64_t>(total) * elapsedMs / durationMs);
+      if (read < target) {
+        const size_t want = std::min(buf.size(), target - read);
+        const auto n = audio.readBytes(buf.data(), want);
+        if (n == 0 || audio.failed()) {
+          break;
+        }
+        read += n;
+      } else {
+        BELL_SLEEP_MS(10);
       }
-      read += n;
-    } else {
-      BELL_SLEEP_MS(10);
     }
-  }
-  fire(ad.trackingEvents.ended);
+    if (completed) {
+      fire(ad.trackingEvents.ended);
+    }
 
-  // 4. The ad's play record.
-  {
-    EventPublisher::AdEvent endAd;
-    endAd.fileId = ad.oggFileId;
-    endAd.songId = decodeHex(ad.id);
-    endAd.durationMs = durationMs;
-    endAd.msPlayed =
-        durationMs > 0 ? std::min(elapsedMs, durationMs) : elapsedMs;
-    eventPublisher->publishEndAd(endAd, accessKey, clientToken);
-  }
+    // 4. The ad's play record. A preroll cut short (skipped, reset, shutdown)
+    // or failed mid-stream reports skipped, with what was actually consumed.
+    {
+      EventPublisher::AdEvent endAd;
+      endAd.fileId = ad.oggFileId;
+      endAd.songId = decodeHex(ad.id);
+      endAd.durationMs = durationMs;
+      endAd.msPlayed = std::min(elapsedMs, durationMs);
+      endAd.skipped = !completed;
+      eventPublisher->publishEndAd(endAd, accessKey, clientToken);
+    }
 
-  CSPOT_LOG(info, "preroll: consumed %lld ms of a %lld s ad (%zu bytes)",
-            static_cast<long long>(elapsedMs),
-            static_cast<long long>(ad.durationSec), read);
-  return elapsedMs;
+    CSPOT_LOG(info,
+              "preroll: consumed %lld ms of a %lld s ad (%zu bytes, %s)",
+              static_cast<long long>(elapsedMs),
+              static_cast<long long>(ad.durationSec), read,
+              completed ? "complete" : "partial");
+    return elapsedMs;
+  } catch (const std::exception& e) {
+    CSPOT_LOG(info, "preroll: failed (%s)", e.what());
+    return 0;
+  }
 }

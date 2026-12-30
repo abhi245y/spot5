@@ -95,8 +95,12 @@ class MercurySession : public bell::Task, public cspot::Session {
 
   std::string getCountryCode();
   // spot5: "premium", "free", ...; empty until (or unless) Spotify says.
-  // Call from the thread that calls handlePacket().
-  std::string getAccountType() { return accountTypeName; }
+  // Guarded: the player thread reads it for the preroll/quality decisions
+  // while handlePacket() may replace it when the product-info packet lands.
+  std::string getAccountType() {
+    std::scoped_lock lock(accountTypeMutex);
+    return accountTypeName;
+  }
 
   void disconnect();
 
@@ -139,6 +143,7 @@ class MercurySession : public bell::Task, public cspot::Session {
   unsigned long long lastPingTimestamp = -1;
   std::string countryCode = "";
   std::string accountTypeName;
+  std::mutex accountTypeMutex;
 
   std::mutex isRunningMutex, connectingMutex;
   std::mutex startMutex;

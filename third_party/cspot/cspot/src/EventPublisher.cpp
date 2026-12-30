@@ -435,9 +435,9 @@ void EventPublisher::publishEndAd(const AdEvent& event,
     const auto playbackId = crypto.generateVectorWithRandomData(16);
 
     // The preroll ad's play record: the file it played, its playback/song
-    // ids, the source range it ran to, and what was consumed. A preroll
-    // runs to its end, unclicked and unskipped, so skipped/ad_clicked are
-    // false and source_end carries the ad's duration.
+    // ids, the reason it started, and what was consumed. skipped says whether
+    // it ran to its end; ad_clicked stays false - nothing is clickable while
+    // the ad is hidden.
     EndAd endAd = EndAd_init_zero;
     if (!event.fileId.empty()) {
       endAd.has_file_id = true;
@@ -449,18 +449,17 @@ void EventPublisher::publishEndAd(const AdEvent& event,
       endAd.has_song_id = true;
       copyBytes(endAd.song_id, event.songId);
     }
-    endAd.has_source_start = true;
-    copyString(endAd.source_start, sizeof(endAd.source_start), "0");
     endAd.has_reason_start = true;
     copyString(endAd.reason_start, sizeof(endAd.reason_start),
                event.reasonStart);
-    const std::string sourceEnd = std::to_string(event.durationMs);
-    endAd.has_source_end = true;
-    copyString(endAd.source_end, sizeof(endAd.source_end), sourceEnd);
+    // source_start/source_end stay unset: gabito carries them as strings whose
+    // meaning the captures do not pin down (the desktop binary only shows the
+    // field names), and ms_played already carries the consumed duration - a
+    // third range field would only guess.
     endAd.has_ms_played = true;
     endAd.ms_played = event.msPlayed;
     endAd.has_skipped = true;
-    endAd.skipped = false;
+    endAd.skipped = event.skipped;
     endAd.has_ad_clicked = true;
     endAd.ad_clicked = false;
 
@@ -509,15 +508,48 @@ void EventPublisher::publishEndAd(const AdEvent& event,
 
     auto response = bell::HTTPClient::post(kEventsUrl, headers, body);
     const int status = response->statusCode();
+    const auto replyBytes = response->bytes();
     if (status != 200) {
-      CSPOT_LOG(debug, "event-sender: EndAd seq=%lld -> HTTP %d",
-                static_cast<long long>(seq), status);
+      CSPOT_LOG(debug, "event-sender: EndAd seq=%lld -> HTTP %d (%zu bytes)",
+                static_cast<long long>(seq), status, replyBytes.size());
+      return;
+    }
+    if (replyBytes.empty()) {
+      CSPOT_LOG(debug,
+                "event-sender: EndAd seq=%lld file=%zuB ms=%lld -> HTTP 200 "
+                "(0 errors)",
+                static_cast<long long>(seq), event.fileId.size(),
+                static_cast<long long>(event.msPlayed));
+      return;
+    }
+    PublishEventsResponse parsed = PublishEventsResponse_init_zero;
+    struct ResponseGuard {
+      PublishEventsResponse& msg;
+      ~ResponseGuard() { pb_release(PublishEventsResponse_fields, &msg); }
+    } responseGuard{parsed};
+    pb_istream_t stream =
+        pb_istream_from_buffer(replyBytes.data(), replyBytes.size());
+    if (!pb_decode(&stream, PublishEventsResponse_fields, &parsed)) {
+      CSPOT_LOG(debug,
+                "event-sender: EndAd seq=%lld -> HTTP 200 (decode error: %s)",
+                static_cast<long long>(seq), PB_GET_ERROR(&stream));
       return;
     }
     CSPOT_LOG(debug,
-              "event-sender: EndAd seq=%lld file=%zuB ms=%lld -> HTTP 200",
+              "event-sender: EndAd seq=%lld file=%zuB ms=%lld skipped=%d -> "
+              "HTTP 200 (%u errors)",
               static_cast<long long>(seq), event.fileId.size(),
-              static_cast<long long>(event.msPlayed));
+              static_cast<long long>(event.msPlayed),
+              event.skipped ? 1 : 0,
+              static_cast<unsigned>(parsed.error_count));
+    for (pb_size_t i = 0; i < parsed.error_count; ++i) {
+      CSPOT_LOG(debug,
+                "event-sender:   error[%u]: index=%d transient=%d reason=%d",
+                static_cast<unsigned>(i),
+                static_cast<int>(parsed.error[i].index),
+                parsed.error[i].transient ? 1 : 0,
+                static_cast<int>(parsed.error[i].reason));
+    }
   } catch (const std::exception& e) {
     CSPOT_LOG(debug, "event-sender: EndAd drop (%s)", e.what());
   }

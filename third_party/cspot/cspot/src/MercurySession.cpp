@@ -183,6 +183,7 @@ void MercurySession::handlePacket(int waitMs) {
       break;
     }
     case RequestType::PRODUCT_INFO: {
+      std::scoped_lock lock(accountTypeMutex);
       this->accountTypeName = accountType(std::string_view(
           reinterpret_cast<const char*>(packet.data.data()),
           packet.data.size()));

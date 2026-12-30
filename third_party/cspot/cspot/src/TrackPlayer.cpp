@@ -248,15 +248,23 @@ void TrackPlayer::runTask() {
     }
 
     // spot5: the free account's preroll - consume the ad before this track's
-    // audio. Runs once per fresh playback session (requestPreroll), and only
-    // for non-premium accounts; premium goes straight to the music.
-    if (prerollPending.exchange(false)) {
+    // audio. requestPreroll() marked a fresh playback session; premium goes
+    // straight to the music. The flag is consumed only when the preroll ran
+    // (or failed open) - a reset/stop landing mid-preroll leaves it for the
+    // new session's first track.
+    if (prerollPending.load()) {
       const std::string accountType = ctx->session->getAccountType();
-      if (!accountType.empty() && accountType != "premium") {
+      if (accountType.empty() || accountType == "premium") {
+        prerollPending = false;
+      } else {
         prerollPlayer_->consume(track->ref.context, track->ref.uri,
                                 [this]() {
                                   return isRunning && !pendingReset;
                                 });
+        if (pendingReset || !isRunning) {
+          continue;  // aborted: leave the flag for the new session
+        }
+        prerollPending = false;
       }
     }
 

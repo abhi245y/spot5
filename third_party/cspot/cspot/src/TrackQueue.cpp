@@ -522,7 +522,11 @@ TrackQueue::TrackQueue(std::shared_ptr<cspot::Context> ctx,
                          ? ctx->accessKeys
                          : std::make_shared<cspot::AccessKeyFetcher>(ctx);
   playPlayKeyFetcher = std::make_shared<cspot::PlayPlayKeyFetcher>(ctx);
-  eventPublisher = std::make_shared<cspot::EventPublisher>(ctx);
+  // spot5: the context's publisher when there is one - the track-start and
+  // preroll events then share one session_id and sequence stream.
+  eventPublisher = ctx->eventPublisher
+                       ? ctx->eventPublisher
+                       : std::make_shared<cspot::EventPublisher>(ctx);
   processSemaphore = std::make_shared<bell::WrappedSemaphore>();
   playableSemaphore = std::make_shared<bell::WrappedSemaphore>();
   telemetrySemaphore = std::make_shared<bell::WrappedSemaphore>();

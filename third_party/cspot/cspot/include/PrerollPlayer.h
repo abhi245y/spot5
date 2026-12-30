@@ -13,10 +13,10 @@ struct Context;
 // path and storage-resolve, reads it at real-time pace, fires the ad's
 // measurement pixels, and publishes the EndAd event.
 //
-// The ad is consumed, not heard: the bytes are read and decrypted here while
-// the player's output loop keeps the sink fed with silence, so the ad's clock
-// runs to its end without interrupting the music that follows. Fail-open: no
-// ad, a refusal, or a dead stream all return 0 and the caller proceeds.
+// The ad is consumed, not heard: its bytes are read and decrypted here and
+// dropped, so no ad audio reaches the sink and the ad's clock runs to its end
+// without interrupting the music that follows. Fail-open: no ad, a refusal, or
+// a dead stream all return 0 and the caller proceeds.
 class PrerollPlayer {
  public:
   explicit PrerollPlayer(std::shared_ptr<Context> ctx);
