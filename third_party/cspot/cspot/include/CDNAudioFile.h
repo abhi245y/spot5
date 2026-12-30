@@ -14,6 +14,10 @@ namespace bell {
 class WrappedSemaphore;
 }  // namespace bell
 
+namespace pplay {
+class Cipher;
+}  // namespace pplay
+
 #ifndef CSPOT_CDN_CHUNK_SIZE
 #define CSPOT_CDN_CHUNK_SIZE (1024 * 14)
 #endif
@@ -24,8 +28,19 @@ class AccessKeyFetcher;
 class CDNAudioFile {
 
  public:
+  // spot5: `cipher` (the PlayPlay derivation) replaces the 16-byte AES key
+  // when present; the legacy AES-128-CTR path runs without it. Two overloads
+  // keep callers with only the forward declaration of pplay::Cipher from
+  // instantiating unique_ptr's deleter for a defaulted argument.
   CDNAudioFile(const std::vector<std::string>& cdnUrls,
                const std::vector<uint8_t>& audioKey);
+  CDNAudioFile(const std::vector<std::string>& cdnUrls,
+               const std::vector<uint8_t>& audioKey,
+               std::unique_ptr<pplay::Cipher> cipher);
+
+  // Out of line: the unique_ptr member needs the complete pplay::Cipher,
+  // and some includers of this header only have the forward declaration.
+  ~CDNAudioFile();
 
   // spot5: true once no CDN address gave the data asked for; a short read is
   // then a failure, not the end of the track.
@@ -102,6 +117,7 @@ class CDNAudioFile {
   size_t urlIndex = 0;  // the address in use
   bool broken = false;
   std::vector<uint8_t> audioKey;
+  std::unique_ptr<pplay::Cipher> playPlayCipher;  // spot5: PlayPlay path
 
   // spot5: one range request, on this CDN address or the next one.
   bool fetch(const bell::HTTPClient::ValueHeader& range, uint8_t* dst,

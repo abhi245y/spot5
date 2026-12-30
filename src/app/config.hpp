@@ -30,12 +30,19 @@ const std::string kWebPlayerIds = std::string(kDataDir) + "/web-player-ids.json"
 const std::string kCovers = std::string(kDataDir) + "/covers";
 // Shipped with the app (read-only).
 constexpr const char *kCertBundle = "/app0/assets/x509_bundle.bin";
+// The PlayPlay derivation resources (p-code program + cipher VM tables),
+// shipped with the app; missing files keep the queue on the legacy audio key.
+constexpr const char *kPlayPlayDir = "/app0/assets/playplay";
 } // namespace paths
 
 struct Config
 {
     // Spotify client id logins are made for. Default: librespot's public
-    // keymaster id (core/src/config.rs); config.json "client_id" overrides it.
+    // keymaster id (the same id go-librespot sends for clienttoken/login5);
+    // config.json "client_id" overrides it. Note: the desktop 1.3.12 binary
+    // and the official PS5 app carry 9b18101888dd42948afd0b8792122bec in their
+    // native layer, but clienttoken and login5's stored-credential flow reject
+    // it (bad response / LOGIN5_BAD_REQUEST), so cspot's flows keep this id.
     std::string client_id = "65b708073fc0480ea92a077233ca87bd";
 };
 
@@ -44,7 +51,9 @@ struct Config
 bool load_config(Config &config, std::string &error);
 
 // Control Room's settings; defaults for anything missing or unreadable.
-screens::Settings load_settings(const std::string &path = paths::kSettings);
+// `default_device_name` is the console's own system name when available.
+screens::Settings load_settings(const std::string &path = paths::kSettings,
+                                const std::string &default_device_name = "PS5");
 // Written to a temporary file and renamed, so a crash never leaves half a file.
 bool save_settings(const screens::Settings &settings);
 

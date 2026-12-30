@@ -1,0 +1,27 @@
+EventSenderApplicationDesktop.version_string max_size:32
+EventSenderApplicationDesktop.session_id max_size:16
+EventSenderClientId.value max_size:32
+EventSenderDeviceDesktop.platform_type max_size:32
+EventSenderDeviceDesktop.device_manufacturer max_size:64
+EventSenderDeviceDesktop.device_model max_size:64
+EventSenderDeviceDesktop.device_id max_size:64
+EventSenderDeviceDesktop.os_version max_size:64
+EventSenderInstallationId.value max_size:32
+
+EventEnvelope.event_name max_size:64
+EventEnvelope.event_fragment max_count:8
+EventEnvelope.sequence_id max_size:16
+EventEnvelope.EventFragment.name max_size:64
+EventEnvelope.EventFragment.data type:FT_POINTER
+
+PublishEventsRequest.event max_count:1
+PublishEventsResponse.error type:FT_POINTER
+
+RawCoreStream.playback_id max_size:16
+RawCoreStream.media_id max_size:32
+RawCoreStream.media_type max_size:16
+RawCoreStream.reason_start max_size:32
+RawCoreStream.audio_format max_size:32
+RawCoreStream.play_context max_size:256
+RawCoreStream.content_uri max_size:128
+RawCoreStream.displayed_content_uri max_size:128

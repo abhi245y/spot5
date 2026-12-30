@@ -2,25 +2,26 @@
 #include <pb_decode.h>
 
 #include <algorithm>
+#include <cstdlib>
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <stdexcept>
 
 #include "AccessKeyFetcher.h"
 #include "BellTask.h"
 #include "CDNAudioFile.h"
 #include "CSpotContext.h"
+#include "ConstantParameters.h"  // spot5: userAgent on storage-resolve
 #include "HTTPClient.h"
 #include "Logger.h"
+#include "PlayPlayKeyFetcher.h"
+#include "pplay/cvm.h"           // spot5: PlayPlay cipher clone
+#include "pplay/playplay_derive.h"  // spot5: resourcesReady()
 #include "Utils.h"
 #include "WrappedSemaphore.h"
-#ifdef BELL_ONLY_CJSON
-#include "cJSON.h"
-#else
-#include "nlohmann/json.hpp"      // for basic_json<>::object_t, basic_json
-#include "nlohmann/json_fwd.hpp"  // for json
-#endif
 #include "protobuf/metadata.pb.h"
+#include "protobuf/storage_resolve.pb.h"
 
 using namespace cspot;
 namespace TrackDataUtils {
@@ -89,6 +90,21 @@ static const Image& pickImage(const Image* images, pb_size_t count) {
 // spot5: Spotify may leave a text out, which is a null pointer here
 static const char* text(const char* field) {
   return field ? field : "";
+}
+
+// spot5: human-readable StorageResolveResponse.Result for debug logs
+static const char* storageResolveResultName(
+    StorageResolveResponse_Result result) {
+  switch (result) {
+    case StorageResolveResponse_Result_CDN:
+      return "CDN";
+    case StorageResolveResponse_Result_STORAGE:
+      return "STORAGE";
+    case StorageResolveResponse_Result_RESTRICTED:
+      return "RESTRICTED";
+    default:
+      return "UNKNOWN";
+  }
 }
 
 void TrackInfo::loadPbTrack(Track* pbTrack, const std::vector<uint8_t>& gid) {
@@ -168,12 +184,23 @@ QueuedTrack::~QueuedTrack() {
   }
 }
 
+void QueuedTrack::setPlayPlayCipher(std::unique_ptr<pplay::Cipher> cipher) {
+  playPlayCipher = std::move(cipher);
+}
+
 std::shared_ptr<cspot::CDNAudioFile> QueuedTrack::getAudioFile() {
   if (state != State::READY) {
     return nullptr;
   }
 
-  return std::make_shared<cspot::CDNAudioFile>(cdnUrls, audioKey);
+  // spot5: the PlayPlay cipher is stateful per stream; every audio file
+  // gets its own copy at block zero.
+  std::unique_ptr<pplay::Cipher> cipher;
+  if (playPlayCipher) {
+    cipher = std::make_unique<pplay::Cipher>(playPlayCipher->clone());
+  }
+  return std::make_shared<cspot::CDNAudioFile>(cdnUrls, audioKey,
+                                               std::move(cipher));
 }
 
 void QueuedTrack::stepParseMetadata(Track* pbTrack, Episode* pbEpisode) {
@@ -242,8 +269,11 @@ void QueuedTrack::stepParseMetadata(Track* pbTrack, Episode* pbEpisode) {
   // Find playable file
   for (int x = 0; x < filesCount; x++) {
     CSPOT_LOG(debug, "File format: %d", selectedFiles[x].format);
+    CSPOT_LOG(debug, "File id: %s",
+              bytesToHexString(pbArrayToVector(selectedFiles[x].file_id)).c_str());
     if (selectedFiles[x].format == ctx->config.audioFormat) {
       fileId = pbArrayToVector(selectedFiles[x].file_id);
+      fileFormat = selectedFiles[x].format;
       break;  // If file found stop searching
     }
 
@@ -251,6 +281,7 @@ void QueuedTrack::stepParseMetadata(Track* pbTrack, Episode* pbEpisode) {
     if (fileId.size() == 0 &&
         selectedFiles[x].format == AudioFormat_OGG_VORBIS_96) {
       fileId = pbArrayToVector(selectedFiles[x].file_id);
+      fileFormat = selectedFiles[x].format;
     }
   }
 
@@ -268,35 +299,56 @@ void QueuedTrack::stepParseMetadata(Track* pbTrack, Episode* pbEpisode) {
 
   // Assign track identifier, unique per queue entry, not just per file
   identifier = bytesToHexString(fileId) + "#" + std::to_string(instanceSeq);
+  CSPOT_LOG(debug, "PlayPlay file id: %s",
+            bytesToHexString(fileId).c_str());
 
   state = State::KEY_REQUIRED;
 }
 
 void QueuedTrack::stepLoadAudioFile(
     std::mutex& trackListMutex,
-    std::shared_ptr<bell::WrappedSemaphore> updateSemaphore) {
+    std::shared_ptr<bell::WrappedSemaphore> updateSemaphore,
+    bool playPlayRetired) {
   // spot5: before the request, or a quick answer would be overwritten
   state = State::PENDING_KEY;
 
   // Request audio key
   this->pendingAudioKeyRequest = ctx->session->requestAudioKey(
       trackId, fileId,
-      [this, &trackListMutex, updateSemaphore](
+      [this, &trackListMutex, updateSemaphore, playPlayRetired](
           bool success, const std::vector<uint8_t>& audioKey) {
         std::scoped_lock lock(trackListMutex);
 
+        if (state != State::PENDING_KEY) {
+          return;
+        }
+
         if (success) {
-          CSPOT_LOG(info, "Got audio key");
           this->audioKey =
               std::vector<uint8_t>(audioKey.begin() + 4, audioKey.end());
+          // spot5: the key material itself stays out of the logs (the
+          // console serves them to anyone); the length is what verification
+          // needs.
+          CSPOT_LOG(info, "Got audio key (%d bytes)",
+                    static_cast<int>(this->audioKey.size()));
 
           state = State::CDN_REQUIRED;
         } else {
-          // Reply: sequence (4 bytes), then the error code.
-          CSPOT_LOG(error, "Failed to get audio key (error %d %d)",
-                    audioKey.size() > 5 ? audioKey[4] : -1,
-                    audioKey.size() > 5 ? audioKey[5] : -1);
-          failReason = TrackFailure::Reason::KEY_REFUSED;
+          // Empty reply means the connection dropped while waiting for the key.
+          if (audioKey.empty()) {
+            CSPOT_LOG(error, "Audio key request failed: connection lost");
+            failReason = TrackFailure::Reason::DOWNLOAD;
+          } else {
+            // Reply: sequence (4 bytes), then the error code.
+            CSPOT_LOG(error, "Failed to get audio key (error %d %d)",
+                      audioKey.size() > 5 ? audioKey[4] : -1,
+                      audioKey.size() > 5 ? audioKey[5] : -1);
+            // spot5: after a PlayPlay refusal the AP refusal means "this
+            // account needs the new build's keys", not "newer accounts".
+            failReason = playPlayRetired
+                             ? TrackFailure::Reason::KEY_OUTDATED
+                             : TrackFailure::Reason::KEY_REFUSED;
+          }
           state = State::FAILED;
           loadedSemaphore->give();
         }
@@ -304,49 +356,83 @@ void QueuedTrack::stepLoadAudioFile(
       });
 }
 
-void QueuedTrack::stepLoadCDNUrl(const std::string& accessKey) {
+void QueuedTrack::stepLoadCDNUrl(const std::string& accessKey,
+                                 const std::string& clientToken) {
   if (accessKey.size() == 0) {
     // Wait for access key
     return;
   }
 
-  // Request CDN URL
+  // Request CDN URL via spclient storage-resolve v2 (protobuf).
+  // spot5: the legacy v1 JSON endpoint (api.spotify.com/v1/storage-resolve)
+  // was dropped; desktop 1.3.12 and go-librespot use v2 exclusively.
   CSPOT_LOG(info, "Received access key, fetching CDN URL...");
 
   try {
-
     std::string requestUrl = string_format(
-        "https://api.spotify.com/v1/storage-resolve/files/audio/interactive/"
-        "%s?alt=json&product=9",
-        bytesToHexString(fileId).c_str());
+        "https://spclient.wg.spotify.com/storage-resolve/v2/files/audio/"
+        "interactive/%d/%s",
+        static_cast<int>(fileFormat), bytesToHexString(fileId).c_str());
 
-    auto req = bell::HTTPClient::get(
-        requestUrl, {bell::HTTPClient::ValueHeader(
-                        {"Authorization", "Bearer " + accessKey})});
+    bell::HTTPClient::Headers headers = {
+        {"Authorization", "Bearer " + accessKey},
+        {"User-Agent", cspot::userAgent},
+        // spot5: the same client identity the PlayPlay and event-sender
+        // requests carry; this endpoint belongs to the core's own platform.
+        {"App-Platform", "Linux"},
+        {"Spotify-App-Version", std::to_string(cspot::appVersionCode)},
+    };
+    if (!clientToken.empty()) {
+      headers.push_back({"Client-Token", clientToken});
+    }
+    auto req = bell::HTTPClient::get(requestUrl, headers);
+    if (req->statusCode() == 503) {
+      CSPOT_LOG(debug, "storage-resolve: HTTP 503, retrying...");
+      req = bell::HTTPClient::get(requestUrl, headers);
+    }
 
-    // Wait for response
-    std::string_view result = req->body();
     CSPOT_LOG(info, "storage-resolve: HTTP %d", req->statusCode());
+    if (req->statusCode() != 200) {
+      throw std::runtime_error("HTTP " + std::to_string(req->statusCode()));
+    }
 
-#ifdef BELL_ONLY_CJSON
-    cJSON* jsonResult = cJSON_ParseWithLength(result.data(), result.size());
-    cJSON* entry = nullptr;
-    cJSON_ArrayForEach(entry, cJSON_GetObjectItem(jsonResult, "cdnurl")) {
-      cdnUrls.push_back(entry->valuestring);
+    std::vector<uint8_t> body = req->bytes();
+    if (body.empty()) {
+      throw std::runtime_error("Empty reply");
     }
-    cJSON_Delete(jsonResult);
-#else
-    // spot5: no exception, its text could quote a signed address
-    auto jsonResult = nlohmann::json::parse(result, nullptr, false);
-    if (!jsonResult.is_object()) {
-      throw std::runtime_error("The reply is not JSON");
+
+    StorageResolveResponse response = StorageResolveResponse_init_zero;
+    struct ResponseGuard {
+      StorageResolveResponse& msg;
+      ~ResponseGuard() { pb_release(StorageResolveResponse_fields, &msg); }
+    } responseGuard{response};
+
+    pb_istream_t stream = pb_istream_from_buffer(body.data(), body.size());
+    if (!pb_decode(&stream, StorageResolveResponse_fields, &response)) {
+      throw std::runtime_error(std::string("Protobuf decode failed: ") +
+                               PB_GET_ERROR(&stream));
     }
-    for (auto& url : jsonResult["cdnurl"]) {
-      if (url.is_string() && cdnUrls.size() < 8) {  // one try each
-        cdnUrls.push_back(url.get<std::string>());
+
+    CSPOT_LOG(debug, "storage-resolve: result=%s (%d)",
+              storageResolveResultName(response.result),
+              static_cast<int>(response.result));
+    if (response.result != StorageResolveResponse_Result_CDN) {
+      // spot5: RESTRICTED is "not available for this country or account",
+      // not a download failure; the message the user gets should say so.
+      if (response.result == StorageResolveResponse_Result_RESTRICTED) {
+        failReason = TrackFailure::Reason::UNAVAILABLE;
+      }
+      throw std::runtime_error(std::string("Storage resolve returned ") +
+                               storageResolveResultName(response.result));
+    }
+
+    cdnUrls.clear();
+    for (pb_size_t i = 0; i < response.cdnurl_count && cdnUrls.size() < 8;
+         i++) {
+      if (response.cdnurl[i] != nullptr && response.cdnurl[i][0] != '\0') {
+        cdnUrls.emplace_back(response.cdnurl[i]);
       }
     }
-#endif
 
     if (cdnUrls.empty()) {
       throw std::runtime_error("No CDN URL in the reply");
@@ -418,9 +504,14 @@ TrackQueue::TrackQueue(std::shared_ptr<cspot::Context> ctx,
     : bell::Task("CSpotTrackQueue", 1024 * 32, 2, 1),
       playbackState(state),
       ctx(ctx) {
-  accessKeyFetcher = std::make_shared<cspot::AccessKeyFetcher>(ctx);
+  accessKeyFetcher = ctx->accessKeys
+                         ? ctx->accessKeys
+                         : std::make_shared<cspot::AccessKeyFetcher>(ctx);
+  playPlayKeyFetcher = std::make_shared<cspot::PlayPlayKeyFetcher>(ctx);
+  eventPublisher = std::make_shared<cspot::EventPublisher>(ctx);
   processSemaphore = std::make_shared<bell::WrappedSemaphore>();
   playableSemaphore = std::make_shared<bell::WrappedSemaphore>();
+  telemetrySemaphore = std::make_shared<bell::WrappedSemaphore>();
 
   // Assign encode callback to track list; the encoder runs on whatever
   // thread sends a frame, so hand it the list together with its guard
@@ -431,12 +522,38 @@ TrackQueue::TrackQueue(std::shared_ptr<cspot::Context> ctx,
   pbTrack = Track_init_zero;
   pbEpisode = Episode_init_zero;
 
-  // Start the task
-  startTask();
+  // spot5: telemetry publishes on its own thread (see telemetryTask). Start it
+  // before the detached queue worker so a std::thread failure cannot leave a
+  // detached worker running against destroyed members.
+  telemetryRunning = true;
+  telemetryThread = std::thread(&TrackQueue::telemetryTask, this);
+
+  // Start the task and wait until runTask() holds runningMutex so an immediate
+  // teardown cannot destroy TrackQueue before the detached worker enters it.
+  {
+    std::unique_lock startLock(startMutex);
+    isRunning = true;
+    taskEntered = false;
+    if (startTask()) {
+      startCv.wait(startLock, [this]() { return taskEntered; });
+    } else {
+      isRunning = false;
+      CSPOT_LOG(error, "Failed to start TrackQueue task");
+    }
+  }
 };
 
 TrackQueue::~TrackQueue() {
   stopTask();
+
+  // spot5: stop the telemetry thread unconditionally (stopTask may have run
+  // already via SpircHandler::disconnect); the join waits out at most one
+  // in-flight publish, the event is fire-and-forget.
+  telemetryRunning = false;
+  telemetrySemaphore->give();
+  if (telemetryThread.joinable()) {
+    telemetryThread.join();
+  }
 
   std::scoped_lock lock(tracksMutex);
 
@@ -456,9 +573,15 @@ TrackInfo TrackQueue::getTrackInfo(std::string_view identifier) {
 }
 
 void TrackQueue::runTask() {
-  isRunning = true;
-
   std::scoped_lock lock(runningMutex);
+  {
+    std::scoped_lock startLock(startMutex);
+    taskEntered = true;
+  }
+  startCv.notify_all();
+  if (!isRunning) {
+    return;
+  }
 
   std::deque<std::shared_ptr<QueuedTrack>> trackQueue;
 
@@ -486,14 +609,57 @@ void TrackQueue::runTask() {
         this->processTrack(track);
       }
     }
+
+    // spot5: the pending track-start events are drained by telemetryTask()
+    // on its own thread, so a stalled event-sender cannot starve the loading
+    // above (or stall stopTask() on a telemetry POST).
   }
 }
 
 void TrackQueue::stopTask() {
-  if (isRunning) {
-    isRunning = false;
+  if (isRunning.exchange(false)) {
     processSemaphore->give();
     std::scoped_lock lock(runningMutex);
+  }
+}
+
+// spot5: one thread drains the pending track-start events. The player
+// enqueues them via noteTrackStarted() once a track's stream opened; here
+// each event goes through the event-sender with the session's credentials,
+// fire-and-forget: failures log and drop, never fail a track.
+void TrackQueue::telemetryTask() {
+  while (telemetryRunning) {
+    telemetrySemaphore->twait(100);
+
+    {
+      // spot5: nothing to publish, nothing to fetch: the fetcher is polled
+      // by the queue thread at 10 Hz, and a refresh must not start for an
+      // event that is not waiting.
+      std::scoped_lock lock(tracksMutex);
+      if (pendingTelemetry.empty()) {
+        continue;
+      }
+    }
+
+    // The access key of the moment; the fetcher serializes the refreshes.
+    const std::string accessKey = accessKeyFetcher->getAccessKey();
+    if (accessKey.empty()) {
+      continue;  // not signed in; the events wait in the queue
+    }
+    const std::string clientToken = accessKeyFetcher->getClientToken();
+
+    while (telemetryRunning) {
+      EventPublisher::TrackEvent ev;
+      {
+        std::scoped_lock lock(tracksMutex);
+        if (pendingTelemetry.empty()) {
+          break;
+        }
+        ev = std::move(pendingTelemetry.front());
+        pendingTelemetry.pop_front();
+      }
+      eventPublisher->publishTrackStart(ev, accessKey, clientToken);
+    }
   }
 }
 
@@ -511,6 +677,10 @@ std::shared_ptr<QueuedTrack> TrackQueue::consumeTrack(
     offset = 0;
 
     consumed = preloadedTracks[0];
+    consumedSequential = false;
+    if (preloadedTracks[0]->state == QueuedTrack::State::READY) {
+      processSemaphore->give();
+    }
     return preloadedTracks[0];
   }
 
@@ -538,6 +708,10 @@ std::shared_ptr<QueuedTrack> TrackQueue::consumeTrack(
 
   // Return the current track
   consumed = preloadedTracks[offset];
+  consumedSequential = (prevTrackIter != preloadedTracks.end());
+  if (preloadedTracks[offset]->state == QueuedTrack::State::READY) {
+    processSemaphore->give();
+  }
   return preloadedTracks[offset];
 }
 
@@ -547,11 +721,83 @@ void TrackQueue::processTrack(std::shared_ptr<QueuedTrack> track) {
       track->stepLoadMetadata(&pbTrack, &pbEpisode, tracksMutex,
                               processSemaphore);
       break;
-    case QueuedTrack::State::KEY_REQUIRED:
-      track->stepLoadAudioFile(tracksMutex, processSemaphore);
+    case QueuedTrack::State::KEY_REQUIRED: {
+      // spot5: PlayPlay is the default audio-key path for all accounts; the
+      // legacy Access Point key exchange refuses accounts after the eSDK v1
+      // cut-off (error 0 1). SPOT5_NO_PLAYPLAY skips PlayPlay and routes to
+      // the legacy path.
+      const bool canPlayPlay =
+          pplay::resourcesReady() &&
+          std::getenv("SPOT5_NO_PLAYPLAY") == nullptr;
+      if (canPlayPlay && accessKey.empty()) {
+        // spot5: wait for login5 to supply an access key; the queue task wakes
+        // at least every 100 ms and CDN resolution downstream needs it too.
+        break;
+      }
+      bool playPlayTriedThisTrack = false;
+      if (canPlayPlay && !playPlayRetired && !track->playPlayTried) {
+        track->playPlayTried = true;
+        playPlayTriedThisTrack = true;
+        auto cipher = playPlayKeyFetcher->fetchCipher(
+            track->getFileId(), accessKey,
+            accessKeyFetcher->getClientToken(),
+            // spot5: wake the retry sleeps on shutdown. An abandoned track
+            // keeps loading (a later replay then finds it READY), so
+            // abandonment alone does not cancel the fetch.
+            [this]() { return isRunning.load(); });
+        if (cipher) {
+          CSPOT_LOG(info, "PlayPlay cipher for %s", track->identifier.c_str());
+          track->setPlayPlayCipher(std::move(cipher));
+          track->state = QueuedTrack::State::CDN_REQUIRED;
+          processSemaphore->give();
+          break;
+        }
+        if (playPlayKeyFetcher->lastOutcome() ==
+            PlayPlayKeyFetcher::Outcome::Refused) {
+          // spot5: the endpoint refused this session's token (403) - latch
+          // it: no more dead-token requests, the AP path carries what it can.
+          playPlayRetired = true;
+          CSPOT_LOG(info,
+                    "PlayPlay refused the key: latching for the session, the "
+                    "audio key path carries what it can");
+        }
+      }
+      // spot5: the legacy AP audio key stays reachable when (a) !canPlayPlay
+      // (broken install without pplay resources, or SPOT5_NO_PLAYPLAY set),
+      // (b) SPOT5_LEGACY_AUDIO_KEY explicitly re-enables fallback after
+      // PlayPlay fails, or (c) playPlayRetired - the refusal above.
+      const bool allowLegacy =
+          !canPlayPlay || playPlayRetired ||
+          std::getenv("SPOT5_LEGACY_AUDIO_KEY") != nullptr;
+      if (playPlayTriedThisTrack && !allowLegacy) {
+        CSPOT_LOG(error, "PlayPlay unavailable for %s, skipping",
+                  track->identifier.c_str());
+        // spot5: only an explicit 403 refusal is a Spotify refusal; network or
+        // malformed license replies map to a download failure.
+        track->failReason =
+            playPlayKeyFetcher->lastOutcome() ==
+                    PlayPlayKeyFetcher::Outcome::Refused
+                ? TrackFailure::Reason::KEY_REFUSED
+                : TrackFailure::Reason::DOWNLOAD;
+        track->state = QueuedTrack::State::FAILED;
+        track->loadedSemaphore->give();
+        break;
+      }
+      if (!allowLegacy) {
+        break;
+      }
+      if (playPlayTriedThisTrack) {
+        CSPOT_LOG(info, "PlayPlay cipher unavailable for %s, trying the audio "
+                        "key",
+                  track->identifier.c_str());
+      }
+      track->stepLoadAudioFile(tracksMutex, processSemaphore, playPlayRetired);
       break;
+    }
     case QueuedTrack::State::CDN_REQUIRED:
-      track->stepLoadCDNUrl(accessKey);
+      if (!accessKey.empty()) {
+        track->stepLoadCDNUrl(accessKey, accessKeyFetcher->getClientToken());
+      }
 
       if (track->state == QueuedTrack::State::READY) {
         // queueNextTrack() mutates preloadedTracks, which other threads
@@ -567,6 +813,43 @@ void TrackQueue::processTrack(std::shared_ptr<QueuedTrack> track) {
       // Do not perform any action
       break;
   }
+}
+
+void TrackQueue::noteTrackStarted(const std::shared_ptr<QueuedTrack>& track) {
+  std::scoped_lock lock(tracksMutex);
+  enqueueTelemetryUnlocked(track, consumedSequential);
+}
+
+void TrackQueue::enqueueTelemetryUnlocked(
+    const std::shared_ptr<QueuedTrack>& track, bool isSequential) {
+  if (!track || track->state != QueuedTrack::State::READY ||
+      track->telemetrySent) {
+    return;
+  }
+  track->telemetrySent = true;
+
+  EventPublisher::TrackEvent ev;
+  ev.uri = track->ref.uri;
+  ev.contextUri = track->ref.context;
+  ev.trackName = track->trackInfo.name;
+  ev.trackGid =
+      !track->getTrackId().empty() ? track->getTrackId() : track->ref.gid;
+  ev.fileId = track->getFileId();
+  ev.type = track->ref.type;
+  ev.fileFormat = track->getFileFormat();
+  ev.durationMs = track->trackInfo.duration;
+  ev.usedPlayPlay = track->usedPlayPlay();
+  // spot5: has_shuffle/shuffle are written by the mercury thread without
+  // tracksMutex (the tolerated remoteTracks race, see SpircHandler::
+  // loadContext); they only decorate the event, so a torn read is harmless.
+  ev.hasShuffle = playbackState->innerFrame.state.has_shuffle;
+  ev.shuffle = playbackState->innerFrame.state.shuffle;
+  ev.isSequential = isSequential;
+
+  if (pendingTelemetry.size() >= 8) {
+    pendingTelemetry.pop_front();
+  }
+  pendingTelemetry.push_back(std::move(ev));
 }
 
 bool TrackQueue::queueNextTrack(int offset, uint32_t positionMs) {

@@ -4,19 +4,28 @@
 #include <algorithm>  // for max
 #include <stdexcept>  // for runtime_error
 
-#include "BellLogger.h"  // for AbstractLogger
-#include "BellUtils.h"   // for BELL_SLEEP_MS
+#include "BellLogger.h"          // for AbstractLogger
+#include "BellUtils.h"           // for BELL_SLEEP_MS
+#include "ConstantParameters.h"  // for userAgent
 #include "Crypto.h"
 #include "Logger.h"  // for CSPOT_LOG
 #include "Utils.h"   // for bigNumAdd
+#include "pplay/cvm.h"  // spot5: PlayPlay cipher
 
 using namespace cspot;
 
 CDNAudioFile::CDNAudioFile(const std::vector<std::string>& cdnUrls,
                            const std::vector<uint8_t>& audioKey)
-    : cdnUrls(cdnUrls), audioKey(audioKey) {
+    : CDNAudioFile(cdnUrls, audioKey, nullptr) {}
+
+CDNAudioFile::CDNAudioFile(const std::vector<std::string>& cdnUrls,
+                           const std::vector<uint8_t>& audioKey,
+                           std::unique_ptr<pplay::Cipher> cipher)
+    : cdnUrls(cdnUrls), audioKey(audioKey), playPlayCipher(std::move(cipher)) {
   this->crypto = std::make_unique<Crypto>();
 }
+
+CDNAudioFile::~CDNAudioFile() = default;
 
 bool CDNAudioFile::fetch(const bell::HTTPClient::ValueHeader& range,
                          uint8_t* dst, size_t needed, size_t capacity,
@@ -32,10 +41,12 @@ bool CDNAudioFile::fetch(const bell::HTTPClient::ValueHeader& range,
 
     try {
       const std::string& url = cdnUrls[urlIndex % cdnUrls.size()];
+      const bell::HTTPClient::Headers headers = {
+          range, {"User-Agent", cspot::userAgent}};
       if (!httpConnection) {
-        httpConnection = bell::HTTPClient::get(url, {range});
+        httpConnection = bell::HTTPClient::get(url, headers);
       } else {
-        httpConnection->get(url, {range});
+        httpConnection->get(url, headers);
       }
       if (httpConnection->statusCode() != 206) {
         throw std::runtime_error(
@@ -191,6 +202,15 @@ size_t CDNAudioFile::getSize() {
 }
 
 void CDNAudioFile::decrypt(uint8_t* dst, size_t nbytes, size_t pos) {
+  if (playPlayCipher) {
+    // spot5: the PlayPlay cipher takes raw stream offsets itself (it keeps
+    // the block position); no IV maths here.
+    if (!playPlayCipher->decrypt(pos, dst, nbytes)) {
+      CSPOT_LOG(error, "PlayPlay cipher decrypt failed at %zu", pos);
+      broken = true;
+    }
+    return;
+  }
   auto calculatedIV = bigNumAdd(audioAESIV, pos / 16);
 
   this->crypto->aesCTRXcrypt(this->audioKey, calculatedIV, dst, nbytes);

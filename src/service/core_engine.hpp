@@ -31,7 +31,7 @@ class CoreEngine : public Engine
     bool login(const EngineConfig &config, const std::string &login, std::string &error,
                const Progress &progress);
 
-    // The refreshed login of that; empty if the core was signed in already.
+    // The core's active login (including its device id), for saving and browsing.
     const std::string &credentials() const { return credentials_; }
 
     void pump(int wait_ms) override;
@@ -52,6 +52,7 @@ class CoreEngine : public Engine
     void set_card(bool on) override;
     void set_share(bool on) override;
     void set_repeat(bool on) override;
+    void set_timezone(std::string timezone) override;
     bool play(const PlayList &list, std::size_t start) override;
     void seek(std::uint32_t ms) override;
     bool jump(int index) override;

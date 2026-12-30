@@ -77,6 +77,8 @@ struct Context
     std::uint32_t logo[4] = {};
     // The console's offset from UTC now, in minutes (Automatic time zone).
     int console_utc_minutes = 0;
+    // The console's system name (Settings > Device > Name default / Reset).
+    std::string default_device_name = "PS5";
     // Options on a song: the screen leaves the song and its row here, and the
     // shell opens the song menu on it.
     struct SongPick

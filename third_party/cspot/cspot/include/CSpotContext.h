@@ -2,7 +2,9 @@
 
 #include <stdint.h>
 #include <memory>
+#include <mutex>
 
+#include "AccessKeyFetcher.h"
 #include "Crypto.h"
 #include "LoginBlob.h"
 #include "MercurySession.h"
@@ -31,9 +33,22 @@ struct Context {
 
     std::string username;
     std::string countryCode;
+    std::string timeZone;  // IANA zone name (e.g. "Asia/Kolkata"); empty omits Time-Zone
   };
 
   ConfigState config;
+
+  // spot5: guards ConfigState::timeZone only - LocalEngine::set_timezone
+  // writes it from the controller thread while PlayPlayKeyFetcher reads it
+  // on the queue thread. Everything else in ConfigState is written once,
+  // before the threads start.
+  std::mutex timeZoneMutex;
+
+  // spot5: one token session per context - the queue and the browser share
+  // it, so a device_id mints one (client_token, access_token) pair instead
+  // of two. Created by createFromBlob, before any thread starts; a context
+  // built by other means leaves it null and makes its own.
+  std::shared_ptr<AccessKeyFetcher> accessKeys;
 
   std::shared_ptr<TimeProvider> timeProvider;
   std::shared_ptr<cspot::MercurySession> session;
@@ -46,6 +61,9 @@ struct Context {
         json_obj, "authType",
         AuthenticationType_AUTHENTICATION_STORED_SPOTIFY_CREDENTIALS);
     cJSON_AddStringToObject(json_obj, "username", config.username.c_str());
+    if (!config.deviceId.empty()) {
+      cJSON_AddStringToObject(json_obj, "deviceId", config.deviceId.c_str());
+    }
 
     char* str = cJSON_PrintUnformatted(json_obj);
     cJSON_Delete(json_obj);
@@ -59,6 +77,9 @@ struct Context {
     obj["authType"] =
         AuthenticationType_AUTHENTICATION_STORED_SPOTIFY_CREDENTIALS;
     obj["username"] = config.username;
+    if (!config.deviceId.empty()) {
+      obj["deviceId"] = config.deviceId;
+    }
 
     return obj.dump();
 #endif
@@ -75,6 +96,7 @@ struct Context {
     ctx->config.authData = blob->authData;
     ctx->config.volume = 0;
     ctx->config.username = blob->getUserName();
+    ctx->accessKeys = std::make_shared<AccessKeyFetcher>(ctx);
 
     return ctx;
   }

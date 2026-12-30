@@ -78,9 +78,15 @@ TrackPlayer::~TrackPlayer() {
 }
 
 void TrackPlayer::start() {
+  std::unique_lock startLock(startMutex);
   if (!isRunning) {
     isRunning = true;
-    startTask();
+    taskEntered = false;
+    if (startTask()) {
+      startCv.wait(startLock, [this]() { return taskEntered; });
+    } else {
+      isRunning = false;
+    }
   }
 }
 
@@ -116,6 +122,14 @@ void TrackPlayer::seekMs(size_t ms) {
 
 void TrackPlayer::runTask() {
   std::scoped_lock lock(runningMutex);
+  {
+    std::scoped_lock startLock(startMutex);
+    taskEntered = true;
+  }
+  startCv.notify_all();
+  if (!isRunning) {
+    return;
+  }
 
   std::shared_ptr<QueuedTrack> track, newTrack = nullptr;
 
@@ -219,8 +233,12 @@ void TrackPlayer::runTask() {
       if (track->state != QueuedTrack::State::READY) {
         CSPOT_LOG(error, "Track failed to load (state %d), skipping it",
                   static_cast<int>(track->state.load()));
-        giveUp(track->state == QueuedTrack::State::PENDING_KEY
-                   ? TrackFailure::Reason::KEY_REFUSED
+        // spot5: an explicit refusal transitions state to FAILED with
+        // KEY_REFUSED or KEY_OUTDATED; still waiting after 20 s means the
+        // network request stalled or timed out.
+        giveUp(track->state == QueuedTrack::State::PENDING_KEY ||
+                       track->state == QueuedTrack::State::KEY_REQUIRED
+                   ? TrackFailure::Reason::DOWNLOAD
                    : track->failReason.load());
         continue;
       }
@@ -251,6 +269,11 @@ void TrackPlayer::runTask() {
       if (pendingReset || !currentSongPlaying) {
         continue;
       }
+
+      // spot5: the stream really opened - the track-start event is
+      // enqueued here (telemetryTask publishes it), so a track whose CDN
+      // open failed emits nothing.
+      trackQueue->noteTrackStarted(track);
 
       // spot5: also when the tracks before this one all failed
       if ((trackOffset == 0 || !announced) && pendingSeekPositionMs == 0) {

@@ -1,7 +1,8 @@
 #pragma once
 
-#include <atomic>       // for atomic
-#include <cstdint>      // for uint8_t, int64_t
+#include <atomic>              // for atomic
+#include <condition_variable>  // for condition_variable
+#include <cstdint>             // for uint8_t, int64_t
 #include <ctime>        // for size_t, time
 #include <functional>   // for function
 #include <memory>       // for shared_ptr, unique_ptr
@@ -102,6 +103,9 @@ class TrackPlayer : bell::Task {
   std::atomic<bool> startPaused = false;
 
   std::mutex runningMutex;
+  std::mutex startMutex;
+  std::condition_variable startCv;
+  bool taskEntered = false;
 
   void runTask() override;
 };

@@ -29,8 +29,10 @@
 #include <thread>
 
 #include "BellLogger.h"
+#include "ConstantParameters.h"  // spot5: userAgent on the cover fetch
 #include "HTTPClient.h"
 #include "LoginBlob.h"
+#include "pplay/playplay_derive.h"
 #include "X509Bundle.h"
 #include "build_id.h"
 #include "nlohmann/json.hpp"
@@ -227,7 +229,7 @@ class Covers
     {
         try
         {
-            const auto response = bell::HTTPClient::get(url);
+            const auto response = bell::HTTPClient::get(url, {{"User-Agent", cspot::userAgent}});
             if (response->contentLength() > 4 * 1024 * 1024) // bytes() would allocate it all first
                 return false;
             const auto bytes = response->bytes();
@@ -383,6 +385,8 @@ class Core
             engine_->previous();
         else if (name == "quality")
             engine_->set_quality(command.value("quality", 2));
+        else if (name == "timezone")
+            engine_->set_timezone(command.value("timezone", std::string()));
         else
             return false;
         return true;
@@ -418,7 +422,9 @@ class Core
     {
         service::EngineConfig config;
         config.client_id = command.value("client_id", std::string());
+        config.device_id = command.value("device_id", std::string());
         config.device_name = command.value("device_name", std::string("PS5"));
+        config.timezone = command.value("timezone", std::string());
         config.quality = command.value("quality", 2);
         config.volume = std::clamp(command.value("volume", 10), 0, 10);
         config.hold_ms = command.value("hold_ms", 0u);
@@ -432,19 +438,28 @@ class Core
             sink_->reload();
         auto blob = std::make_shared<cspot::LoginBlob>(config.device_name);
         blob->loadJson(command.value("login", std::string()));
+        if (!config.device_id.empty())
+            blob->setDeviceId(config.device_id);
 
         // Spot5 was opened again: the music goes on as it is.
         if (engine_ && engine_->connected() && engine_->username() == blob->username &&
-            config.device_name == device_name_)
+            config.device_name == device_name_ && config.client_id == client_id_)
         {
             hui::sys::log("[CORE] already signed in: going on");
             engine_->set_quality(config.quality);
             engine_->set_share(config.share);
             engine_->set_repeat(config.repeat);
+            // A zone changed while the core ran: the license requests would
+            // keep sending the old one until this point.
+            if (!config.timezone.empty())
+                engine_->set_timezone(config.timezone);
             // volume_ stays: the card may have changed it, and the app takes it from the state.
             engine_->set_volume(volume_, phone_volume_);
             if (config.hold_ms > 0)
                 engine_->hold_first_play(config.hold_ms);
+            // Keep the app's browsing context on the core's device id and active credentials.
+            app_.send({{"credentials", engine_->credentials()}});
+            publish(); // send state ahead of the login reply so app gets username/country
             return true;
         }
         volume_ = config.volume;
@@ -464,6 +479,7 @@ class Core
             return false;
         }
         device_name_ = config.device_name;
+        client_id_ = config.client_id;
         app_.send({{"credentials", engine_->credentials()}});
         // The app needs the country for Home; it comes in a packet soon after the login.
         for (const std::int64_t until = hui::sys::monotonic_us() + 5 * kSecond;
@@ -555,8 +571,13 @@ class Core
                                         {"repeated", failure_->repeated}}}});
             failure_.reset();
         }
-        else if (!app_.connected() && failure_ && !failure_->repeated)
-            failure_.reset(); // nobody to tell, and the music went on
+        else if (!app_.connected() && failure_ && !failure_->repeated &&
+                 !now.track_id.empty())
+            // spot5: drop it only when the music went on (a transient
+            // failure of a queue that continued); an idle player means the
+            // failure stopped the queue - keep it, the app learns it when it
+            // reconnects.
+            failure_.reset();
 
         service::CardState card;
         card.signed_in = engine_ != nullptr;
@@ -581,7 +602,7 @@ class Core
     service::CardWatch card_;
 
     bool quit_ = false;
-    std::string stage_ = "idle", error_, device_name_;
+    std::string stage_ = "idle", error_, device_name_, client_id_;
     int volume_ = 10;
     bool phone_volume_ = true;
     std::string last_state_;
@@ -606,6 +627,15 @@ int main()
     service::NowNote::remove(kNowNote); // of a core that crashed
     bell::setDefaultLogger();
     bell::X509Bundle::init(spot5_x509_bundle, spot5_x509_bundle_size);
+    // The PlayPlay derivation resources; the payload runs outside the app's
+    // sandbox so /app0 is not guaranteed. Fall back to the staging copy and
+    // the standard homebrew/sandbox install paths.
+    if (!pplay::initResources("/app0/assets/playplay") &&
+        !pplay::initResources("/data/spot5/playplay") &&
+        !pplay::initResources("/mnt/sandbox/PPSA99061_000/app0/assets/playplay") &&
+        !pplay::initResources("/data/homebrew/PPSA99061/assets/playplay"))
+        hui::sys::log("[CORE] PlayPlay resources not found; new accounts "
+                     "may not play");
     spotify.run();
     _exit(0); // detached threads (cspot's, the covers') must not meet destructors
 }

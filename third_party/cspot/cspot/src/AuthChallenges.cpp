@@ -1,11 +1,13 @@
 #include "AuthChallenges.h"
 
-#include <algorithm>  // for copy
-#include <climits>    // for CHAR_BIT
-#include <random>     // for default_random_engine, independent_bits_en...
-#include <stdexcept>  // for runtime_error
+#include <algorithm>    // for copy
+#include <climits>      // for CHAR_BIT
+#include <random>       // for default_random_engine, independent_bits_en...
+#include <stdexcept>    // for runtime_error
+#include <string_view>  // for string_view
 
-#include "NanoPBHelper.h"  // for pbPutString, pbEncode, pbDecode
+#include "ConstantParameters.h"  // for appVersionCode, informationString, ...
+#include "NanoPBHelper.h"        // for pbPutString, pbEncode, pbDecode
 #include "pb.h"            // for pb_byte_t
 #include "pb_decode.h"     // for pb_release
 
@@ -48,16 +50,22 @@ std::vector<uint8_t> AuthChallenges::prepareAuthPacket(
             authRequest.login_credentials.auth_data.bytes);
   authRequest.login_credentials.auth_data.size = authData.size();
 
-  authRequest.login_credentials.typ = (AuthenticationType)authType;
-  authRequest.system_info.cpu_family = CpuFamily_CPU_UNKNOWN;
-  authRequest.system_info.os = Os_OS_UNKNOWN;
+  static_assert(std::string_view(cspot::informationString).size() <
+                    sizeof(authRequest.system_info.system_information_string),
+                "informationString exceeds SystemInfo buffer");
+  static_assert(std::string_view(cspot::versionString).size() <
+                    sizeof(authRequest.version_string),
+                "versionString exceeds ClientResponseEncrypted buffer");
 
-  auto infoStr = std::string("cspot-player");
-  pbPutString(infoStr, authRequest.system_info.system_information_string);
+  authRequest.login_credentials.typ = (AuthenticationType)authType;
+  authRequest.system_info.cpu_family = CpuFamily_CPU_X86_64;
+  authRequest.system_info.os = Os_OS_LINUX;
+
+  pbPutString(cspot::informationString,
+              authRequest.system_info.system_information_string);
   pbPutString(deviceId, authRequest.system_info.device_id);
 
-  auto versionStr = std::string("cspot-1.1");
-  pbPutString(versionStr, authRequest.version_string);
+  pbPutString(cspot::versionString, authRequest.version_string);
   authRequest.has_version_string = true;
 
   return pbEncode(ClientResponseEncrypted_fields, &authRequest);
@@ -121,8 +129,8 @@ std::vector<uint8_t> AuthChallenges::prepareClientHello() {
 
   clientHello.login_crypto_hello.diffie_hellman.server_keys_known = 1;
   clientHello.build_info.product = Product_PRODUCT_CLIENT;
-  clientHello.build_info.platform = Platform2_PLATFORM_LINUX_X86;
-  clientHello.build_info.version = SPOTIFY_VERSION;
+  clientHello.build_info.platform = Platform2_PLATFORM_LINUX_X86_64;
+  clientHello.build_info.version = cspot::appVersionCode;
   clientHello.feature_set.autoupdate2 = true;
   clientHello.cryptosuites_supported[0] = Cryptosuite_CRYPTO_SUITE_SHANNON;
   clientHello.padding[0] = 0x1E;
@@ -130,7 +138,6 @@ std::vector<uint8_t> AuthChallenges::prepareClientHello() {
   clientHello.has_feature_set = true;
   clientHello.login_crypto_hello.has_diffie_hellman = true;
   clientHello.has_padding = true;
-  clientHello.has_feature_set = true;
 
   // Generate the random nonce
   auto nonce = crypto->generateVectorWithRandomData(16);

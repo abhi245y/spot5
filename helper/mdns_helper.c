@@ -274,9 +274,29 @@ int main(void)
     }
     // Own host name, so it never clashes with the console's own responder.
     mdnsd_set_hostname(responder, "spot5.local", host);
+    // DNS service instance labels are capped at 63 UTF-8 bytes (mdnssvc create_label).
+    size_t name_len = strlen(name);
+    if (name_len > 63)
+    {
+        name_len = 63;
+        while (name_len > 0 && ((unsigned char)name[name_len] & 0xC0) == 0x80)
+            --name_len;
+        name[name_len] = '\0';
+    }
     const char *txt[] = {"VERSION=1.0", "CPath=/spotify_info", "Stack=SP", NULL};
-    struct mdns_service *service =
-        mdnsd_register_svc(responder, name, "_spotify-connect._tcp.local", HTTP_PORT, NULL, txt);
+    struct mdns_service *service = name[0]
+        ? mdnsd_register_svc(responder, name, "_spotify-connect._tcp.local", HTTP_PORT, NULL, txt)
+        : NULL;
+    if (!service)
+    {
+        klog_printf("[MDNS] could not register service (name length %zu)\n", name_len);
+        close(http);
+        close(control);
+        close(lock);
+        mdnsd_stop(responder);
+        free(info);
+        return 1;
+    }
     klog_printf("[MDNS] advertising \"%s\" on %s:%d\n", name, inet_ntoa(host), HTTP_PORT);
 
     for (;;)

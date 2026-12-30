@@ -24,8 +24,8 @@ for name in "$@"; do
         ;;
     connect | playback)
         sources+=($bell/main/utilities/BellLogger.cpp)
-        flags=(-Itests/stubs -isystem $bell/main/io/include -isystem $bell/main/utilities/include -I$cspot/include)
-        [ "$name" = connect ] && flags=("${flags[@]:1}") || sources+=($cspot/src/CDNAudioFile.cpp)
+        flags=(-Itests/stubs -isystem $bell/main/io/include -isystem $bell/main/utilities/include -I$cspot/include -I$cspot/src)
+        [ "$name" = connect ] && flags=("${flags[@]:1}") || sources+=($cspot/src/CDNAudioFile.cpp $cspot/src/pplay/cvm.cpp)
         ;;
     text)
         flags+=(-isystem $h -DHB_NO_MT)

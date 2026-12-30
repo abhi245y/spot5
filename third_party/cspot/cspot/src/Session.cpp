@@ -86,6 +86,9 @@ void Session::connectWithRandomAp() {
 std::vector<uint8_t> Session::authenticate(std::shared_ptr<LoginBlob> blob) {
   // save auth blob for reconnection purposes
   authBlob = blob;
+  // Use the blob's device id so AP auth matches clienttoken, login5, SPIRC,
+  // and zeroconf across the session (and across reconnects).
+  deviceId = blob->getDeviceId();
   // prepare authentication request proto
   auto data = challenges->prepareAuthPacket(blob->authData, blob->authType,
                                             deviceId, blob->username);

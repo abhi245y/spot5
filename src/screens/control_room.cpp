@@ -74,7 +74,7 @@ constexpr Rect kPicker{510.0f, 170.0f, 900.0f, 740.0f};
 constexpr float kPickerRowH = 62.0f;
 constexpr float kPickerTop = 150.0f; // the list starts this far into the picker
 constexpr int kPickerPage = 8;       // L1 / R1 move this many zones
-constexpr int kNameLimit = 24;
+constexpr int kNameLimit = 63;
 
 constexpr float kSaveDelay = 0.8f; // the app writes the file 0.75 s after the last change
 constexpr float kToastSeconds = 2.0f;
@@ -794,6 +794,7 @@ class ControlRoom final : public Screen
             if (!name_edit_.empty() && name_edit_ != context_.settings.device_name)
             {
                 context_.settings.device_name = name_edit_;
+                context_.settings.device_name_custom = name_edit_ != context_.default_device_name;
                 mark_changed("Renamed");
             }
             sheet_open_ = false;
@@ -893,6 +894,7 @@ class ControlRoom final : public Screen
                 break;
             case Ask::reset:
                 context_.settings = Settings{};
+                context_.settings.device_name = context_.default_device_name;
                 mark_changed("Defaults restored");
                 break;
             case Ask::quit:
@@ -1170,9 +1172,11 @@ class ControlRoom final : public Screen
             draw_value(list, r, timezone_label(), focused, true);
             break;
         case Kind::info:
-            draw_value(list, r, model.username.empty() ? "Not signed in" : model.username, focused,
-                       false);
+        {
+            const std::string &account = !model.display_name.empty() ? model.display_name : model.username;
+            draw_value(list, r, account.empty() ? "Not signed in" : account, focused, false);
             break;
+        }
         }
     }
 
@@ -1638,12 +1642,12 @@ class ControlRoom final : public Screen
         const Rect field{kSheet.x + 60, kSheet.y + 96, kSheet.w - 120, 84};
         list.rounded_rect(field, 18, kDeep.with_alpha(0.5f));
         list.bordered_rect(field, 18, kClear, 2.0f, kAccent.with_alpha(0.6f));
-        const float w = ui::text(list, fonts.display, name_edit_, field.x + 28, field.cy() + 16, 44,
-                                 kInk);
+        const std::string shown = fonts.display.font->fit(name_edit_, 44, field.w - 170.0f);
+        const float w = ui::text(list, fonts.display, shown, field.x + 28, field.cy() + 16, 44, kInk);
         const bool caret = context_.settings.reduced_motion || std::fmod(clock_, 1.0f) < 0.55f;
         if (caret)
             list.rounded_rect({field.x + 32 + w, field.cy() - 22, 3, 44}, 1.5f, kAccent);
-        char count[16];
+        char count[24];
         std::snprintf(count, sizeof(count), "%zu / %d", name_edit_.size(), kNameLimit);
         ui::text(list, fonts.mono, count, field.x + field.w - 24, field.cy() + 8, 22,
                  kInk.with_alpha(0.55f), gfx::Align::right);

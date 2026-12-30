@@ -127,7 +127,8 @@ int main(int argc, char **argv)
     // Runs: each script goes to the face that has it, Latin stays baked.
     assert(shaper.face_for(0x0939) >= 0 && shaper.face_for(0x0ba4) >= 0);
     assert(shaper.face_for(0x0939) != shaper.face_for(0x0ba4));
-    no_question_marks("abc हिन्दी தமிழ் తెలుగు ಕನ್ನಡ বাংলা മലയാളം العربية עברית");
+    no_question_marks("abc हिन्दी ਪੰਜਾਬੀ ગુજરાતી தமிழ் తెలుగు ಕನ್ನಡ বাংলা മലയാളം العربية עברית");
+    no_question_marks("ਨਹੀਂ ਜੀਨਾ ਤੇਰੇ ਬਾਝੋਂ");
     assert(font.measure("ab हिन्दी", kSize) == font.measure("ab ", kSize) + font.measure("हिन्दी", kSize));
 
     // Right to left, by where each letter lands.
@@ -146,6 +147,8 @@ int main(int argc, char **argv)
     assert(lines.size() == 2 && lines[1] == "\u200fhello");
 
     truncates("क्षत्रिय हिन्दी संगीत की दुनिया");
+    truncates("ਨਹੀਂ ਜੀਨਾ ਤੇਰੇ ਬਾਝੋਂ");
+    truncates("ગુજરાતી સંગીત");
     truncates("தமிழ்ப் பாடல்கள்");
     truncates("שִׁיר לַשָּׁלוֹם (Live)");
     truncates("Enta Omri (إنت عمري) - 1964");

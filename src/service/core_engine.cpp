@@ -153,7 +153,9 @@ bool CoreEngine::login(const EngineConfig &config, const std::string &login, std
     json command = {{"cmd", "login"},
                     {"login", login},
                     {"client_id", config.client_id},
+                    {"device_id", config.device_id},
                     {"device_name", config.device_name},
+                    {"timezone", config.timezone},
                     {"quality", config.quality},
                     {"volume", config.volume},
                     {"phone_volume", config.phone_volume},
@@ -246,7 +248,9 @@ void CoreEngine::handle(const std::string &text)
         {
             const json &from = message["failure"];
             failure_ = cspot::TrackFailure{
-                static_cast<cspot::TrackFailure::Reason>(std::clamp(from.value("reason", 2), 0, 2)),
+                static_cast<cspot::TrackFailure::Reason>(
+                    std::clamp(from.value("reason", 2), 0,
+                              static_cast<int>(cspot::TrackFailure::Reason::KEY_OUTDATED))),
                 from.value("name", std::string()), from.value("repeated", false)};
         }
         if (message.contains("position"))
@@ -340,6 +344,11 @@ void CoreEngine::set_share(bool on)
 void CoreEngine::set_repeat(bool on)
 {
     send(json{{"cmd", "repeat"}, {"on", on}}.dump());
+}
+
+void CoreEngine::set_timezone(std::string timezone)
+{
+    send(json{{"cmd", "timezone"}, {"timezone", timezone}}.dump());
 }
 
 bool CoreEngine::play(const PlayList &list, std::size_t start)

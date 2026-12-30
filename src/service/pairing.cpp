@@ -103,13 +103,14 @@ int open_control(bool &started)
 
 } // namespace
 
-std::unique_ptr<Pairing> Pairing::start(const std::string &device_name, std::string &error)
+std::unique_ptr<Pairing> Pairing::start(const std::string &device_name, const std::string &client_id,
+                                        std::string &error)
 {
     std::unique_ptr<Pairing> pairing(new Pairing());
     try
     {
         pairing->blob_ = std::make_shared<cspot::LoginBlob>(device_name);
-        pairing->info_json_ = pairing->blob_->buildZeroconfInfo();
+        pairing->info_json_ = pairing->blob_->buildZeroconfInfo(client_id);
     }
     catch (const std::exception &e)
     {
@@ -180,8 +181,8 @@ std::optional<std::map<std::string, std::string>> Pairing::next_query()
         return std::nullopt;
     std::string form = inbox_.substr(line + 1, length);
     inbox_.erase(0, line + 1 + length);
-    mg_header fields[10];
-    const int count = mg_split_form_urlencoded(form.data(), fields, 10);
+    mg_header fields[32];
+    const int count = mg_split_form_urlencoded(form.data(), fields, 32);
     std::map<std::string, std::string> query;
     for (int i = 0; i < count; i++)
         query[fields[i].name] = fields[i].value ? fields[i].value : "";

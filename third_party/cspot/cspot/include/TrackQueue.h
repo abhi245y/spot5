@@ -2,13 +2,16 @@
 
 #include <stddef.h>  // for size_t
 #include <atomic>
+#include <condition_variable>
 #include <deque>
 #include <functional>
 #include <mutex>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 #include "BellTask.h"
+#include "EventPublisher.h"
 #include "PlaybackState.h"
 #include "TrackFailure.h"
 #include "TrackReference.h"
@@ -23,6 +26,14 @@ namespace cspot {
 struct Context;
 class AccessKeyFetcher;
 class CDNAudioFile;
+class PlayPlayKeyFetcher;
+}  // namespace cspot
+
+namespace pplay {
+class Cipher;
+}
+
+namespace cspot {
 
 // Used in got track info event
 struct TrackInfo {
@@ -66,6 +77,23 @@ class QueuedTrack {
   // Will return nullptr if the track is not ready
   std::shared_ptr<cspot::CDNAudioFile> getAudioFile();
 
+  // spot5: the PlayPlay (content-agnostic) key path, used for all accounts.
+  // the legacy Access Point key exchange refuses accounts after the eSDK v1
+  // cut-off and stays disabled unless resources are missing, SPOT5_NO_PLAYPLAY
+  // is set, or SPOT5_LEGACY_AUDIO_KEY re-enables fallback after playPlayTried.
+  const std::vector<uint8_t>& getFileId() const { return fileId; }
+  const std::vector<uint8_t>& getTrackId() const { return trackId; }
+  AudioFormat getFileFormat() const { return fileFormat; }
+  bool usedPlayPlay() const { return playPlayCipher != nullptr; }
+  void setAudioKey(std::vector<uint8_t> key) { audioKey = std::move(key); }
+  // The cipher from the PlayPlay derivation; when set, it replaces the
+  // 16-byte audioKey for decryption (see CDNAudioFile). Defined out of line:
+  // unique_ptr needs the complete pplay::Cipher, and most includers of this
+  // header only have the forward declaration.
+  void setPlayPlayCipher(std::unique_ptr<pplay::Cipher> cipher);
+  bool playPlayTried = false;
+  bool telemetrySent = false;  // spot5: guarded by TrackQueue::tracksMutex
+
   // --- Steps ---
   void stepLoadMetadata(
       Track* pbTrack, Episode* pbEpisode, std::mutex& trackListMutex,
@@ -75,9 +103,11 @@ class QueuedTrack {
 
   void stepLoadAudioFile(
       std::mutex& trackListMutex,
-      std::shared_ptr<bell::WrappedSemaphore> updateSemaphore);
+      std::shared_ptr<bell::WrappedSemaphore> updateSemaphore,
+      bool playPlayRetired = false);
 
-  void stepLoadCDNUrl(const std::string& accessKey);
+  void stepLoadCDNUrl(const std::string& accessKey,
+                      const std::string& clientToken = "");
 
   void expire();
 
@@ -92,6 +122,8 @@ class QueuedTrack {
   uint32_t pendingAudioKeyRequest = 0;
 
   std::vector<uint8_t> trackId, fileId, audioKey;
+  AudioFormat fileFormat = AudioFormat_OGG_VORBIS_96;
+  std::unique_ptr<pplay::Cipher> playPlayCipher;  // spot5: PlayPlay path
   std::vector<std::string> cdnUrls;  // spot5: all of them, to fall back on
 };
 
@@ -152,6 +184,11 @@ class TrackQueue : public bell::Task {
   std::shared_ptr<QueuedTrack> consumeTrack(
       std::shared_ptr<QueuedTrack> prevSong, int& offset);
 
+  // spot5: the player took `track` and opened its stream: enqueue its
+  // track-start event (telemetryTask publishes it). The event fires here,
+  // not at consume time, so a track whose CDN open fails emits nothing.
+  void noteTrackStarted(const std::shared_ptr<QueuedTrack>& track);
+
   /* Atomically validate a "track reached playback" notification against the
    * queue and advance it when appropriate. Validation and advancement must
    * happen under a single tracksMutex hold: a Load/Replace frame can rebuild
@@ -167,11 +204,21 @@ class TrackQueue : public bell::Task {
   static const int MAX_TRACKS_PRELOAD = 3;
 
   std::shared_ptr<cspot::AccessKeyFetcher> accessKeyFetcher;
+  std::shared_ptr<cspot::PlayPlayKeyFetcher> playPlayKeyFetcher;
+  std::shared_ptr<cspot::EventPublisher> eventPublisher;
   std::shared_ptr<PlaybackState> playbackState;
   std::shared_ptr<cspot::Context> ctx;
   std::shared_ptr<bell::WrappedSemaphore> processSemaphore;
 
+  // spot5: the fire-and-forget track-start events are published on their own
+  // thread (telemetryTask): a stalled event-sender must not starve the queue
+  // thread's track loading, nor stall stopTask() on a telemetry POST.
+  std::shared_ptr<bell::WrappedSemaphore> telemetrySemaphore;
+  std::atomic<bool> telemetryRunning = false;
+  std::thread telemetryThread;
+
   std::deque<std::shared_ptr<QueuedTrack>> preloadedTracks;
+  std::deque<EventPublisher::TrackEvent> pendingTelemetry;
   std::vector<TrackReference> currentTracks;
   std::mutex tracksMutex, runningMutex;
 
@@ -188,11 +235,25 @@ class TrackQueue : public bell::Task {
   int16_t currentTracksIndex = -1;
   int haltedIndex = -1;  // spot5: see halt()
   unsigned loadCount = 0;
+  // spot5: the PlayPlay license endpoint refused the key (403) at least once
+  // this session - the token this build carries is stale. Latched on the
+  // queue thread; from then on the dead token is not requested again and the
+  // legacy AP path carries what it can (old accounts keep playing; newer
+  // accounts refuse and the app says "check for an update").
+  bool playPlayRetired = false;
   std::weak_ptr<QueuedTrack> consumed;  // spot5: the decoder took it last
+  bool consumedSequential = false;      // spot5: true on next-track advance
 
-  bool isRunning = false;
+  std::atomic<bool> isRunning = false;
+  std::mutex startMutex;
+  std::condition_variable startCv;
+  bool taskEntered = false;
 
   void processTrack(std::shared_ptr<QueuedTrack> track);
+  void enqueueTelemetryUnlocked(const std::shared_ptr<QueuedTrack>& track,
+                                bool isSequential);
+  // spot5: drains pendingTelemetry on its own thread (see above).
+  void telemetryTask();
   bool queueNextTrack(int offset = 0, uint32_t positionMs = 0);
   bool skipTrackUnlocked(SkipDirection dir, bool expectNotify);
 };

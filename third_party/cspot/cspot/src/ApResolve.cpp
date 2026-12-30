@@ -6,7 +6,8 @@
 #include <string_view>       // for string_view
 #include <vector>            // for vector
 
-#include "HTTPClient.h"  // for HTTPClient, HTTPClient::Response
+#include "ConstantParameters.h"  // for userAgent
+#include "HTTPClient.h"          // for HTTPClient, HTTPClient::Response
 #ifdef BELL_ONLY_CJSON
 #include "cJSON.h"
 #else
@@ -25,7 +26,8 @@ std::vector<std::string> ApResolve::fetchApAddresses() {
     return {apOverride};
   }
 
-  auto request = bell::HTTPClient::get("https://apresolve.spotify.com/");
+  auto request = bell::HTTPClient::get(
+      "https://apresolve.spotify.com/", {{"User-Agent", cspot::userAgent}});
   std::string_view responseStr = request->body();
   std::vector<std::string> addresses;
 

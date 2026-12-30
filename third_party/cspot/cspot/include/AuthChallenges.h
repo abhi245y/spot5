@@ -51,8 +51,6 @@ class AuthChallenges {
   std::vector<uint8_t> shanRecvKey = {};
 
  private:
-  const long long SPOTIFY_VERSION = 0x10800000000;
-
   // Protobuf structures
   ClientResponseEncrypted authRequest;
   ClientResponsePlaintext clientResPlaintext;

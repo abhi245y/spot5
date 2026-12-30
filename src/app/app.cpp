@@ -21,6 +21,7 @@
 
 #include "BellLogger.h"
 #include "nlohmann/json.hpp"
+#include "pplay/playplay_derive.h"
 #include "X509Bundle.h"
 #include "app/config.hpp"
 #include "app/controller.hpp"
@@ -44,6 +45,7 @@ extern "C" std::size_t hui_heap_capacity(void); // runtime/app_heap.c
 extern "C" int hui_heap_is_direct(void);
 extern "C" void hui_limit_log(void); // runtime/runtime_shims.c
 extern "C" int sceSystemServiceParamGetInt(int id, int *value);
+extern "C" int sceSystemServiceParamGetString(int id, char *buf, std::size_t buf_size);
 extern "C" void hui_heap_stats(std::size_t *live, std::size_t *peak, std::size_t *blocks,
                                std::size_t *failures);
 
@@ -64,6 +66,46 @@ int console_utc_minutes()
     hui::sys::log("[APP] console time zone: offset %d min (0x%08x), summer time %d (0x%08x)", zone,
              static_cast<unsigned>(zone_rc), summer, static_cast<unsigned>(summer_rc));
     return (zone_rc == 0 ? zone : 0) + (summer_rc == 0 && summer ? 60 : 0);
+}
+
+// The console's system name (Settings > System > System Software > Console
+// Information > Console Name): system parameter 6 (up to 64 bytes + NUL).
+std::string console_system_name()
+{
+    char buf[65] = {};
+    const int rc = sceSystemServiceParamGetString(6, buf, sizeof(buf));
+    buf[sizeof(buf) - 1] = '\0';
+    if (rc != 0)
+    {
+        hui::sys::log("[APP] console name unavailable (0x%08x)", static_cast<unsigned>(rc));
+        return {};
+    }
+    std::string name(buf);
+    for (char &ch : name)
+    {
+        const unsigned char byte = static_cast<unsigned char>(ch);
+        if (byte < 0x20 || byte == 0x7f)
+            ch = ' ';
+    }
+    const std::size_t first = name.find_first_not_of(' ');
+    if (first == std::string::npos)
+        return {};
+    const std::size_t last = name.find_last_not_of(' ');
+    name = name.substr(first, last - first + 1);
+    // mDNS service instance labels are capped at 63 UTF-8 bytes (RFC 1035 / mdnssvc).
+    if (name.size() > 63)
+    {
+        std::size_t cut = 63;
+        while (cut > 0 && (static_cast<unsigned char>(name[cut]) & 0xC0) == 0x80)
+            --cut;
+        name.resize(cut);
+        const std::size_t trimmed_end = name.find_last_not_of(' ');
+        if (trimmed_end == std::string::npos)
+            return {};
+        name.resize(trimmed_end + 1);
+    }
+    hui::sys::log("[APP] console name loaded (%zu bytes)", name.size());
+    return name;
 }
 
 using namespace hui;
@@ -100,6 +142,15 @@ bool init_certificates()
         sys::log("[APP] certificate bundle unusable: %s", e.what());
         return false;
     }
+}
+
+// The PlayPlay derivation (p-code + cipher VM). Not fatal: without it the
+// queue stays on the legacy audio-key path, which older accounts still use.
+void init_playplay()
+{
+    if (!pplay::initResources(paths::kPlayPlayDir))
+        sys::log("[APP] PlayPlay resources unavailable under %s; new accounts "
+                 "may not play", paths::kPlayPlayDir);
 }
 
 // Ends the app the way the system expects: stop drawing, then ask it to close
@@ -186,6 +237,7 @@ screens::Model model_from(const Status &status)
     if (!status.heading.empty())
         model.heading = status.heading;
     model.username = status.username;
+    model.display_name = status.display_name;
     model.sign_in = status.sign_in;
     model.home = status.home;
     model.home_loading = status.home_loading;
@@ -440,16 +492,40 @@ void App::run()
     sys::log("[APP] start");
     bell::setDefaultLogger();
 
+    const std::string detected_name = console_system_name();
+    const std::string default_device = detected_name.empty() ? "PS5" : detected_name;
     // The display opens at the saved resolution, falling back to 1080p
     // (everything is drawn at the physical size, so 4K is natively sharp).
-    screens::Settings settings = load_settings();
+    screens::Settings settings = load_settings(paths::kSettings, default_device);
     static constexpr int kModes[3][2] = {{1920, 1080}, {2560, 1440}, {3840, 2160}};
     const int *mode = kModes[std::clamp(settings.resolution, 0, 2)];
     ps5::Display display;
-    if (!display.open(mode[0], mode[1]) && (settings.resolution == 0 || !display.open(1920, 1080)))
+    auto open_and_probe = [&](int w, int h) -> bool {
+        if (!display.open(w, h))
+            return false;
+        // On PS5, ps5-output-register can accept a mode in eglSetDisplayModePS5
+        // and only fail (e.g. 0x80290005 on 1440p) during the first swap.
+        glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT);
+        if (!display.swap())
+        {
+            sys::log("[APP] display probe swap failed at %dx%d (asked %dx%d)",
+                     display.width(), display.height(), w, h);
+            display.close();
+            return false;
+        }
+        return true;
+    };
+    const bool non_default = mode[0] != 1920 || mode[1] != 1080;
+    if (!open_and_probe(mode[0], mode[1]))
     {
-        sys::log("[APP] fatal: display open failed");
-        sys::park();
+        if (non_default)
+            sys::log("[APP] display fallback %dx%d -> 1920x1080", mode[0], mode[1]);
+        if (!non_default || !open_and_probe(1920, 1080))
+        {
+            sys::log("[APP] fatal: display open failed");
+            sys::park();
+        }
     }
     sys::log("[APP] display %dx%d (asked %dx%d)", display.width(), display.height(), mode[0], mode[1]);
     // The heap exists by now (made on the first allocation): its size is what
@@ -498,6 +574,7 @@ void App::run()
     Controller controller;
     controller.set_auto_timezone(screens::zone_for_offset(utc_minutes).iana);
     controller.apply(settings); // before start: the first login uses them
+    init_playplay();
     if (!init_certificates() || !controller.start())
     {
         sys::log("[APP] fatal: could not start");
@@ -519,6 +596,7 @@ void App::run()
         return screens::Clip{now.texture, static_cast<float>(now.w), static_cast<float>(now.h)};
     };
     context.console_utc_minutes = utc_minutes;
+    context.default_device_name = default_device;
     for (int i = 0; i < 4; ++i)
     {
         std::string data;

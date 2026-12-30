@@ -56,9 +56,12 @@ std::unique_ptr<LocalEngine> LocalEngine::start(const EngineConfig &config,
     std::unique_ptr<LocalEngine> engine(new LocalEngine());
     try
     {
+        if (!config.device_id.empty())
+            login->setDeviceId(config.device_id);
         engine->ctx_ = cspot::Context::createFromBlob(login);
         auto &ctx = *engine->ctx_;
         ctx.config.clientId = config.client_id;
+        ctx.config.timeZone = config.timezone;
         ctx.config.audioFormat = static_cast<AudioFormat>(std::clamp(config.quality, 0, 2));
         ctx.config.volume = 65535; // reported to the phone; applied in software
 
@@ -81,7 +84,12 @@ std::unique_ptr<LocalEngine> LocalEngine::start(const EngineConfig &config,
     // Same order as cspot's CLI: spirc, Mercury task, then the player.
     progress(Stage::starting);
     engine->handler_ = std::make_shared<cspot::SpircHandler>(engine->ctx_);
-    engine->ctx_->session->startTask();
+    if (!engine->ctx_->session->startTask())
+    {
+        engine->handler_->disconnect();
+        error = "Couldn't start the Spotify session. Restart Spot5.";
+        return nullptr;
+    }
     engine->player_ = std::make_unique<Player>(engine->handler_, std::move(sink));
     if (!engine->player_->ok())
     {
@@ -188,6 +196,14 @@ void LocalEngine::set_quality(int quality)
     // AudioFormat_OGG_VORBIS_96/160/320 are 0/1/2, the same as the setting.
     // QueuedTrack reads it when it picks the next track's file.
     ctx_->config.audioFormat = static_cast<AudioFormat>(std::clamp(quality, 0, 2));
+}
+
+void LocalEngine::set_timezone(std::string timezone)
+{
+    // PlayPlayKeyFetcher sends it as Time-Zone with the next key request.
+    // The queue thread reads it, so the write goes under the context's mutex.
+    std::scoped_lock lock(ctx_->timeZoneMutex);
+    ctx_->config.timeZone = std::move(timezone);
 }
 
 void LocalEngine::set_volume(int level, bool follow_phone)

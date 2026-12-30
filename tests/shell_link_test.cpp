@@ -140,6 +140,32 @@ void settings_of_a_wrong_type()
     assert(read.background == usual.background && read.card == usual.card && read.volume == usual.volume);
     assert(read.song_menu == usual.song_menu && read.timezone == usual.timezone);
     assert(read.quality == 1); // the good ones still count
+
+    // Console system name default and legacy "PS5" migration.
+    const screens::Settings fresh = app::load_settings("build/tests/missing-settings.json", "PS5-LivingRoom");
+    assert(fresh.device_name == "PS5-LivingRoom" && !fresh.device_name_custom);
+
+    assert(app::write_file(path, R"({"device_name":"PS5"})"));
+    const screens::Settings migrated = app::load_settings(path, "PS5-LivingRoom");
+    assert(migrated.device_name == "PS5-LivingRoom" && !migrated.device_name_custom);
+
+    assert(app::write_file(path, R"({"device_name":"Bedroom"})"));
+    const screens::Settings legacy_custom = app::load_settings(path, "PS5-LivingRoom");
+    assert(legacy_custom.device_name == "Bedroom" && legacy_custom.device_name_custom);
+
+    assert(app::write_file(path, R"({"device_name":"PS5","device_name_custom":true})"));
+    const screens::Settings explicit_ps5 = app::load_settings(path, "PS5-LivingRoom");
+    assert(explicit_ps5.device_name == "PS5" && explicit_ps5.device_name_custom);
+
+    assert(app::write_file(path, R"({"device_name":"OldName","device_name_custom":false})"));
+    const screens::Settings tracked = app::load_settings(path, "PS5-Updated");
+    assert(tracked.device_name == "PS5-Updated" && !tracked.device_name_custom);
+
+    // 64-byte or multi-byte console names are capped at 63 UTF-8 bytes (mDNS DNS label limit).
+    const screens::Settings long_ascii = app::load_settings(path, std::string(64, 'a'));
+    assert(long_ascii.device_name.size() == 63 && !long_ascii.device_name_custom);
+    const screens::Settings long_utf8 = app::load_settings(path, std::string(62, 'a') + "\xC3\xA4");
+    assert(long_utf8.device_name.size() == 62 && !long_utf8.device_name_custom);
 }
 
 } // namespace

@@ -6,7 +6,11 @@
 
 namespace cspot {
 struct TrackFailure {
-  enum class Reason { KEY_REFUSED, UNAVAILABLE, DOWNLOAD };
+  // KEY_OUTDATED: the PlayPlay license endpoint refused the key (403) -
+  // the client's extracted token is stale for the session; the app should
+  // say "check for an update", not blame the account. Appended last: the
+  // app/core IPC carries the index (see core_engine.cpp).
+  enum class Reason { KEY_REFUSED, UNAVAILABLE, DOWNLOAD, KEY_OUTDATED };
 
   Reason reason = Reason::DOWNLOAD;
   std::string name;          // empty when the metadata never came

@@ -46,7 +46,14 @@ std::string failure_text(const cspot::TrackFailure &failure)
     if (!failure.name.empty())
     {
         title = service::drawable(failure.name);
-        // The notice is one line: cut long titles, between characters.
+        // Collapse control characters so multi-line notices cannot hide the reason.
+        for (char &ch : title)
+        {
+            const unsigned char byte = static_cast<unsigned char>(ch);
+            if (byte < 0x20 || byte == 0x7f)
+                ch = ' ';
+        }
+        // Cut long titles between UTF-8 characters.
         std::size_t characters = 0;
         for (std::size_t at = 0; at < title.size(); ++at)
             if ((title[at] & 0xC0) != 0x80 && ++characters > 40)
@@ -61,7 +68,12 @@ std::string failure_text(const cspot::TrackFailure &failure)
     switch (failure.reason)
     {
     case Reason::KEY_REFUSED:
-        text = "Spotify didn't let this PS5 play " + title + ".";
+        text = "Spotify refused to play " + title + " on this player.";
+        break;
+    case Reason::KEY_OUTDATED:
+        // Observed fact + the action; a 403 alone cannot prove the token was
+        // retired, so the message does not claim more than it saw.
+        text = title + " won't play here: Spotify stopped answering this player's key requests. Check for a Spot5 update.";
         break;
     case Reason::UNAVAILABLE:
         text = title + " isn't available in your country or for your account.";
@@ -70,7 +82,7 @@ std::string failure_text(const cspot::TrackFailure &failure)
         text = "Couldn't download " + title + ". Check the network.";
         break;
     }
-    if (failure.name.empty() && failure.reason == Reason::UNAVAILABLE)
+    if (failure.name.empty() && (failure.reason == Reason::UNAVAILABLE || failure.reason == Reason::KEY_OUTDATED))
         text[0] = 'T';
     return failure.repeated ? "Paused after 3 failed songs. " + text : text;
 }
@@ -251,6 +263,8 @@ void Controller::handle_commands()
             {
                 std::scoped_lock guard(lock_);
                 requests_.clear(); // asked for with that account
+                status_.username.clear();
+                status_.display_name.clear();
                 status_.page = nullptr;
                 status_.search = nullptr;
                 status_.home = nullptr;
@@ -259,6 +273,8 @@ void Controller::handle_commands()
                 status_.artist = nullptr;
             }
             library_asked_ms_ = 0;
+            profile_asked_ms_ = 0;
+            profile_tries_ = 0;
             if (std::remove(paths::kCredentials.c_str()) == 0)
                 hui::sys::log("[APP] saved login forgotten");
             else
@@ -351,7 +367,10 @@ void Controller::apply_settings()
     session_->engine().set_quality(settings_.quality);
     session_->engine().set_volume(settings_.volume, settings_.phone_volume);
     if (rezoned)
+    {
         session_->browser().set_timezone(timezone()); // the next Home refresh uses it
+        session_->engine().set_timezone(timezone()); // the next key request uses it
+    }
     session_->engine().set_card(settings_.card);
     session_->engine().set_share(settings_.share);
     session_->engine().set_repeat(settings_.repeat);
@@ -395,21 +414,28 @@ void Controller::start_pairing()
     {
         std::scoped_lock guard(lock_);
         status_.username.clear();
+        status_.display_name.clear();
         status_.sign_in = {};
     }
+    profile_asked_ms_ = 0;
+    profile_tries_ = 0;
     // First the code: the pairing helper below can take seconds to answer.
-    // Its client id is the default one even with a config.json: Spotify allows
+    // Keep the keymaster id even though native calls use Config::client_id
+    // (or a config.json override): the desktop's own web login page
+    // (login.spa) uses this id for that OAuth flow, and Spotify allows
     // signing in with a code for few ids.
     if (!code_)
-        code_ = service::CodeLogin::start(Config{}.client_id, "https://accounts.spotify.com");
+        code_ = service::CodeLogin::start("65b708073fc0480ea92a077233ca87bd", "https://accounts.spotify.com");
     start_phone_pairing();
     set_state(State::Pairing);
 }
 
 void Controller::start_phone_pairing()
 {
+    Config config;
     std::string error;
-    pairing_ = service::Pairing::start(settings_.device_name, error);
+    if (load_config(config, error))
+        pairing_ = service::Pairing::start(settings_.device_name, config.client_id, error);
     if (!pairing_)
         hui::sys::log("[APP] pairing: %s", error.c_str());
     std::scoped_lock guard(lock_);
@@ -530,10 +556,15 @@ void Controller::start_session(std::shared_ptr<cspot::LoginBlob> login, std::uin
     set_step(screens::Step::home);
     {
         std::scoped_lock guard(lock_);
-        status_.username = session_->engine().username();
+        const std::string next_user = session_->engine().username();
+        if (status_.username != next_user)
+            status_.display_name.clear();
+        status_.username = next_user;
     }
     session_since_ms_ = now_ms();
     home_asked_ms_ = 0; // a new session checks Home's age at once
+    profile_asked_ms_ = 0;
+    profile_tries_ = 0;
     premium_told_ = false;
     set_state(State::Ready);
 }
@@ -544,6 +575,17 @@ void Controller::step_ready()
     if (!check_engine())
         return;
     publish_now_playing();
+    if (const std::string name = session_->engine().username(); !name.empty())
+    {
+        std::scoped_lock guard(lock_);
+        if (status_.username != name)
+        {
+            status_.username = name;
+            status_.display_name.clear();
+            profile_asked_ms_ = 0;
+            profile_tries_ = 0;
+        }
+    }
     step_browser();
     report_playback();
     if (!session_->engine().connected())
@@ -641,6 +683,12 @@ void Controller::step_browser()
 
     if (std::string notice = browser.take_notice(); !notice.empty())
         set_notice(notice);
+    if (std::optional<service::ProfileName> profile = browser.take_display_name())
+    {
+        std::scoped_lock guard(lock_);
+        if (profile->username == status_.username)
+            status_.display_name = std::move(profile->display_name);
+    }
     if (auto library = browser.take_library())
     {
         std::scoped_lock guard(lock_);
@@ -750,6 +798,26 @@ void Controller::step_browser()
     if (age > kHomeMaxAgeMs && !browser.busy() &&
         (home_asked_ms_ == 0 || now_ms() - home_asked_ms_ > kRetryGapMs))
         refresh_home(browser.fetched_ms() == 0 ? "first time" : "over an hour old");
+
+    // Fetch display name only after launch finishes so it never queues ahead of Home.
+    if (status().step == screens::Step::done && !browser.busy())
+    {
+        std::string user;
+        bool need_profile = false;
+        {
+            std::scoped_lock guard(lock_);
+            user = status_.username;
+            need_profile = !user.empty() && status_.display_name.empty();
+        }
+        constexpr int kMaxProfileTries = 3;
+        if (need_profile && profile_tries_ < kMaxProfileTries &&
+            (profile_asked_ms_ == 0 || now_ms() - profile_asked_ms_ > kRetryGapMs))
+        {
+            profile_asked_ms_ = now_ms();
+            ++profile_tries_;
+            browser.refresh_profile(user);
+        }
+    }
 
     // Launch: Home first (if it was refreshed above), then its covers.
     const screens::Step step = status().step;

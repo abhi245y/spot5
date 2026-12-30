@@ -197,6 +197,11 @@ int main()
     assert(!first.sent.login_credentials.has_username); // left out, as librespot does
     assert(first.sent.login_credentials.typ == 3);
     assert(sent_data(first) == bytes(token));
+    assert(first.sent.system_info.os == Os_OS_LINUX);
+    assert(first.sent.system_info.cpu_family == CpuFamily_CPU_X86_64);
+    assert(std::string(first.sent.system_info.device_id) == blob->getDeviceId());
+    assert(std::string(first.sent.system_info.system_information_string) == "Spotify 1.3.12");
+    assert(first.sent.has_version_string && std::string(first.sent.version_string) == "Spotify 1.3.12.2781");
     assert(first.kept == bytes("reusable"));
     // The blob a reconnect uses no longer holds the token.
     assert(blob->username == "someone" && blob->authType == 1 && blob->authData == bytes("reusable"));
@@ -205,23 +210,57 @@ int main()
     assert(again.sent.login_credentials.has_username);
     assert(std::string(again.sent.login_credentials.username) == "someone");
     assert(again.sent.login_credentials.typ == 1 && sent_data(again) == bytes("reusable"));
+    assert(std::string(again.sent.system_info.device_id) == blob->getDeviceId());
 
-    // A pairing or saved login is kept as it was, whatever Spotify sends back.
+    // A pairing or saved login without deviceId still loads cleanly and keeps its
+    // newly generated 40-char hex id.
     auto saved = std::make_shared<cspot::LoginBlob>("PS5");
+    const std::string generated_id = saved->getDeviceId();
+    assert(generated_id.size() == 40);
     saved->loadJson("{\"authData\":\"b2xk\",\"authType\":1,\"username\":\"me\"}");
-    assert(authenticate(saved, "someone").kept == bytes("reusable"));
+    assert(saved->getDeviceId() == generated_id);
+    const Login saved_login = authenticate(saved, "someone");
+    assert(saved_login.kept == bytes("reusable"));
+    assert(std::string(saved_login.sent.system_info.device_id) == generated_id);
     assert(saved->username == "me" && saved->authType == 1 && saved->authData == bytes("old"));
 
-    // What Session::start saves.
+    // What Session::start saves (persists deviceId across restarts/renames).
     cspot::Context context;
     context.config.username = blob->username;
     context.config.authData = first.kept;
+    context.config.deviceId = blob->getDeviceId();
     const auto json = nlohmann::json::parse(context.getCredentialsJson());
-    assert(json["authType"] == 1 && json["username"] == "someone");
+    assert(json["authType"] == 1 && json["username"] == "someone" && json["deviceId"] == blob->getDeviceId());
     assert(context.getCredentialsJson().find("BQ") == std::string::npos);
-    cspot::LoginBlob reloaded("PS5");
+    cspot::LoginBlob reloaded("OtherName");
+    assert(reloaded.getDeviceId() != blob->getDeviceId());
     reloaded.loadJson(json.dump());
     assert(reloaded.username == "someone" && reloaded.authType == 1 && reloaded.authData == bytes("reusable"));
+    assert(reloaded.getDeviceId() == blob->getDeviceId());
+
+    // App -> core handoff: toJson() carries deviceId and setDeviceId() adopts
+    // a valid id while ignoring empty or oversized values.
+    cspot::LoginBlob handoff("OtherName");
+    handoff.loadJson(reloaded.toJson());
+    assert(handoff.getDeviceId() == blob->getDeviceId());
+    const std::string explicit_id(40, 'a');
+    handoff.setDeviceId(explicit_id);
+    assert(handoff.getDeviceId() == explicit_id);
+    handoff.setDeviceId("");
+    handoff.setDeviceId(std::string(sizeof(SystemInfo::device_id), 'b'));
+    assert(handoff.getDeviceId() == explicit_id);
+
+    // Zeroconf getInfo advertises the clientID and modern protocol fields so
+    // phone pairing produces credentials login5 accepts.
+    const auto zc = nlohmann::json::parse(handoff.buildZeroconfInfo("65b708073fc0480ea92a077233ca87bd"));
+    assert(zc["status"] == 101 && zc["spotifyError"] == 0);
+    assert(zc["version"] == "2.9.0" && zc["resolverVersion"] == "1");
+    assert(zc["scope"] == "streaming" && zc["supported_capabilities"] == 1);
+    assert(zc["supported_drm_media_formats"].is_array() && zc["supported_drm_media_formats"].empty());
+    assert(zc["clientID"] == "65b708073fc0480ea92a077233ca87bd");
+    assert(zc["deviceID"] == explicit_id && zc["remoteName"] == "OtherName");
+    const auto zc_no_id = nlohmann::json::parse(handoff.buildZeroconfInfo());
+    assert(!zc_no_id.contains("clientID"));
 
     std::puts("token login: ok");
 }

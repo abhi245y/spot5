@@ -1,0 +1,65 @@
+#pragma once
+
+#include <functional>  // for function
+#include <memory>      // for unique_ptr
+#include <string>
+#include <vector>
+
+namespace pplay {
+class Cipher;
+}
+
+namespace cspot {
+struct Context;
+
+/**
+ * Fetches the audio decryption cipher through Spotify's PlayPlay license
+ * service (content-agnostic "FlatFile" path), the way current Premium
+ * accounts are served: the legacy Access Point audio-key request is refused
+ * for accounts created after the eSDK v1 cut-off, while the PlayPlay key
+ * endpoint answers them.
+ *
+ * Wire flow (one HTTPS POST per file):
+ *   POST {spclient}/playplay/v1/key/{fileIdHex}
+ *     body: spotify.stream.PlayPlayLicenseRequest (protobuf)
+ *     -> 24-byte reply: obfuscated_key (field 1) + companion (field 2)
+ *
+ * The raw reply goes through the derivation of the current clients: the
+ * p-code key derivation turns it into the 28-byte record, and the cipher
+ * VM expands the record into the 744-byte state CDNAudioFile decrypts with
+ * (AES-128-CTR compatible; see pplay/cvm.h).
+ *
+ * The returned cipher is null when the request or derivation failed.
+ */
+class PlayPlayKeyFetcher {
+ public:
+  explicit PlayPlayKeyFetcher(std::shared_ptr<Context> ctx);
+
+  /**
+   * @brief Requests and derives the audio cipher for one file.
+   * @param fileId      the 20-byte Spotify file id (from storage-resolve)
+   * @param accessKey   the Bearer access token
+   * @param clientToken the Client-Token header of the session; empty omits it
+   * @param alive       checked while waiting out a retry, so a shutdown does
+   *                    not sleep through it; false gives up (null cipher)
+   * @returns a cipher at block 0, or null on any failure
+   */
+  std::unique_ptr<pplay::Cipher> fetchCipher(
+      const std::vector<uint8_t>& fileId, const std::string& accessKey,
+      const std::string& clientToken, const std::function<bool()>& alive);
+
+  /**
+   * Why the last fetchCipher() failed, so the queue can say which failure it
+   * saw: Refused is the license endpoint answering 403 (the token this build
+   * carries was retired) - the queue latches on it and stops firing
+   * dead-token requests. Read on the queue thread right after the call;
+   * fetchCipher serialises on gLicenseMutex and has one caller.
+   */
+  enum class Outcome { Ok, Refused, Network, Malformed };
+  Outcome lastOutcome() const { return outcome; }
+
+ private:
+  std::shared_ptr<Context> ctx;
+  Outcome outcome = Outcome::Ok;
+};
+}  // namespace cspot

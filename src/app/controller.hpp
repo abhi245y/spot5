@@ -61,6 +61,7 @@ struct Status
     std::string message; // why we are in Error/Reconnecting
     std::string heading; // what kind of Error, in a few words
     std::string username; // the signed-in account, once connected
+    std::string display_name; // human-readable Spotify profile name, when fetched
     screens::SignIn sign_in; // while Pairing
     NowPlaying now_playing;
     int volume = -1; // changed in the Control Center (Background play); -1: unknown
@@ -164,6 +165,8 @@ class Controller
     std::int64_t home_asked_ms_ = 0; // last refresh request, to keep calls rare
     std::int64_t artwork_since_ms_ = 0; // launch: when Step::artwork began
     std::int64_t library_asked_ms_ = 0; // last library request, to keep calls rare
+    std::int64_t profile_asked_ms_ = 0; // last display-name request
+    int profile_tries_ = 0;             // capped per session so we never burst
     std::string artist_uri_;            // the artist page asked for last
     std::string search_query_;          // the search asked for last
     // Recent searches, changed and saved (controller thread).

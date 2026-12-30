@@ -29,7 +29,8 @@ APP_DEFINITIONS := CSPOT_REV=$(CSPOT_REV) GL_GLEXT_PROTOTYPES=1 BELL_TASK_MIN_ST
 APP_INCLUDE_PATHS := src build/generated $(OPENGL_SDK)/include \
 	$(BELL)/main/io/include $(BELL)/main/utilities/include $(BELL)/main/platform \
 	$(BELL)/external/nanopb $(BELL)/external/nlohmann_json/include $(BELL)/external/tremor \
-	$(BELL)/external/civetweb/include $(CSPOT)/include third_party/cspot/generated .deps/src/mbedtls-3.6.4/include \
+	$(BELL)/external/civetweb/include $(CSPOT)/include $(CSPOT)/src third_party/cspot/generated \
+	.deps/src/mbedtls-3.6.4/include \
 	.deps/src/libwebp-1.4.0/src .deps/src/harfbuzz-11.2.1/src
 APP_STATIC_ARCHIVES := build/deps/libbell.a build/deps/libmbedtls.a build/deps/libwebpdec.a build/deps/libharfbuzz.a \
 	.deps/ps5-opengl/libps5opengl-group.a
@@ -80,9 +81,11 @@ core: build/spot5-core.elf
 shell: | $(PAYLOAD_SDK_READY)
 	@$(MAKE) --no-print-directory -C shell PS5_PAYLOAD_SDK=$(PAYLOAD_SDK)
 # The app and the core tell by this whether they are of the same build.
+# spot5: assets/playplay is in the hash - an asset-only release (a token
+# rotation) must not let a running core keep its stale in-memory resources.
 build/generated/build_id.h: FORCE
 	@mkdir -p $(@D)
-	@echo "#define SPOT5_BUILD_ID \"$$(find $(CSPOT_DIRS) src helper shell/src shell/scripts shell/assets shell/vendor $(wildcard shell/tools/*.py) shell/Makefile Makefile assets/x509_bundle.bin -type f | LC_ALL=C sort | xargs cat | sha256sum | cut -c1-12)\"" > $@.new
+	@echo "#define SPOT5_BUILD_ID \"$$(find $(CSPOT_DIRS) src helper shell/src shell/scripts shell/assets shell/vendor $(wildcard shell/tools/*.py) shell/Makefile Makefile assets/x509_bundle.bin assets/playplay -type f | LC_ALL=C sort | xargs cat | sha256sum | cut -c1-12)\"" > $@.new
 	@cmp -s $@.new $@ || cp $@.new $@
 build/generated/shell_elf.c: shell
 	@mkdir -p $(@D)
