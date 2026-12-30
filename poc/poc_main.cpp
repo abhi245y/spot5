@@ -14,12 +14,14 @@
 //
 //   poc --dump-context [--out file] [creds.json] [playlist-uri] [bundle]
 //
-// Research mode (--ad): after auth, fetch one preroll ad through AdFetch
-// and print the parsed AdSpec and decisions (no audio path, no beacons).
+// Research mode (--ad): after auth, prove the preroll path end to end -
+// fetch one ad through AdFetch, verify its ogg through the license path and
+// CDNAudioFile, fire the measurement pixels, and consume it through
+// PrerollPlayer (what the player's gate calls).
 //
 //   poc --ad [creds.json] [track-or-playlist-uri] [bundle] [client-id]
 //
-// Exit codes: 0 audio/ad verified, 1 login failed, 2 the track/ad failed.
+// Exit codes: 0 the whole path verified, 1 login failed, 2 ad/audio failed.
 
 #include <algorithm>
 #include <chrono>
@@ -146,9 +148,10 @@ int main(int argc, char** argv) {
 
     ctx->session->startTask();
 
-    // Module A wire proof (--ad): fetch and parse one ad via AdFetch, then
-    // print the parsed AdSpec and decisions. Touches no audio path and fires
-    // no beacons.
+    // The preroll proof (--ad): fetch an ad through AdFetch, print the
+    // AdSpec + decisions, verify the ogg through the real audio path, fire
+    // the measurement pixels, and consume it through PrerollPlayer - the
+    // whole path the player's gate runs.
     if (adMode) {
       const std::string defaultContext =
           "spotify:playlist:37i9dQZF1DXcBWIGoYBM5M";
@@ -302,15 +305,20 @@ int main(int argc, char** argv) {
 
       // The full preroll path through PrerollPlayer - what the player's gate
       // calls: fetch + resolve + paced consumption + pixels + EndAd.
+      int64_t consumed = 0;
       {
         cspot::PrerollPlayer preroll(ctx);
-        const int64_t consumed =
-            preroll.consume(state.contextUri, state.currentTrackUri,
-                            []() { return true; });
+        consumed = preroll.consume(state.contextUri, state.currentTrackUri,
+                                   []() { return true; });
         std::printf("== preroll consumed: %lld ms ==\n",
                     static_cast<long long>(consumed));
       }
-      return res.outcome == cspot::AdFetch::Outcome::Ok && audioOk ? 0 : 2;
+      // The proof is the whole path: the wire fetch, the audio's OggS, and a
+      // preroll that was actually consumed.
+      return res.outcome == cspot::AdFetch::Outcome::Ok && audioOk &&
+                     consumed > 0
+                 ? 0
+                 : 2;
     }
 
     // Research mode: the browser's queue call (context-resolve), the body
@@ -798,7 +806,9 @@ int main(int argc, char** argv) {
               }
             } else if (file.find("https://") == 0) {
               // The mp3 variant: a direct CDN URL - fetch its first bytes.
-              auto mh = headers;
+              // Bare headers: this is a response-supplied CDN, not the API,
+              // so the bearer/client-token do not ride along.
+              auto mh = bell::HTTPClient::Headers{};
               auto mr = bell::HTTPClient::get(file, mh);
               std::printf("   direct GET -> HTTP %d, %zu bytes\n",
                           mr->statusCode(), mr->body().size());

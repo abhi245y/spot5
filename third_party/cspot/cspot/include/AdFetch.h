@@ -58,7 +58,10 @@ class AdFetch {
     std::string title;
     TrackingEvents trackingEvents;
 
-    bool valid() const { return oggFileId.size() == 20 || !mp3Url.empty(); }
+    // Only the ogg entry is playable here (the repo links Tremor, no MP3
+    // decoder); an mp3-only ad is not a candidate, so AdFetch moves on to the
+    // next entry instead of handing back something the player must drop.
+    bool valid() const { return oggFileId.size() == 20; }
   };
 
   enum class Outcome { Ok, NoAd, Refused, Network, Malformed };

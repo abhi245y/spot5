@@ -283,17 +283,36 @@ AdFetch::Result AdFetch::fetch(const State& state,
     }
   }
 
+  // pod.stream carries the ads. A present-but-wrong-typed pod or stream is a
+  // schema surprise (Malformed); an empty or unplayable stream is simply no ad
+  // right now (NoAd) - the caller fails open either way.
   const auto podIt = json.find("pod");
-  if (podIt != json.end() && podIt->is_object()) {
-    const auto streamIt = podIt->find("stream");
-    if (streamIt != podIt->end() && streamIt->is_array()) {
-      for (const auto& entry : *streamIt) {
-        if (auto parsed = parseAdEntry(entry)) {
-          result.ad = std::move(*parsed);
-          break;
+  bool podMalformed = false;
+  if (podIt != json.end()) {
+    if (!podIt->is_object()) {
+      podMalformed = true;
+    } else {
+      const auto streamIt = podIt->find("stream");
+      if (streamIt != podIt->end()) {
+        if (!streamIt->is_array()) {
+          podMalformed = true;
+        } else {
+          for (const auto& entry : *streamIt) {
+            if (auto parsed = parseAdEntry(entry)) {
+              result.ad = std::move(*parsed);
+              break;
+            }
+          }
         }
       }
     }
+  }
+
+  if (podMalformed) {
+    CSPOT_LOG(info, "ad-logic prefetch: pod/stream has an unexpected shape");
+    outcome = Outcome::Malformed;
+    result.outcome = outcome;
+    return result;
   }
 
   if (!result.ad) {
