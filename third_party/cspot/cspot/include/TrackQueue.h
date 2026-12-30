@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "BellTask.h"
+#include "EventPublisher.h"
 #include "PlaybackState.h"
 #include "TrackFailure.h"
 #include "TrackReference.h"
@@ -79,6 +80,9 @@ class QueuedTrack {
   // cut-off and stays disabled unless resources are missing, SPOT5_NO_PLAYPLAY
   // is set, or SPOT5_LEGACY_AUDIO_KEY re-enables fallback after playPlayTried.
   const std::vector<uint8_t>& getFileId() const { return fileId; }
+  const std::vector<uint8_t>& getTrackId() const { return trackId; }
+  AudioFormat getFileFormat() const { return fileFormat; }
+  bool usedPlayPlay() const { return playPlayCipher != nullptr; }
   void setAudioKey(std::vector<uint8_t> key) { audioKey = std::move(key); }
   // The cipher from the PlayPlay derivation; when set, it replaces the
   // 16-byte audioKey for decryption (see CDNAudioFile). Defined out of line:
@@ -86,6 +90,7 @@ class QueuedTrack {
   // header only have the forward declaration.
   void setPlayPlayCipher(std::unique_ptr<pplay::Cipher> cipher);
   bool playPlayTried = false;
+  bool telemetrySent = false;  // spot5: guarded by TrackQueue::tracksMutex
 
   // --- Steps ---
   void stepLoadMetadata(
@@ -192,11 +197,13 @@ class TrackQueue : public bell::Task {
 
   std::shared_ptr<cspot::AccessKeyFetcher> accessKeyFetcher;
   std::shared_ptr<cspot::PlayPlayKeyFetcher> playPlayKeyFetcher;
+  std::shared_ptr<cspot::EventPublisher> eventPublisher;
   std::shared_ptr<PlaybackState> playbackState;
   std::shared_ptr<cspot::Context> ctx;
   std::shared_ptr<bell::WrappedSemaphore> processSemaphore;
 
   std::deque<std::shared_ptr<QueuedTrack>> preloadedTracks;
+  std::deque<EventPublisher::TrackEvent> pendingTelemetry;
   std::vector<TrackReference> currentTracks;
   std::mutex tracksMutex, runningMutex;
 
@@ -214,10 +221,13 @@ class TrackQueue : public bell::Task {
   int haltedIndex = -1;  // spot5: see halt()
   unsigned loadCount = 0;
   std::weak_ptr<QueuedTrack> consumed;  // spot5: the decoder took it last
+  bool consumedSequential = false;      // spot5: true on next-track advance
 
   bool isRunning = false;
 
   void processTrack(std::shared_ptr<QueuedTrack> track);
+  void enqueueTelemetryUnlocked(const std::shared_ptr<QueuedTrack>& track,
+                                bool isSequential);
   bool queueNextTrack(int offset = 0, uint32_t positionMs = 0);
   bool skipTrackUnlocked(SkipDirection dir, bool expectNotify);
 };

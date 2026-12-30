@@ -1,0 +1,106 @@
+syntax = "proto3";
+
+// Minimal subset of spotify.event_sender (gabito.proto) for spclient
+// POST /gabo-receiver-service/v3/events/.
+// Field numbers and wire types match go-librespot's
+// proto/spotify/event_sender/gabito.proto and the Spotify Linux desktop
+// 1.3.12.2781 binary (include/RawCoreStream.proto + context_*.proto).
+//
+// Trimmed from the 1667-line gabito.proto:
+// - Non-desktop / unpopulated contexts: Application, ClientContextId, Device,
+//   MonotonicClock, Os, Sdk (Spot5 has no honest EventSender C++ SDK version
+//   or OS-level monotonic clock store).
+// - Local LMDB persistence / accounting messages: EventEntity, DroppedEvents,
+//   DroppedEventByEventName, InstallationEntity, InstallationData,
+//   RateLimitedEventsEntity, RecordId, SequenceNumberEntity (fire-and-forget;
+//   Spot5 keeps no on-disk pending-event queue).
+// - All other ~100 telemetry event types (Ad*, Audio*, Cache*, Connect*,
+//   Desktop*, Download, EventSender*, LegacyEndSong, LocalFiles*, Offline*,
+//   Playback*, RawCoreStreamStart, RawCoreStreamSegment, etc.). Desktop 1.3.12
+//   carries RawCoreStream (not LegacyEndSong or RawCoreStreamStart).
+// - RawCoreStream fields that have no honest Spot5 value at track start:
+//   end-of-stream counters/reasons (ms_played, ms_played_nominal, reason_end,
+//   source_end), video/ad/narration/social/jam/referrer/UI interaction fields,
+//   and internal playback_stack/provider strings.
+
+// Matches spotify.event_sender.ApplicationDesktop (fragment: context_application_desktop).
+message EventSenderApplicationDesktop {
+  string version_string = 1;
+  int64 version_code = 2;
+  bytes session_id = 3;
+}
+
+// Matches spotify.event_sender.ClientId (fragment: context_client_id).
+message EventSenderClientId {
+  bytes value = 1;
+}
+
+// Matches spotify.event_sender.DeviceDesktop (fragment: context_device_desktop).
+message EventSenderDeviceDesktop {
+  string platform_type = 1;
+  string device_manufacturer = 2;
+  string device_model = 3;
+  string device_id = 4;
+  string os_version = 5;
+}
+
+// Matches spotify.event_sender.InstallationId (fragment: context_installation_id).
+message EventSenderInstallationId {
+  bytes value = 1;
+}
+
+// Matches spotify.event_sender.Time (fragment: context_time).
+message EventSenderTime {
+  int64 value = 1;
+}
+
+// Matches spotify.event_sender.EventEnvelope.
+message EventEnvelope {
+  reserved 1;
+
+  string event_name = 2;
+
+  repeated EventFragment event_fragment = 3;
+  message EventFragment {
+    string name = 1;
+    bytes data = 2;
+  }
+
+  bytes sequence_id = 4;
+  int64 sequence_number = 5;
+}
+
+// Matches spotify.event_sender.PublishEventsRequest.
+message PublishEventsRequest {
+  repeated EventEnvelope event = 1;
+  bool suppress_persist = 2;
+}
+
+// Matches spotify.event_sender.PublishEventsResponse.
+message PublishEventsResponse {
+  repeated EventError error = 1;
+  message EventError {
+    int32 index = 1;
+    bool transient = 2;
+    int32 reason = 3;
+  }
+}
+
+// Subset of spotify.event_sender.RawCoreStream (fragment: message).
+// Only fields Spot5 can populate honestly when a track starts playing are kept.
+message RawCoreStream {
+  optional bytes playback_id = 1;
+  optional bytes media_id = 4;
+  optional string media_type = 5;
+  optional string reason_start = 10;
+  optional int64 playback_start_time = 13;
+  optional bool shuffle = 21;
+  optional string audio_format = 22;
+  optional string play_context = 23;
+  optional string content_uri = 24;
+  optional string displayed_content_uri = 25;
+  optional bool content_is_downloaded = 26;
+  optional bool incognito_mode = 27;
+  optional int64 core_version = 37;
+  optional bool client_offline_at_stream_start = 42;
+}

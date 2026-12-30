@@ -13,6 +13,7 @@
 #include <cstdlib>
 #include <exception>
 
+#include "ConstantParameters.h"
 #include "HTTPClient.h"
 #include "app/config.hpp"
 #include "platform/ps5/system.hpp"
@@ -297,7 +298,7 @@ std::vector<std::uint8_t> CoverLoader::fetch(const std::string &url, Connection 
         bell::HTTPClient::Response &response = *slot;
         const int opened_before = response.openCount();
         const long long started = now_ms();
-        response.get(url);
+        response.get(url, {{"User-Agent", cspot::userAgent}});
         bytes = response.bytes();
         // Opens during this request (a dropped keep-alive reconnects), plus
         // the one connect() just made for a new connection.

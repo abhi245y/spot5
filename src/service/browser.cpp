@@ -18,6 +18,7 @@
 
 #include "AccessKeyFetcher.h"
 #include "CSpotContext.h"
+#include "ConstantParameters.h"
 #include "HTTPClient.h"
 #include "app/config.hpp"
 #include "nlohmann/json.hpp"
@@ -871,7 +872,7 @@ void Browser::fetch_canvas(const std::string &uri)
             url = pb::first(field.bytes, 2);
     if (url.rfind("https://", 0) == 0) // some are still pictures: those the clip reader refuses
     {
-        const auto file = bell::HTTPClient::get(url, {});
+        const auto file = bell::HTTPClient::get(url, {{"User-Agent", cspot::userAgent}});
         const std::string clip(file->statusCode() == 200 ? std::string(file->body()) : std::string()); // may come without a length
         hui::sys::log("[HOME] canvas: HTTP %d, %zu bytes", file->statusCode(), clip.size());
         if (clip.empty())

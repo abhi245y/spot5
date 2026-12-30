@@ -494,6 +494,7 @@ TrackQueue::TrackQueue(std::shared_ptr<cspot::Context> ctx,
       ctx(ctx) {
   accessKeyFetcher = std::make_shared<cspot::AccessKeyFetcher>(ctx);
   playPlayKeyFetcher = std::make_shared<cspot::PlayPlayKeyFetcher>(ctx);
+  eventPublisher = std::make_shared<cspot::EventPublisher>(ctx);
   processSemaphore = std::make_shared<bell::WrappedSemaphore>();
   playableSemaphore = std::make_shared<bell::WrappedSemaphore>();
 
@@ -561,6 +562,22 @@ void TrackQueue::runTask() {
         this->processTrack(track);
       }
     }
+
+    // spot5: drain fire-and-forget track-start events on the queue thread so
+    // telemetry never blocks audio decoding or Mercury packet handling.
+    while (isRunning && !accessKey.empty()) {
+      EventPublisher::TrackEvent ev;
+      {
+        std::scoped_lock lock(tracksMutex);
+        if (pendingTelemetry.empty()) {
+          break;
+        }
+        ev = std::move(pendingTelemetry.front());
+        pendingTelemetry.pop_front();
+      }
+      eventPublisher->publishTrackStart(ev, accessKey,
+                                        accessKeyFetcher->getClientToken());
+    }
   }
 }
 
@@ -586,6 +603,11 @@ std::shared_ptr<QueuedTrack> TrackQueue::consumeTrack(
     offset = 0;
 
     consumed = preloadedTracks[0];
+    consumedSequential = false;
+    if (preloadedTracks[0]->state == QueuedTrack::State::READY) {
+      enqueueTelemetryUnlocked(preloadedTracks[0], false);
+      processSemaphore->give();
+    }
     return preloadedTracks[0];
   }
 
@@ -613,6 +635,11 @@ std::shared_ptr<QueuedTrack> TrackQueue::consumeTrack(
 
   // Return the current track
   consumed = preloadedTracks[offset];
+  consumedSequential = (prevTrackIter != preloadedTracks.end());
+  if (preloadedTracks[offset]->state == QueuedTrack::State::READY) {
+    enqueueTelemetryUnlocked(preloadedTracks[offset], consumedSequential);
+    processSemaphore->give();
+  }
   return preloadedTracks[offset];
 }
 
@@ -681,12 +708,46 @@ void TrackQueue::processTrack(std::shared_ptr<QueuedTrack> track) {
           // Queue a new track to preload
           queueNextTrack(preloadedTracks.size());
         }
+        // spot5: if the player/POC already took this track while it was
+        // loading, enqueue its track-start event once it becomes READY.
+        if (consumed.lock() == track) {
+          enqueueTelemetryUnlocked(track, consumedSequential);
+        }
       }
       break;
     default:
       // Do not perform any action
       break;
   }
+}
+
+void TrackQueue::enqueueTelemetryUnlocked(
+    const std::shared_ptr<QueuedTrack>& track, bool isSequential) {
+  if (!track || track->state != QueuedTrack::State::READY ||
+      track->telemetrySent) {
+    return;
+  }
+  track->telemetrySent = true;
+
+  EventPublisher::TrackEvent ev;
+  ev.uri = track->ref.uri;
+  ev.contextUri = track->ref.context;
+  ev.trackName = track->trackInfo.name;
+  ev.trackGid =
+      !track->getTrackId().empty() ? track->getTrackId() : track->ref.gid;
+  ev.fileId = track->getFileId();
+  ev.type = track->ref.type;
+  ev.fileFormat = track->getFileFormat();
+  ev.durationMs = track->trackInfo.duration;
+  ev.usedPlayPlay = track->usedPlayPlay();
+  ev.hasShuffle = playbackState->innerFrame.state.has_shuffle;
+  ev.shuffle = playbackState->innerFrame.state.shuffle;
+  ev.isSequential = isSequential;
+
+  if (pendingTelemetry.size() >= 8) {
+    pendingTelemetry.pop_front();
+  }
+  pendingTelemetry.push_back(std::move(ev));
 }
 
 bool TrackQueue::queueNextTrack(int offset, uint32_t positionMs) {
