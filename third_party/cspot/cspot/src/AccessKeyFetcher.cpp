@@ -147,10 +147,21 @@ static std::vector<uint8_t> postProtobuf(
                 text.data());
     }
     {
+      // spot5: truncate - the login5 body carries the stored credentials
+      // (authData) and these lines land in the persistent logs (the console
+      // serves them over anonymous FTP). The first 64 bytes cover client_info
+      // (client id + device id), which is what wire checks need; the rest
+      // shows only the body length.
+      constexpr std::size_t kLoggedBodyBytes = 64;
       std::string hex;
-      for (uint8_t b : body) {
-        hex += "0123456789abcdef"[b >> 4];
-        hex += "0123456789abcdef"[b & 15];
+      for (std::size_t i = 0;
+           i < body.size() && i < kLoggedBodyBytes; i++) {
+        hex += "0123456789abcdef"[body[i] >> 4];
+        hex += "0123456789abcdef"[body[i] & 15];
+      }
+      if (body.size() > kLoggedBodyBytes) {
+        hex += "...(+" + std::to_string(body.size() - kLoggedBodyBytes) +
+               " bytes)";
       }
       CSPOT_LOG(debug, "POST %s body %d bytes: %s", url.c_str(),
                 (int)body.size(), hex.c_str());
