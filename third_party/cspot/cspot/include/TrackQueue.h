@@ -74,10 +74,10 @@ class QueuedTrack {
   // Will return nullptr if the track is not ready
   std::shared_ptr<cspot::CDNAudioFile> getAudioFile();
 
-  // spot5: the PlayPlay (content-agnostic) key path. The legacy Access Point
-  // key exchange refuses accounts newer than the eSDK v1 cut-off; the queue
-  // tries PlayPlay first (playPlayTried, once per track) and falls back to
-  // the audio key for older accounts.
+  // spot5: the PlayPlay (content-agnostic) key path, used for all accounts.
+  // the legacy Access Point key exchange refuses accounts after the eSDK v1
+  // cut-off and stays disabled unless resources are missing, SPOT5_NO_PLAYPLAY
+  // is set, or SPOT5_LEGACY_AUDIO_KEY re-enables fallback after playPlayTried.
   const std::vector<uint8_t>& getFileId() const { return fileId; }
   void setAudioKey(std::vector<uint8_t> key) { audioKey = std::move(key); }
   // The cipher from the PlayPlay derivation; when set, it replaces the

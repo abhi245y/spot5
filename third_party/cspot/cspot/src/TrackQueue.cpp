@@ -587,17 +587,22 @@ void TrackQueue::processTrack(std::shared_ptr<QueuedTrack> track) {
                               processSemaphore);
       break;
     case QueuedTrack::State::KEY_REQUIRED: {
-      // spot5: new Premium accounts are refused by the legacy Access Point
-      // key exchange (error 0 1); the PlayPlay license endpoint answers
-      // them. One try per track, then fall back to the audio key so older
-      // accounts keep working. Without the resources, or while login5 has no
-      // access key yet, the one PlayPlay try is kept for a later pass — the
-      // queue task wakes at least every 100 ms either way, and everything
-      // downstream of this state needs the access key too.
+      // spot5: PlayPlay is the default audio-key path for all accounts; the
+      // legacy Access Point key exchange refuses accounts after the eSDK v1
+      // cut-off (error 0 1). SPOT5_NO_PLAYPLAY skips PlayPlay and routes to
+      // the legacy path.
       const bool canPlayPlay =
           pplay::resourcesReady() &&
           std::getenv("SPOT5_NO_PLAYPLAY") == nullptr;
+      // spot5: legacy AP audio key stays reachable only when (a) !canPlayPlay
+      // (broken install without pplay resources, or SPOT5_NO_PLAYPLAY set) or
+      // (b) SPOT5_LEGACY_AUDIO_KEY explicitly re-enables fallback after
+      // PlayPlay fails.
+      const bool allowLegacy =
+          !canPlayPlay || std::getenv("SPOT5_LEGACY_AUDIO_KEY") != nullptr;
       if (canPlayPlay && accessKey.empty()) {
+        // spot5: wait for login5 to supply an access key; the queue task wakes
+        // at least every 100 ms and CDN resolution downstream needs it too.
         break;
       }
       if (canPlayPlay && !track->playPlayTried) {
@@ -611,7 +616,18 @@ void TrackQueue::processTrack(std::shared_ptr<QueuedTrack> track) {
           processSemaphore->give();
           break;
         }
+        if (!allowLegacy) {
+          CSPOT_LOG(error, "PlayPlay unavailable for %s, skipping",
+                    track->identifier.c_str());
+          track->failReason = TrackFailure::Reason::KEY_REFUSED;
+          track->state = QueuedTrack::State::FAILED;
+          track->loadedSemaphore->give();
+          break;
+        }
         CSPOT_LOG(info, "PlayPlay cipher unavailable, trying the audio key");
+      }
+      if (!allowLegacy) {
+        break;
       }
       track->stepLoadAudioFile(tracksMutex, processSemaphore);
       break;

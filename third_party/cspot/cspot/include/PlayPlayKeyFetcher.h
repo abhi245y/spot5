@@ -28,8 +28,7 @@ struct Context;
  * VM expands the record into the 744-byte state CDNAudioFile decrypts with
  * (AES-128-CTR compatible; see pplay/cvm.h).
  *
- * The returned cipher is null when the request or derivation failed, so the
- * caller can fall back to the legacy Access Point key for older accounts.
+ * The returned cipher is null when the request or derivation failed.
  */
 class PlayPlayKeyFetcher {
  public:

@@ -33,10 +33,12 @@ constexpr const char* kAppVersion = "131202781";
 // No language setting in settings.json; matches the reference's "en" fallback.
 constexpr const char* kAcceptLanguage = "en";
 
-// Bounded retries on transient statuses so the queue thread is not held long.
-constexpr int kMaxRetries = 2;
+// bounded retries on transient statuses; sized so the budget fits inside
+// TrackPlayer's 20 s load-wait ceiling (fallback waits 1/2/4 s = 7 s + 4
+// requests, server Retry-After honoured up to 8 s).
+constexpr int kMaxRetries = 3;
 constexpr int kDefaultRetryWaitMs = 1000;
-constexpr int kMaxRetryWaitMs = 5000;
+constexpr int kMaxRetryWaitMs = 8000;
 
 // Spotify's PlayPlay rate limit is account-wide, including separate sessions.
 std::mutex gLicenseMutex;
@@ -281,7 +283,7 @@ std::unique_ptr<pplay::Cipher> PlayPlayKeyFetcher::fetchCipher(
         // bell::HTTPClient::Response::header compares against lowercase names.
         const int retryAfterMs = parseRetryAfterMs(
             response->header("retry-after"), timestampSeconds);
-        const int fallbackMs = kDefaultRetryWaitMs * (attempt + 1);
+        const int fallbackMs = kDefaultRetryWaitMs << attempt;
         waitMs = std::min(retryAfterMs > 0 ? retryAfterMs : fallbackMs,
                           kMaxRetryWaitMs);
         retry = true;
