@@ -219,7 +219,11 @@ void TrackPlayer::runTask() {
       if (track->state != QueuedTrack::State::READY) {
         CSPOT_LOG(error, "Track failed to load (state %d), skipping it",
                   static_cast<int>(track->state.load()));
-        giveUp(track->state == QueuedTrack::State::PENDING_KEY
+        // spot5: KEY_REQUIRED here means the PlayPlay key fetch is still in
+        // flight when the wait ran out; KEY_REFUSED is the honest reason -
+        // if the fetch returns empty, the track fails with it anyway.
+        giveUp(track->state == QueuedTrack::State::PENDING_KEY ||
+                       track->state == QueuedTrack::State::KEY_REQUIRED
                    ? TrackFailure::Reason::KEY_REFUSED
                    : track->failReason.load());
         continue;

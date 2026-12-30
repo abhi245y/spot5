@@ -193,6 +193,12 @@ void LocalEngine::set_quality(int quality)
     ctx_->config.audioFormat = static_cast<AudioFormat>(std::clamp(quality, 0, 2));
 }
 
+void LocalEngine::set_timezone(std::string timezone)
+{
+    // PlayPlayKeyFetcher sends it as Time-Zone with the next key request.
+    ctx_->config.timeZone = std::move(timezone);
+}
+
 void LocalEngine::set_volume(int level, bool follow_phone)
 {
     player_->set_volume(level, follow_phone);

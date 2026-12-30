@@ -344,6 +344,11 @@ void CoreEngine::set_repeat(bool on)
     send(json{{"cmd", "repeat"}, {"on", on}}.dump());
 }
 
+void CoreEngine::set_timezone(std::string timezone)
+{
+    send(json{{"cmd", "timezone"}, {"timezone", timezone}}.dump());
+}
+
 bool CoreEngine::play(const PlayList &list, std::size_t start)
 {
     std::string text = json{{"cmd", "play"},

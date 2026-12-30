@@ -12,6 +12,7 @@
 #include "BellTask.h"
 #include "CDNAudioFile.h"
 #include "CSpotContext.h"
+#include "ConstantParameters.h"  // spot5: userAgent on storage-resolve
 #include "HTTPClient.h"
 #include "Logger.h"
 #include "PlayPlayKeyFetcher.h"
@@ -374,7 +375,9 @@ void QueuedTrack::stepLoadCDNUrl(const std::string& accessKey,
         static_cast<int>(fileFormat), bytesToHexString(fileId).c_str());
 
     bell::HTTPClient::Headers headers = {
-        {"Authorization", "Bearer " + accessKey}};
+        {"Authorization", "Bearer " + accessKey},
+        {"User-Agent", cspot::userAgent},
+    };
     if (!clientToken.empty()) {
       headers.push_back({"Client-Token", clientToken});
     }
@@ -410,6 +413,11 @@ void QueuedTrack::stepLoadCDNUrl(const std::string& accessKey,
               storageResolveResultName(response.result),
               static_cast<int>(response.result));
     if (response.result != StorageResolveResponse_Result_CDN) {
+      // spot5: RESTRICTED is "not available for this country or account",
+      // not a download failure; the message the user gets should say so.
+      if (response.result == StorageResolveResponse_Result_RESTRICTED) {
+        failReason = TrackFailure::Reason::UNAVAILABLE;
+      }
       throw std::runtime_error(std::string("Storage resolve returned ") +
                                storageResolveResultName(response.result));
     }
@@ -497,6 +505,7 @@ TrackQueue::TrackQueue(std::shared_ptr<cspot::Context> ctx,
   eventPublisher = std::make_shared<cspot::EventPublisher>(ctx);
   processSemaphore = std::make_shared<bell::WrappedSemaphore>();
   playableSemaphore = std::make_shared<bell::WrappedSemaphore>();
+  telemetrySemaphore = std::make_shared<bell::WrappedSemaphore>();
 
   // Assign encode callback to track list; the encoder runs on whatever
   // thread sends a frame, so hand it the list together with its guard
@@ -509,10 +518,21 @@ TrackQueue::TrackQueue(std::shared_ptr<cspot::Context> ctx,
 
   // Start the task
   startTask();
+
+  // spot5: telemetry publishes on its own thread (see telemetryTask)
+  telemetryRunning = true;
+  telemetryThread = std::thread(&TrackQueue::telemetryTask, this);
 };
 
 TrackQueue::~TrackQueue() {
   stopTask();
+
+  // spot5: stop the telemetry thread unconditionally (stopTask may have run
+  // already via SpircHandler::disconnect); the join waits out at most one
+  // in-flight publish, the event is fire-and-forget.
+  telemetryRunning = false;
+  telemetrySemaphore->give();
+  telemetryThread.join();
 
   std::scoped_lock lock(tracksMutex);
 
@@ -563,9 +583,37 @@ void TrackQueue::runTask() {
       }
     }
 
-    // spot5: drain fire-and-forget track-start events on the queue thread so
-    // telemetry never blocks audio decoding or Mercury packet handling.
-    while (isRunning && !accessKey.empty()) {
+    // spot5: the pending track-start events are drained by telemetryTask()
+    // on its own thread, so a stalled event-sender cannot starve the loading
+    // above (or stall stopTask() on a telemetry POST).
+  }
+}
+
+void TrackQueue::stopTask() {
+  if (isRunning) {
+    isRunning = false;
+    processSemaphore->give();
+    std::scoped_lock lock(runningMutex);
+  }
+}
+
+// spot5: one thread drains the pending track-start events. The queue thread
+// enqueues them (consumeTrack, and when a consumed track becomes READY); here
+// each event goes through the event-sender with the session's credentials,
+// fire-and-forget: failures log and drop, never fail a track.
+void TrackQueue::telemetryTask() {
+  while (telemetryRunning) {
+    telemetrySemaphore->twait(100);
+
+    // The access key of the moment; the fetcher refreshes it on expiry (the
+    // same call the browser makes from its own thread).
+    const std::string accessKey = accessKeyFetcher->getAccessKey();
+    if (accessKey.empty()) {
+      continue;  // not signed in; the events wait in the queue
+    }
+    const std::string clientToken = accessKeyFetcher->getClientToken();
+
+    while (telemetryRunning) {
       EventPublisher::TrackEvent ev;
       {
         std::scoped_lock lock(tracksMutex);
@@ -575,17 +623,8 @@ void TrackQueue::runTask() {
         ev = std::move(pendingTelemetry.front());
         pendingTelemetry.pop_front();
       }
-      eventPublisher->publishTrackStart(ev, accessKey,
-                                        accessKeyFetcher->getClientToken());
+      eventPublisher->publishTrackStart(ev, accessKey, clientToken);
     }
-  }
-}
-
-void TrackQueue::stopTask() {
-  if (isRunning) {
-    isRunning = false;
-    processSemaphore->give();
-    std::scoped_lock lock(runningMutex);
   }
 }
 
@@ -670,8 +709,13 @@ void TrackQueue::processTrack(std::shared_ptr<QueuedTrack> track) {
       }
       if (canPlayPlay && !track->playPlayTried) {
         track->playPlayTried = true;
-        auto cipher =
-            playPlayKeyFetcher->fetchCipher(track->getFileId(), accessKey);
+        auto cipher = playPlayKeyFetcher->fetchCipher(
+            track->getFileId(), accessKey,
+            accessKeyFetcher->getClientToken(),
+            // spot5: wake the retry sleeps on shutdown. An abandoned track
+            // keeps loading (a later replay then finds it READY), so
+            // abandonment alone does not cancel the fetch.
+            [this]() { return isRunning; });
         if (cipher) {
           CSPOT_LOG(info, "PlayPlay cipher for %s", track->identifier.c_str());
           track->setPlayPlayCipher(std::move(cipher));
@@ -740,6 +784,9 @@ void TrackQueue::enqueueTelemetryUnlocked(
   ev.fileFormat = track->getFileFormat();
   ev.durationMs = track->trackInfo.duration;
   ev.usedPlayPlay = track->usedPlayPlay();
+  // spot5: has_shuffle/shuffle are written by the mercury thread without
+  // tracksMutex (the tolerated remoteTracks race, see SpircHandler::
+  // loadContext); they only decorate the event, so a torn read is harmless.
   ev.hasShuffle = playbackState->innerFrame.state.has_shuffle;
   ev.shuffle = playbackState->innerFrame.state.shuffle;
   ev.isSequential = isSequential;

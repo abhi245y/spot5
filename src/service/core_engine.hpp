@@ -52,6 +52,7 @@ class CoreEngine : public Engine
     void set_card(bool on) override;
     void set_share(bool on) override;
     void set_repeat(bool on) override;
+    void set_timezone(std::string timezone) override;
     bool play(const PlayList &list, std::size_t start) override;
     void seek(std::uint32_t ms) override;
     bool jump(int index) override;

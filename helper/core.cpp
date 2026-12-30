@@ -29,6 +29,7 @@
 #include <thread>
 
 #include "BellLogger.h"
+#include "ConstantParameters.h"  // spot5: userAgent on the cover fetch
 #include "HTTPClient.h"
 #include "LoginBlob.h"
 #include "pplay/playplay_derive.h"
@@ -228,7 +229,7 @@ class Covers
     {
         try
         {
-            const auto response = bell::HTTPClient::get(url);
+            const auto response = bell::HTTPClient::get(url, {{"User-Agent", cspot::userAgent}});
             if (response->contentLength() > 4 * 1024 * 1024) // bytes() would allocate it all first
                 return false;
             const auto bytes = response->bytes();
@@ -384,6 +385,8 @@ class Core
             engine_->previous();
         else if (name == "quality")
             engine_->set_quality(command.value("quality", 2));
+        else if (name == "timezone")
+            engine_->set_timezone(command.value("timezone", std::string()));
         else
             return false;
         return true;
@@ -446,6 +449,10 @@ class Core
             engine_->set_quality(config.quality);
             engine_->set_share(config.share);
             engine_->set_repeat(config.repeat);
+            // A zone changed while the core ran: the license requests would
+            // keep sending the old one until this point.
+            if (!config.timezone.empty())
+                engine_->set_timezone(config.timezone);
             // volume_ stays: the card may have changed it, and the app takes it from the state.
             engine_->set_volume(volume_, phone_volume_);
             if (config.hold_ms > 0)

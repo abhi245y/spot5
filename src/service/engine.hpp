@@ -14,6 +14,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "TrackFailure.h"
@@ -112,6 +113,10 @@ class Engine
     virtual void set_share(bool on) = 0;
     // A list that ends starts again.
     virtual void set_repeat(bool on) = 0;
+    // The IANA zone name the client sends with license and Home requests;
+    // empty omits it. A Settings change: LocalEngine applies it to the next
+    // key fetch, CoreEngine passes it to the core.
+    virtual void set_timezone(std::string) {}
 
     // Starts a track list on this console, as a phone would.
     virtual bool play(const PlayList &list, std::size_t start) = 0;
@@ -152,6 +157,11 @@ class LocalEngine : public Engine
     void set_volume(int level, bool follow_phone) override;
     void set_share(bool on) override { note_.set_on(on); }
     void set_repeat(bool on) override { repeat_ = on; } // pump() does it
+    // spot5: the queue reads ctx.config.timeZone when it fetches the next
+    // key - the same runtime-write pattern as set_quality; the write lands
+    // between key fetches, and a Settings change is rare. Out of line: the
+    // header only forward-declares cspot::Context (see local_engine.cpp).
+    void set_timezone(std::string timezone) override;
     bool play(const PlayList &list, std::size_t start) override;
     void seek(std::uint32_t ms) override;
     bool jump(int index) override;

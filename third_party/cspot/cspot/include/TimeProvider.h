@@ -1,12 +1,16 @@
 #pragma once
 
+#include <atomic>    // for atomic
 #include <stdint.h>  // for uint8_t
 #include <vector>    // for vector
 
 namespace cspot {
 class TimeProvider {
  private:
-  unsigned long long timestampDiff;
+  // spot5: atomic and initialized. The Mercury thread writes it on every AP
+  // PING while the queue thread reads it; a track started before the first
+  // PING sees no drift (0) instead of indeterminate garbage.
+  std::atomic<unsigned long long> timestampDiff{0};
 
  public:
   /**

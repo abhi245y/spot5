@@ -6,6 +6,7 @@
 #include <functional>
 #include <mutex>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 #include "BellTask.h"
@@ -202,6 +203,13 @@ class TrackQueue : public bell::Task {
   std::shared_ptr<cspot::Context> ctx;
   std::shared_ptr<bell::WrappedSemaphore> processSemaphore;
 
+  // spot5: the fire-and-forget track-start events are published on their own
+  // thread (telemetryTask): a stalled event-sender must not starve the queue
+  // thread's track loading, nor stall stopTask() on a telemetry POST.
+  std::shared_ptr<bell::WrappedSemaphore> telemetrySemaphore;
+  std::atomic<bool> telemetryRunning = false;
+  std::thread telemetryThread;
+
   std::deque<std::shared_ptr<QueuedTrack>> preloadedTracks;
   std::deque<EventPublisher::TrackEvent> pendingTelemetry;
   std::vector<TrackReference> currentTracks;
@@ -228,6 +236,8 @@ class TrackQueue : public bell::Task {
   void processTrack(std::shared_ptr<QueuedTrack> track);
   void enqueueTelemetryUnlocked(const std::shared_ptr<QueuedTrack>& track,
                                 bool isSequential);
+  // spot5: drains pendingTelemetry on its own thread (see above).
+  void telemetryTask();
   bool queueNextTrack(int offset = 0, uint32_t positionMs = 0);
   bool skipTrackUnlocked(SkipDirection dir, bool expectNotify);
 };

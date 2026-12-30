@@ -351,7 +351,10 @@ void Controller::apply_settings()
     session_->engine().set_quality(settings_.quality);
     session_->engine().set_volume(settings_.volume, settings_.phone_volume);
     if (rezoned)
+    {
         session_->browser().set_timezone(timezone()); // the next Home refresh uses it
+        session_->engine().set_timezone(timezone()); // the next key request uses it
+    }
     session_->engine().set_card(settings_.card);
     session_->engine().set_share(settings_.share);
     session_->engine().set_repeat(settings_.repeat);

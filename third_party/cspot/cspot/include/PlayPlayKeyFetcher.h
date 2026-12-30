@@ -1,6 +1,7 @@
 #pragma once
 
-#include <memory>  // for unique_ptr
+#include <functional>  // for function
+#include <memory>      // for unique_ptr
 #include <string>
 #include <vector>
 
@@ -38,10 +39,14 @@ class PlayPlayKeyFetcher {
    * @brief Requests and derives the audio cipher for one file.
    * @param fileId      the 20-byte Spotify file id (from storage-resolve)
    * @param accessKey   the Bearer access token
+   * @param clientToken the Client-Token header of the session; empty omits it
+   * @param alive       checked while waiting out a retry, so a shutdown does
+   *                    not sleep through it; false gives up (null cipher)
    * @returns a cipher at block 0, or null on any failure
    */
   std::unique_ptr<pplay::Cipher> fetchCipher(
-      const std::vector<uint8_t>& fileId, const std::string& accessKey);
+      const std::vector<uint8_t>& fileId, const std::string& accessKey,
+      const std::string& clientToken, const std::function<bool()>& alive);
 
  private:
   std::shared_ptr<Context> ctx;

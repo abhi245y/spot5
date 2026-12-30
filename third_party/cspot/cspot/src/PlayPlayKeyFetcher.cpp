@@ -1,9 +1,11 @@
 #include "PlayPlayKeyFetcher.h"
 
 #include <algorithm>    // for min
+#include <chrono>       // for steady_clock
 #include <cstdint>      // for int64_t, uint8_t, uint64_t
 #include <cstdio>       // for snprintf, sscanf
 #include <cstring>      // for strcmp
+#include <functional>   // for function
 #include <mutex>        // for mutex, scoped_lock
 #include <string>
 #include <string_view>
@@ -33,12 +35,13 @@ constexpr const char* kAppVersion = "131202781";
 // No language setting in settings.json; matches the reference's "en" fallback.
 constexpr const char* kAcceptLanguage = "en";
 
-// bounded retries on transient statuses; sized so the budget fits inside
-// TrackPlayer's 20 s load-wait ceiling (fallback waits 1/2/4 s = 7 s + 4
-// requests, server Retry-After honoured up to 8 s).
+// bounded retries on transient statuses. The WHOLE retry window (requests +
+// sleeps) is one budget: TrackPlayer gives up on a track after 20 s, and a
+// server Retry-After of 8 s honoured per retry would otherwise sleep 24 s.
 constexpr int kMaxRetries = 3;
 constexpr int kDefaultRetryWaitMs = 1000;
 constexpr int kMaxRetryWaitMs = 8000;
+constexpr int kRetryBudgetMs = 10000;
 
 // Spotify's PlayPlay rate limit is account-wide, including separate sessions.
 std::mutex gLicenseMutex;
@@ -232,7 +235,8 @@ PlayPlayKeyFetcher::PlayPlayKeyFetcher(std::shared_ptr<Context> ctx)
     : ctx(std::move(ctx)) {}
 
 std::unique_ptr<pplay::Cipher> PlayPlayKeyFetcher::fetchCipher(
-    const std::vector<uint8_t>& fileId, const std::string& accessKey) {
+    const std::vector<uint8_t>& fileId, const std::string& accessKey,
+    const std::string& clientToken, const std::function<bool()>& alive) {
   if (fileId.size() != 20 || accessKey.empty()) {
     return {};
   }
@@ -256,6 +260,11 @@ std::unique_ptr<pplay::Cipher> PlayPlayKeyFetcher::fetchCipher(
   if (!ctx->config.timeZone.empty()) {
     headers.push_back({"Time-Zone", ctx->config.timeZone});
   }
+  // spot5: the same Client-Token the other endpoints send (E2's rule: every
+  // endpoint carries it); empty until the token is fetched, so it is optional.
+  if (!clientToken.empty()) {
+    headers.push_back({"Client-Token", clientToken});
+  }
   headers.push_back({"Accept-Language", kAcceptLanguage});
   headers.push_back({"Sec-Fetch-Site", "same-origin"});
   headers.push_back({"Sec-Fetch-Mode", "no-cors"});
@@ -264,6 +273,9 @@ std::unique_ptr<pplay::Cipher> PlayPlayKeyFetcher::fetchCipher(
   headers.push_back({"Origin", "https://spclient.wg.spotify.com"});
 
   std::vector<uint8_t> reply;
+  // spot5: one budget for the whole retry window - requests plus sleeps - so
+  // the worst case stays inside TrackPlayer's 20 s load-wait ceiling.
+  const auto budgetStart = std::chrono::steady_clock::now();
   for (int attempt = 0; attempt <= kMaxRetries; ++attempt) {
     const uint64_t timestampSeconds =
         static_cast<uint64_t>(ctx->timeProvider->getSyncedTimestamp()) / 1000;
@@ -301,11 +313,36 @@ std::unique_ptr<pplay::Cipher> PlayPlayKeyFetcher::fetchCipher(
     }
 
     if (retry) {
+      // spot5: clamp to what is left of the budget; the requests already
+      // made count against it, so a slow network cannot sleep past it.
+      const int budgetLeftMs =
+          kRetryBudgetMs -
+          static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                               std::chrono::steady_clock::now() - budgetStart)
+                               .count());
+      if (budgetLeftMs <= 0) {
+        CSPOT_LOG(info, "PlayPlay key request: %d ms retry budget exhausted, "
+                       "giving up",
+                  kRetryBudgetMs);
+        return {};
+      }
+      waitMs = std::min(waitMs, budgetLeftMs);
       CSPOT_LOG(info,
                 "PlayPlay key request returned HTTP %d, retrying in %d ms "
                 "(%d/%d)",
                 status, waitMs, attempt + 1, kMaxRetries);
-      BELL_SLEEP_MS(waitMs);
+      // spot5: sleep in slices, so a shutdown (alive() false) does not wait
+      // the retry out.
+      int sleptMs = 0;
+      while (sleptMs < waitMs) {
+        if (!alive()) {
+          CSPOT_LOG(info, "PlayPlay key request cancelled while waiting");
+          return {};
+        }
+        const int sliceMs = std::min(100, waitMs - sleptMs);
+        BELL_SLEEP_MS(sliceMs);
+        sleptMs += sliceMs;
+      }
     }
   }
 
