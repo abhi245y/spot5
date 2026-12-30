@@ -6,6 +6,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <stdexcept>
 
 #include "AccessKeyFetcher.h"
 #include "BellTask.h"
@@ -18,13 +19,8 @@
 #include "pplay/playplay_derive.h"  // spot5: resourcesReady()
 #include "Utils.h"
 #include "WrappedSemaphore.h"
-#ifdef BELL_ONLY_CJSON
-#include "cJSON.h"
-#else
-#include "nlohmann/json.hpp"      // for basic_json<>::object_t, basic_json
-#include "nlohmann/json_fwd.hpp"  // for json
-#endif
 #include "protobuf/metadata.pb.h"
+#include "protobuf/storage_resolve.pb.h"
 
 using namespace cspot;
 namespace TrackDataUtils {
@@ -93,6 +89,21 @@ static const Image& pickImage(const Image* images, pb_size_t count) {
 // spot5: Spotify may leave a text out, which is a null pointer here
 static const char* text(const char* field) {
   return field ? field : "";
+}
+
+// spot5: human-readable StorageResolveResponse.Result for debug logs
+static const char* storageResolveResultName(
+    StorageResolveResponse_Result result) {
+  switch (result) {
+    case StorageResolveResponse_Result_CDN:
+      return "CDN";
+    case StorageResolveResponse_Result_STORAGE:
+      return "STORAGE";
+    case StorageResolveResponse_Result_RESTRICTED:
+      return "RESTRICTED";
+    default:
+      return "UNKNOWN";
+  }
 }
 
 void TrackInfo::loadPbTrack(Track* pbTrack, const std::vector<uint8_t>& gid) {
@@ -261,6 +272,7 @@ void QueuedTrack::stepParseMetadata(Track* pbTrack, Episode* pbEpisode) {
               bytesToHexString(pbArrayToVector(selectedFiles[x].file_id)).c_str());
     if (selectedFiles[x].format == ctx->config.audioFormat) {
       fileId = pbArrayToVector(selectedFiles[x].file_id);
+      fileFormat = selectedFiles[x].format;
       break;  // If file found stop searching
     }
 
@@ -268,6 +280,7 @@ void QueuedTrack::stepParseMetadata(Track* pbTrack, Episode* pbEpisode) {
     if (fileId.size() == 0 &&
         selectedFiles[x].format == AudioFormat_OGG_VORBIS_96) {
       fileId = pbArrayToVector(selectedFiles[x].file_id);
+      fileFormat = selectedFiles[x].format;
     }
   }
 
@@ -349,15 +362,16 @@ void QueuedTrack::stepLoadCDNUrl(const std::string& accessKey,
     return;
   }
 
-  // Request CDN URL
+  // Request CDN URL via spclient storage-resolve v2 (protobuf).
+  // spot5: the legacy v1 JSON endpoint (api.spotify.com/v1/storage-resolve)
+  // was dropped; desktop 1.3.12 and go-librespot use v2 exclusively.
   CSPOT_LOG(info, "Received access key, fetching CDN URL...");
 
   try {
-
     std::string requestUrl = string_format(
-        "https://api.spotify.com/v1/storage-resolve/files/audio/interactive/"
-        "%s?alt=json&product=9",
-        bytesToHexString(fileId).c_str());
+        "https://spclient.wg.spotify.com/storage-resolve/v2/files/audio/"
+        "interactive/%d/%s",
+        static_cast<int>(fileFormat), bytesToHexString(fileId).c_str());
 
     bell::HTTPClient::Headers headers = {
         {"Authorization", "Bearer " + accessKey}};
@@ -365,30 +379,48 @@ void QueuedTrack::stepLoadCDNUrl(const std::string& accessKey,
       headers.push_back({"Client-Token", clientToken});
     }
     auto req = bell::HTTPClient::get(requestUrl, headers);
+    if (req->statusCode() == 503) {
+      CSPOT_LOG(debug, "storage-resolve: HTTP 503, retrying...");
+      req = bell::HTTPClient::get(requestUrl, headers);
+    }
 
-    // Wait for response
-    std::string_view result = req->body();
     CSPOT_LOG(info, "storage-resolve: HTTP %d", req->statusCode());
+    if (req->statusCode() != 200) {
+      throw std::runtime_error("HTTP " + std::to_string(req->statusCode()));
+    }
 
-#ifdef BELL_ONLY_CJSON
-    cJSON* jsonResult = cJSON_ParseWithLength(result.data(), result.size());
-    cJSON* entry = nullptr;
-    cJSON_ArrayForEach(entry, cJSON_GetObjectItem(jsonResult, "cdnurl")) {
-      cdnUrls.push_back(entry->valuestring);
+    std::vector<uint8_t> body = req->bytes();
+    if (body.empty()) {
+      throw std::runtime_error("Empty reply");
     }
-    cJSON_Delete(jsonResult);
-#else
-    // spot5: no exception, its text could quote a signed address
-    auto jsonResult = nlohmann::json::parse(result, nullptr, false);
-    if (!jsonResult.is_object()) {
-      throw std::runtime_error("The reply is not JSON");
+
+    StorageResolveResponse response = StorageResolveResponse_init_zero;
+    struct ResponseGuard {
+      StorageResolveResponse& msg;
+      ~ResponseGuard() { pb_release(StorageResolveResponse_fields, &msg); }
+    } responseGuard{response};
+
+    pb_istream_t stream = pb_istream_from_buffer(body.data(), body.size());
+    if (!pb_decode(&stream, StorageResolveResponse_fields, &response)) {
+      throw std::runtime_error(std::string("Protobuf decode failed: ") +
+                               PB_GET_ERROR(&stream));
     }
-    for (auto& url : jsonResult["cdnurl"]) {
-      if (url.is_string() && cdnUrls.size() < 8) {  // one try each
-        cdnUrls.push_back(url.get<std::string>());
+
+    CSPOT_LOG(debug, "storage-resolve: result=%s (%d)",
+              storageResolveResultName(response.result),
+              static_cast<int>(response.result));
+    if (response.result != StorageResolveResponse_Result_CDN) {
+      throw std::runtime_error(std::string("Storage resolve returned ") +
+                               storageResolveResultName(response.result));
+    }
+
+    cdnUrls.clear();
+    for (pb_size_t i = 0; i < response.cdnurl_count && cdnUrls.size() < 8;
+         i++) {
+      if (response.cdnurl[i] != nullptr && response.cdnurl[i][0] != '\0') {
+        cdnUrls.emplace_back(response.cdnurl[i]);
       }
     }
-#endif
 
     if (cdnUrls.empty()) {
       throw std::runtime_error("No CDN URL in the reply");

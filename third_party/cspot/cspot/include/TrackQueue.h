@@ -114,6 +114,7 @@ class QueuedTrack {
   uint32_t pendingAudioKeyRequest = 0;
 
   std::vector<uint8_t> trackId, fileId, audioKey;
+  AudioFormat fileFormat = AudioFormat_OGG_VORBIS_96;
   std::unique_ptr<pplay::Cipher> playPlayCipher;  // spot5: PlayPlay path
   std::vector<std::string> cdnUrls;  // spot5: all of them, to fall back on
 };

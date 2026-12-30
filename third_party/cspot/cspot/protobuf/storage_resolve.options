@@ -1,0 +1,2 @@
+StorageResolveResponse.cdnurl type:FT_POINTER
+StorageResolveResponse.fileid type:FT_POINTER
