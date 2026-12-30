@@ -611,8 +611,10 @@ void Controller::report_playback()
     }
     if (const auto failure = session_->engine().take_failure())
     {
-        // Without Premium every track fails: that is the reason to give.
-        set_notice(not_premium() ? kPremiumNeeded : failure_text(*failure), failure->repeated);
+        // Free accounts play now, so a failure is the failure's own reason -
+        // masking it with "Premium needed" sent people to check the wrong
+        // thing. The kPremiumNeeded notices above are the informational ones.
+        set_notice(failure_text(*failure), failure->repeated);
     }
     const NowPlaying now = session_->engine().now_playing();
     if (!volume_told_ && settings_.phone_volume && !now.paused && session_->engine().phone_volume() == 0)

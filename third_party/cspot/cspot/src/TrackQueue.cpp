@@ -266,12 +266,26 @@ void QueuedTrack::stepParseMetadata(Track* pbTrack, Episode* pbEpisode) {
     }
   }
 
+  // spot5: free accounts cap at 160 kbps. The license service refuses the
+  // 320 file for them (not entitled) and the official free client caps at
+  // 160 too - asking for 320 would fail the track instead of picking 160.
+  // Same predicate as the controller's not_premium(): an unknown (empty)
+  // type is left alone.
+  AudioFormat wantedFormat = ctx->config.audioFormat;
+  {
+    const std::string accountType = ctx->session->getAccountType();
+    if (!accountType.empty() && accountType != "premium" &&
+        wantedFormat == AudioFormat_OGG_VORBIS_320) {
+      wantedFormat = AudioFormat_OGG_VORBIS_160;
+    }
+  }
+
   // Find playable file
   for (int x = 0; x < filesCount; x++) {
     CSPOT_LOG(debug, "File format: %d", selectedFiles[x].format);
     CSPOT_LOG(debug, "File id: %s",
               bytesToHexString(pbArrayToVector(selectedFiles[x].file_id)).c_str());
-    if (selectedFiles[x].format == ctx->config.audioFormat) {
+    if (selectedFiles[x].format == wantedFormat) {
       fileId = pbArrayToVector(selectedFiles[x].file_id);
       fileFormat = selectedFiles[x].format;
       break;  // If file found stop searching
