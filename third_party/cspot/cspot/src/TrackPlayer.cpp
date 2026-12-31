@@ -3,6 +3,7 @@
 #include <algorithm>  // for max
 #include <mutex>        // for mutex, scoped_lock
 #include <string>       // for string
+#include <thread>       // for the background ad thread
 #include <type_traits>  // for remove_extent_t
 #include <vector>       // for vector, vector<>::value_type
 
@@ -247,24 +248,26 @@ void TrackPlayer::runTask() {
       }
     }
 
-    // spot5: the free account's preroll - consume the ad before this track's
-    // audio. requestPreroll() marked a fresh playback session; premium goes
-    // straight to the music. The flag is consumed only when the preroll ran
-    // (or failed open) - a reset/stop landing mid-preroll leaves it for the
-    // new session's first track.
+    // spot5: the free account's preroll - consumed on a background thread so
+    // the music starts immediately instead of waiting the ad out. requestPreroll()
+    // marked a fresh playback session; premium goes straight to the music. The
+    // ad's own clock (pixels, EndAd) runs to its end off the player thread; a
+    // reset or stop aborts it through the alive callback. The flag is consumed
+    // when the preroll is requested - a fresh session's requestPreroll() marks
+    // it again, so an aborted background preroll never steals the next one's.
     if (prerollPending.load()) {
       const std::string accountType = ctx->session->getAccountType();
       if (accountType.empty() || accountType == "premium") {
         prerollPending = false;
       } else {
-        prerollPlayer_->consume(track->ref.context, track->ref.uri,
-                                [this]() {
-                                  return isRunning && !pendingReset;
-                                });
-        if (pendingReset || !isRunning) {
-          continue;  // aborted: leave the flag for the new session
-        }
         prerollPending = false;
+        std::shared_ptr<PrerollPlayer> preroll = prerollPlayer_;
+        const std::string contextUri = track->ref.context;
+        const std::string trackUri = track->ref.uri;
+        std::thread([this, preroll, contextUri, trackUri]() {
+          preroll->consume(contextUri, trackUri,
+                          [this]() { return isRunning && !pendingReset; });
+        }).detach();
       }
     }
 
