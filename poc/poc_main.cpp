@@ -21,6 +21,12 @@
 //
 //   poc --ad [creds.json] [track-or-playlist-uri] [bundle] [client-id]
 //
+// Research mode (--profile): after auth, the two requests of the user's own
+// page (service/browser: fetch_profile_page). Prints HTTP codes and the SHAPE
+// of the replies (member names, types, array lengths) - never a value.
+//
+//   poc --profile [creds.json] [unused] [bundle]
+//
 // Exit codes: 0 the whole path verified, 1 login failed, 2 ad/audio failed.
 
 #include <algorithm>
@@ -53,6 +59,7 @@
 #include "TrackQueue.h"
 #include "TrackReference.h"
 #include "Utils.h"
+#include "URLParser.h"
 #include "X509Bundle.h"
 #include "ConstantParameters.h"
 #include "dr_flac.h"  // spot5: the lossless proof decodes with it
@@ -167,6 +174,42 @@ inline const char* formatName(int format) {
 
 }  // namespace probe
 
+// Member names, types and array lengths; strings only say which kind of
+// picture address they are. An array shows its first entry.
+static void printShape(const nlohmann::json& value, const std::string& name,
+                       int depth) {
+  const std::string pad(static_cast<size_t>(depth) * 2, ' ');
+  std::printf("%s%s: %s", pad.c_str(), name.c_str(), value.type_name());
+  if (value.is_array()) {
+    std::printf("[%zu]\n", value.size());
+    if (!value.empty() && depth < 16)
+      printShape(value.front(), "[0]", depth + 1);
+    return;
+  }
+  if (value.is_string()) {
+    const std::string text = value.get<std::string>();
+    for (const char* kind : {"https:", "spotify:image:", "spotify:mosaic:"})
+      if (text.rfind(kind, 0) == 0)
+        std::printf(" (%s)", kind);
+  }
+  std::printf("\n");
+  if (value.is_object() && depth < 16)
+    for (const auto& [key, member] : value.items()) {
+      // A key that looks like data (a URI, an id) is not a member name.
+      const bool data = key.size() > 40 || key.find(':') != std::string::npos;
+      printShape(member, data ? "<key>" : key, depth + 1);
+    }
+}
+
+static void printReply(const char* what, int status, const std::string& body) {
+  std::printf("== %s -> HTTP %d ==\n", what, status);
+  const auto json = nlohmann::json::parse(body, nullptr, false);
+  if (json.is_discarded())
+    std::printf("not JSON, %zu bytes\n", body.size());
+  else
+    printShape(json, "reply", 0);
+}
+
 int main(int argc, char** argv) {
   std::setvbuf(stdout, nullptr, _IONBF, 0);
   bell::setDefaultLogger();
@@ -175,6 +218,7 @@ int main(int argc, char** argv) {
   bool dumpContext = false;
   bool probe = false;
   bool adMode = false;
+  bool profileMode = false;
   bool audioFilesMode = false;
   bool flacProof = false;
   bool losslessProof = false;
@@ -188,6 +232,8 @@ int main(int argc, char** argv) {
       dumpContext = true;
     } else if (std::string(argv[i]) == "--probe") {
       probe = true;
+    } else if (std::string(argv[i]) == "--profile") {
+      profileMode = true;
     } else if (std::string(argv[i]) == "--ad") {
       adMode = true;
     } else if (std::string(argv[i]) == "--audio-files") {
@@ -257,9 +303,69 @@ int main(int argc, char** argv) {
     }
     ctx->config.authData = authData;
     ctx->config.username = blob->username;
-    std::printf("== auth OK: %s ==\n", blob->username.c_str());
+    std::printf("== auth OK: %s ==\n",
+                profileMode ? "-" : blob->username.c_str());
 
     ctx->session->startTask();
+
+    if (profileMode) {
+      cspot::AccessKeyFetcher keys(ctx);
+      const std::string token = keys.getAccessKey();
+      const std::string client = keys.getClientToken();
+      if (token.empty() || client.empty()) {
+        std::printf("== no access key or client token ==\n");
+        return 1;
+      }
+      // The headers and requests of service/browser.
+      auto view = bell::HTTPClient::get(
+          "https://spclient.wg.spotify.com/user-profile-view/v3/profile/" +
+              bell::URLParser::urlEncode(blob->username) +
+              "?playlist_limit=10&artist_limit=10",
+          {{"Authorization", "Bearer " + token},
+           {"User-Agent", cspot::userAgent},
+           {"App-Platform", "WebPlayer"},
+           {"Spotify-App-Version", std::to_string(cspot::appVersionCode)},
+           {"client-token", client},
+           {"Accept", "application/json"}});
+      printReply("user-profile-view", view->statusCode(),
+                 std::string(view->body()));
+      if (view->statusCode() == 429)
+        return 2;
+      std::this_thread::sleep_for(std::chrono::milliseconds(300));
+
+      // library::top_variables() and library::kUserTopContent.
+      const nlohmann::json input = {{"offset", 0},
+                                    {"limit", 10},
+                                    {"sortBy", "AFFINITY"},
+                                    {"timeRange", "SHORT_TERM"}};
+      const std::string body =
+          nlohmann::json(
+              {{"operationName", "userTopContent"},
+               {"variables",
+                {{"includeTopArtists", true},
+                 {"topArtistsInput", input},
+                 {"includeTopTracks", true},
+                 {"topTracksInput", input}}},
+               {"extensions",
+                {{"persistedQuery",
+                  {{"version", 1},
+                   {"sha256Hash",
+                    "49ee15704de4a7fdeac65a02db20604aa11e46f02e809c55d9a89f6db9"
+                    "754356"}}}}}})
+              .dump();
+      auto top = bell::HTTPClient::post(
+          "https://api-partner.spotify.com/pathfinder/v1/query",
+          {{"Authorization", "Bearer " + token},
+           {"User-Agent", cspot::userAgent},
+           {"client-token", client},
+           {"app-platform", "WebPlayer"},
+           {"Content-Type", "application/json"},
+           {"Accept", "application/json"}},
+          std::vector<uint8_t>(body.begin(), body.end()));
+      printReply("pathfinder userTopContent", top->statusCode(),
+                 std::string(top->body()));
+      return view->statusCode() == 200 && top->statusCode() == 200 ? 0 : 2;
+    }
 
     // The lossless probe (--audio-files): what audio offers does the backend
     // list for this account through the extended-metadata service the desktop

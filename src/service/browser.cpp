@@ -326,6 +326,16 @@ void Browser::refresh_profile(const std::string &username)
     wake_.notify_all();
 }
 
+void Browser::profile_page(const std::string &username)
+{
+    Job job;
+    job.kind = Job::Kind::profile_page;
+    job.uri = username;
+    std::scoped_lock guard(lock_);
+    jobs_.push_back(std::move(job));
+    wake_.notify_all();
+}
+
 void Browser::search(const std::string &query)
 {
     Job job;
@@ -452,10 +462,10 @@ std::string Browser::take_notice()
     return std::exchange(notice_, std::string());
 }
 
-std::optional<ProfileName> Browser::take_display_name()
+std::vector<ProfileNews> Browser::take_profile()
 {
     std::scoped_lock guard(lock_);
-    return std::exchange(display_name_, std::nullopt);
+    return std::exchange(profile_news_, {});
 }
 
 std::shared_ptr<const screens::Library> Browser::take_library()
@@ -522,7 +532,8 @@ bool Browser::busy()
 {
     std::scoped_lock guard(lock_);
     return working_ || std::any_of(jobs_.begin(), jobs_.end(), [](const Job &job) {
-               return job.kind != Job::Kind::search && job.kind != Job::Kind::profile;
+               return job.kind != Job::Kind::search && job.kind != Job::Kind::profile &&
+                      job.kind != Job::Kind::profile_page;
            });
 }
 
@@ -550,7 +561,8 @@ void Browser::run()
                 return;
             job = std::move(jobs_.front());
             jobs_.pop_front();
-            working_ = job.kind != Job::Kind::search && job.kind != Job::Kind::profile; // busy() leaves searches/profile out
+            working_ = job.kind != Job::Kind::search && job.kind != Job::Kind::profile &&
+                       job.kind != Job::Kind::profile_page; // busy() leaves searches/profile out
         }
         work(std::move(job));
         std::scoped_lock guard(lock_);
@@ -630,6 +642,9 @@ void Browser::work(Job job)
         case Job::Kind::profile:
             fetch_profile(job.uri);
             break;
+        case Job::Kind::profile_page:
+            fetch_profile_page(job.uri);
+            break;
         }
     }
     catch (const std::exception &e)
@@ -666,6 +681,8 @@ void Browser::work(Job job)
             page->error = "Couldn't search. Try again in a moment.";
             search_ = std::move(page);
         }
+        else if (job.kind == Job::Kind::profile_page) // else the page waits for ever
+            profile_news_.push_back({job.uri, {}, true});
     }
 }
 
@@ -1078,35 +1095,23 @@ Resolved Browser::fetch_tracks(const screens::PlayRequest &request)
     return resolved;
 }
 
+Reply Browser::profile_view(const std::string &username, int items)
+{
+    const std::string limit = std::to_string(items);
+    return call(*keys_,
+                "user-profile-view/v3/profile/" + bell::URLParser::urlEncode(username) + "?playlist_limit=" + limit +
+                    "&artist_limit=" + limit,
+                "application/json", nullptr, "user-profile-view/v3/profile"); // the label keeps the user out of the log
+}
+
 void Browser::fetch_profile(const std::string &username)
 {
-    auto clean_name = [](std::string raw) {
-        for (char &ch : raw)
-        {
-            const unsigned char byte = static_cast<unsigned char>(ch);
-            if (byte < 0x20 || byte == 0x7f)
-                ch = ' ';
-        }
-        raw = service::drawable(raw);
-        const std::size_t first = raw.find_first_not_of(' ');
-        if (first == std::string::npos)
-            return std::string();
-        const std::size_t last = raw.find_last_not_of(' ');
-        return raw.substr(first, last - first + 1);
-    };
-
-    std::string display;
-    const Reply reply =
-        call(*keys_,
-             "user-profile-view/v3/profile/" + bell::URLParser::urlEncode(username) +
-                 "?playlist_limit=0&artist_limit=0",
-             "application/json", nullptr, "user-profile-view/v3/profile");
+    ProfileNews news;
+    news.username = username;
+    std::string &display = news.parts.name;
+    const Reply reply = profile_view(username, 0);
     if (reply.status == 200)
-    {
-        const auto json = parse_reply(reply.body);
-        if (json.is_object() && json.contains("name") && json["name"].is_string())
-            display = clean_name(json["name"].get<std::string>());
-    }
+        library::parse_profile(reply.body, news.parts); // name and picture, for the top bar
     // Only fall back to /v1/me when the primary endpoint answered cleanly with
     // no usable name or refused/lacked the route - never on 429, 5xx, or
     // transport failures (status 0), and never if shutting down.
@@ -1137,7 +1142,7 @@ void Browser::fetch_profile(const std::string &username)
                 {
                     const auto json = parse_reply(std::string(response->body()));
                     if (json.is_object() && json.contains("display_name") && json["display_name"].is_string())
-                        display = clean_name(json["display_name"].get<std::string>());
+                        display = library::clean_name(json["display_name"].get<std::string>());
                 }
                 else
                 {
@@ -1150,11 +1155,39 @@ void Browser::fetch_profile(const std::string &username)
             hui::sys::log("[HOME] /v1/me: %s", e.what());
         }
     }
-    if (display.empty())
+    const screens::Profile &got = news.parts;
+    if (display.empty() && got.image.empty() && got.followers < 0 && got.following < 0 && got.playlists < 0)
         return;
-    hui::sys::log("[HOME] profile: display name ready (%zu bytes)", display.size());
+    hui::sys::log("[HOME] profile: display name %zu bytes, picture %s", display.size(),
+                  got.image.empty() ? "none" : "yes");
     std::scoped_lock guard(lock_);
-    display_name_ = ProfileName{username, std::move(display)};
+    profile_news_.push_back(std::move(news));
+}
+
+// The rest of the user's page: two requests, spaced out.
+void Browser::fetch_profile_page(const std::string &username)
+{
+    ProfileNews news;
+    news.username = username;
+    news.page = true;
+    const Reply view = profile_view(username, static_cast<int>(library::kProfileItems));
+    news.view = view.status == 200 && library::parse_profile(view.body, news.parts);
+    hui::sys::sleep_us(300000);
+    {
+        std::scoped_lock guard(lock_);
+        if (stop_)
+            return;
+    }
+    if (view.status != 429) // told to slow down: nothing more now
+    {
+        const Reply top = graphql("userTopContent", library::kUserTopContent, library::top_variables());
+        news.top = top.status == 200 && library::parse_top_content(top.body, news.parts);
+    }
+    hui::sys::log("[HOME] profile page: %zu playlists, %zu artists played, %zu top artists, %zu top songs",
+                  news.parts.public_playlists.size(), news.parts.recent.size(), news.parts.top_artists.size(),
+                  news.parts.top_songs.size());
+    std::scoped_lock guard(lock_);
+    profile_news_.push_back(std::move(news));
 }
 
 } // namespace service

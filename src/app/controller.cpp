@@ -261,6 +261,7 @@ void Controller::handle_commands()
                 requests_.clear(); // asked for with that account
                 status_.username.clear();
                 status_.display_name.clear();
+                forget_profile();
                 status_.account_type.clear();
                 status_.lossless_capable = false;
                 status_.page = nullptr;
@@ -419,6 +420,7 @@ void Controller::start_pairing()
         std::scoped_lock guard(lock_);
         status_.username.clear();
         status_.display_name.clear();
+        forget_profile();
         status_.sign_in = {};
     }
     profile_asked_ms_ = 0;
@@ -564,7 +566,10 @@ void Controller::start_session(std::shared_ptr<cspot::LoginBlob> login, std::uin
         std::scoped_lock guard(lock_);
         const std::string next_user = session_->engine().username();
         if (status_.username != next_user)
+        {
             status_.display_name.clear();
+            forget_profile();
+        }
         status_.username = next_user;
         status_.account_type = account;
         status_.lossless_capable = lossless;
@@ -576,6 +581,13 @@ void Controller::start_session(std::shared_ptr<cspot::LoginBlob> login, std::uin
             settings_.quality = clamped;
             session_->engine().set_quality(settings_.quality);
         }
+    }
+    if (profile_fetching_) // its answer went with the old session
+    {
+        profile_fetching_ = false;
+        profile_.loading = false;
+        if (status().profile)
+            publish_profile();
     }
     session_since_ms_ = now_ms();
     home_asked_ms_ = 0; // a new session checks Home's age at once
@@ -597,6 +609,7 @@ void Controller::step_ready()
         {
             status_.username = name;
             status_.display_name.clear();
+            forget_profile();
             profile_asked_ms_ = 0;
             profile_tries_ = 0;
         }
@@ -674,6 +687,64 @@ void Controller::step_reconnecting()
     }
 }
 
+void Controller::adopt_profile(service::ProfileNews news)
+{
+    if (news.username != status().username)
+        return; // asked for with another account
+    screens::Profile &got = news.parts;
+    if (!got.image.empty())
+        profile_.image = std::move(got.image);
+    if (got.followers >= 0)
+        profile_.followers = got.followers;
+    if (got.following >= 0)
+        profile_.following = got.following;
+    if (got.playlists >= 0)
+        profile_.playlists = got.playlists;
+    if (news.page)
+    {
+        // A part that did not come keeps what it had.
+        if (news.view)
+        {
+            profile_.public_playlists = std::move(got.public_playlists);
+            profile_.recent = std::move(got.recent);
+        }
+        if (news.top)
+        {
+            profile_.top_artists = std::move(got.top_artists);
+            profile_.top_songs = std::move(got.top_songs);
+        }
+        profile_.loading = false;
+        profile_fetching_ = false;
+    }
+    if (!got.name.empty())
+    {
+        std::scoped_lock guard(lock_);
+        status_.display_name = std::move(got.name);
+    }
+    publish_profile();
+}
+
+void Controller::publish_profile()
+{
+    const Status now = status();
+    auto page = std::make_shared<screens::Profile>(profile_);
+    page->name = now.display_name;
+    page->recent = service::library::recent_cards(now.home.get(), now.library.get(), profile_.recent);
+    page->failed = !page->loading && page->image.empty() && page->followers < 0 && page->following < 0 &&
+                   page->playlists < 0 && page->recent.empty() && page->top_artists.empty() &&
+                   page->top_songs.empty() && page->public_playlists.empty();
+    std::scoped_lock guard(lock_);
+    status_.profile = std::move(page);
+}
+
+void Controller::forget_profile()
+{
+    status_.profile = nullptr;
+    profile_ = {};
+    profile_page_ms_ = 0;
+    profile_fetching_ = false;
+}
+
 void Controller::step_browser()
 {
     service::Browser &browser = session_->browser();
@@ -700,12 +771,8 @@ void Controller::step_browser()
 
     if (std::string notice = browser.take_notice(); !notice.empty())
         set_notice(notice);
-    if (std::optional<service::ProfileName> profile = browser.take_display_name())
-    {
-        std::scoped_lock guard(lock_);
-        if (profile->username == status_.username)
-            status_.display_name = std::move(profile->display_name);
-    }
+    for (service::ProfileNews &news : browser.take_profile())
+        adopt_profile(std::move(news));
     if (auto library = browser.take_library())
     {
         std::scoped_lock guard(lock_);
@@ -1017,7 +1084,21 @@ void Controller::handle_request(const screens::Request &request)
         break;
     }
     case Kind::profile:
+    {
+        const std::string user = status().username;
+        if (user.empty())
+            break;
+        if (!profile_fetching_ && (profile_page_ms_ == 0 || now_ms() - profile_page_ms_ > kRetryGapMs))
+        {
+            profile_fetching_ = true;
+            profile_page_ms_ = now_ms();
+            profile_.loading = true; // what came last time stays on the page
+            browser.profile_page(user);
+        }
+        if (status().profile)
+            publish_profile(); // and what was played since
         break;
+    }
     case Kind::clear_searches:
         set_recent_searches({});
         break;
