@@ -8,7 +8,7 @@ cxx=${CXX:-clang++-18}
 cspot=third_party/cspot/cspot
 bell=$cspot/bell
 h=.deps/src/harfbuzz-11.2.1/src # text only; `make deps` fetches it
-[ $# -gt 0 ] || set -- shell_link library search home palette resampler connect playback free_ads playplay_gate audio_files now_note list_loop lyrics mp4 text
+[ $# -gt 0 ] || set -- shell_link library search home palette resampler connect playback free_ads playplay_gate audio_files flac now_note list_loop lyrics mp4 text
 jobs=()
 for name in "$@"; do
     sources=("tests/${name}_test.cpp")
@@ -59,6 +59,18 @@ for name in "$@"; do
         flags=(-Itests/stubs -isystem $bell/main/io/include -isystem $bell/main/utilities/include \
             -isystem $bell/external/nlohmann_json/include -isystem $bell/external/nanopb \
             -I$cspot/include -I$cspot/src -Ithird_party/cspot/generated)
+        ;;
+    flac)
+        case $cxx in
+        *clang++*) cc=${CC:-${cxx/clang++/clang}} ;;
+        *) cc=${CC:-${cxx/g++/gcc}} ;;
+        esac
+        "$cc" -std=c11 -O1 -w -fsanitize=address,undefined -I$bell/external/drflac \
+            -c $bell/external/drflac/dr_flac.c -o build/tests/dr_flac.o
+        sources+=($bell/main/utilities/BellLogger.cpp $cspot/src/CDNAudioFile.cpp \
+            $cspot/src/pplay/cvm.cpp build/tests/dr_flac.o)
+        flags=(-Itests/stubs -isystem $bell/main/io/include -isystem $bell/main/utilities/include \
+            -isystem $bell/external/drflac -I$cspot/include -I$cspot/src)
         ;;
     text)
         flags+=(-isystem $h -DHB_NO_MT)

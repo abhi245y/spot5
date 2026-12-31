@@ -24,6 +24,8 @@ class WrappedSemaphore;
 #include "ivorbisfile.h"  // for OggVorbis_File, ov_callbacks
 #endif
 
+#include "dr_flac.h"  // spot5: FLAC decoder
+
 namespace cspot {
 class TrackProvider;
 class TrackQueue;
@@ -64,6 +66,11 @@ class TrackPlayer : bell::Task {
   size_t _vorbisClose();
   int _vorbisSeek(int64_t offset, int whence);
   long _vorbisTell();
+
+  // spot5: FLAC codec callbacks
+  size_t _flacRead(void* ptr, size_t bytes);
+  drflac_bool32 _flacSeek(int offset, drflac_seek_origin origin);
+  drflac_bool32 _flacTell(drflac_int64* cursor);
 
   void stop();
   void start();

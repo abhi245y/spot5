@@ -59,6 +59,29 @@ static long vorbisTellCb(TrackPlayer* self) {
   return self->_vorbisTell();
 }
 
+// spot5: AudioFormat wire values for lossless (not in the legacy nanopb enum).
+static constexpr int kAudioFormatFlac = 16;       // FLAC_FLAC
+static constexpr int kAudioFormatFlac24Bit = 22;  // FLAC_FLAC_24BIT
+
+static drflac_uint64 flacMsToFrame(uint64_t ms) {
+  return (ms * 44100ULL) / 1000ULL;
+}
+
+static size_t flacReadCb(void* pUserData, void* pBufferOut,
+                         size_t bytesToRead) {
+  return static_cast<TrackPlayer*>(pUserData)->_flacRead(pBufferOut,
+                                                         bytesToRead);
+}
+
+static drflac_bool32 flacSeekCb(void* pUserData, int offset,
+                                drflac_seek_origin origin) {
+  return static_cast<TrackPlayer*>(pUserData)->_flacSeek(offset, origin);
+}
+
+static drflac_bool32 flacTellCb(void* pUserData, drflac_int64* pCursor) {
+  return static_cast<TrackPlayer*>(pUserData)->_flacTell(pCursor);
+}
+
 struct TrackPlayer::PrerollRunner {
   std::mutex mu;
   bool running = false;
@@ -487,93 +510,205 @@ void TrackPlayer::runTask() {
       }
       announced = true;
 
-      int32_t r =
-          ov_open_callbacks(this, &vorbisFile, NULL, 0, vorbisCallbacks);
-      if (r < 0) {
-        CSPOT_LOG(error, "Cannot decode the track (%d)", static_cast<int>(r));
-        currentSongPlaying = false;
-        currentTrackStream = nullptr;
-        if (!pendingReset) {
-          giveUp(TrackFailure::Reason::DOWNLOAD);
-        }
-        continue;
-      }
-
-      if (pendingSeekPositionMs > 0) {
-        track->requestedPosition = pendingSeekPositionMs;
-      }
-
-      if (track->requestedPosition > 0) {
-        VORBIS_SEEK(&vorbisFile, track->requestedPosition);
-      }
-
-      eof = false;
+      // spot5: FLAC_FLAC (16) and FLAC_FLAC_24BIT (22) decode through dr_flac;
+      // everything else keeps the vorbis path unchanged.
+      const int fileFormat = static_cast<int>(track->getFileFormat());
+      const bool isFlac = (fileFormat == kAudioFormatFlac ||
+                           fileFormat == kAudioFormatFlac24Bit);
       bool gaveUp = false;
-      track->loading = true;
 
-      CSPOT_LOG(info, "Playing");
-
-      while (!eof && currentSongPlaying) {
-        // spot5: if PRODUCT_INFO arrived after this track started playing
-        // (e.g. single-track playback right after login), pick up the deferred
-        // preroll without waiting for a second track.
-        if (prerollRequestedGen_.load(std::memory_order_acquire) !=
-            prerollHandledGen_) {
-          tryRunPreroll();
-        }
-        // Execute seek if needed
-        if (pendingSeekPositionMs > 0) {
-          uint32_t seekPosition = pendingSeekPositionMs;
-
-          // Reset the pending seek position
-          pendingSeekPositionMs = 0;
-
-          // Seek to the new position
-          VORBIS_SEEK(&vorbisFile, seekPosition);
-        }
-
-        long ret = VORBIS_READ(&vorbisFile, (char*)&pcmBuffer[0],
-                               pcmBuffer.size(), &currentSection);
-
-        if (ret <= 0 && (ret < 0 || currentTrackStream->failed())) {
-          // spot5: a failed download is not the end of the song
-          CSPOT_LOG(error, "An error has occured in the stream %d",
-                    static_cast<int>(ret));
-          gaveUp = true;
-          break;
-        } else if (ret == 0) {
-          // spot5: a seek during the last read still counts
-          if (pendingSeekPositionMs == 0) {
-            CSPOT_LOG(info, "EOF");
-            // and done :)
-            eof = true;
+      if (isFlac) {
+        drflac* flac = drflac_open(&flacReadCb, &flacSeekCb, &flacTellCb, this,
+                                   nullptr);
+        if (flac == nullptr) {
+          CSPOT_LOG(error, "Cannot decode the FLAC track");
+          currentSongPlaying = false;
+          currentTrackStream = nullptr;
+          if (!pendingReset) {
+            giveUp(TrackFailure::Reason::DOWNLOAD);
           }
-        } else {
-          streak.reset();
-          firstFailed = nullptr;
-          if (this->dataCallback != nullptr) {
-            auto toWrite = ret;
+          continue;
+        }
+        if (flac->sampleRate != 44100 || flac->channels != 2) {
+          CSPOT_LOG(error, "Unsupported FLAC stream (%u Hz, %u ch)",
+                    static_cast<unsigned int>(flac->sampleRate),
+                    static_cast<unsigned int>(flac->channels));
+          drflac_close(flac);
+          currentSongPlaying = false;
+          currentTrackStream = nullptr;
+          if (!pendingReset) {
+            giveUp(TrackFailure::Reason::DOWNLOAD);
+          }
+          continue;
+        }
 
-            while (!eof && currentSongPlaying && !pendingReset && toWrite > 0) {
-              int written = 0;
-              {
-                std::scoped_lock dataOutLock(dataOutMutex);
-                // If reset happened during playback, return
-                if (!currentSongPlaying || pendingReset)
-                  break;
+        if (pendingSeekPositionMs > 0) {
+          track->requestedPosition = pendingSeekPositionMs;
+        }
 
-                written = dataCallback(pcmBuffer.data() + (ret - toWrite),
-                                       toWrite, track->identifier);
+        if (track->requestedPosition > 0) {
+          if (!drflac_seek_to_pcm_frame(
+                  flac, flacMsToFrame(track->requestedPosition))) {
+            CSPOT_LOG(error, "FLAC seek to %u ms failed",
+                      track->requestedPosition);
+          }
+        }
+
+        eof = false;
+        track->loading = true;
+
+        CSPOT_LOG(info, "Playing");
+
+        const drflac_uint64 framesPerRead = pcmBuffer.size() / 4;
+        while (!eof && currentSongPlaying) {
+          // spot5: if PRODUCT_INFO arrived after this track started playing
+          // (e.g. single-track playback right after login), pick up the
+          // deferred preroll without waiting for a second track.
+          if (prerollRequestedGen_.load(std::memory_order_acquire) !=
+              prerollHandledGen_) {
+            tryRunPreroll();
+          }
+          if (pendingSeekPositionMs > 0) {
+            const uint64_t seekPosition = pendingSeekPositionMs.exchange(0);
+            if (seekPosition > 0 &&
+                !drflac_seek_to_pcm_frame(flac, flacMsToFrame(seekPosition))) {
+              CSPOT_LOG(error, "FLAC seek to %llu ms failed",
+                        static_cast<unsigned long long>(seekPosition));
+            }
+          }
+
+          const drflac_uint64 framesRead = drflac_read_pcm_frames_s16(
+              flac, framesPerRead,
+              reinterpret_cast<drflac_int16*>(pcmBuffer.data()));
+
+          if (framesRead == 0 && currentTrackStream->failed()) {
+            // spot5: a failed download is not the end of the song
+            CSPOT_LOG(error, "An error has occured in the FLAC stream");
+            gaveUp = true;
+            break;
+          } else if (framesRead == 0) {
+            // spot5: a seek during the last read still counts
+            if (pendingSeekPositionMs == 0) {
+              CSPOT_LOG(info, "EOF");
+              eof = true;
+            }
+          } else {
+            streak.reset();
+            firstFailed = nullptr;
+            if (this->dataCallback != nullptr) {
+              const size_t ret = static_cast<size_t>(framesRead) * 4;
+              size_t toWrite = ret;
+
+              while (!eof && currentSongPlaying && !pendingReset &&
+                     toWrite > 0) {
+                size_t written = 0;
+                {
+                  std::scoped_lock dataOutLock(dataOutMutex);
+                  // If reset happened during playback, return
+                  if (!currentSongPlaying || pendingReset)
+                    break;
+
+                  written = dataCallback(pcmBuffer.data() + (ret - toWrite),
+                                         toWrite, track->identifier);
+                }
+                if (written == 0) {
+                  BELL_SLEEP_MS(50);
+                }
+                toWrite -= written;
               }
-              if (written == 0) {
-                BELL_SLEEP_MS(50);
-              }
-              toWrite -= written;
             }
           }
         }
+        drflac_close(flac);
+      } else {
+        int32_t r =
+            ov_open_callbacks(this, &vorbisFile, NULL, 0, vorbisCallbacks);
+        if (r < 0) {
+          CSPOT_LOG(error, "Cannot decode the track (%d)", static_cast<int>(r));
+          currentSongPlaying = false;
+          currentTrackStream = nullptr;
+          if (!pendingReset) {
+            giveUp(TrackFailure::Reason::DOWNLOAD);
+          }
+          continue;
+        }
+
+        if (pendingSeekPositionMs > 0) {
+          track->requestedPosition = pendingSeekPositionMs;
+        }
+
+        if (track->requestedPosition > 0) {
+          VORBIS_SEEK(&vorbisFile, track->requestedPosition);
+        }
+
+        eof = false;
+        track->loading = true;
+
+        CSPOT_LOG(info, "Playing");
+
+        while (!eof && currentSongPlaying) {
+          // spot5: if PRODUCT_INFO arrived after this track started playing
+          // (e.g. single-track playback right after login), pick up the
+          // deferred preroll without waiting for a second track.
+          if (prerollRequestedGen_.load(std::memory_order_acquire) !=
+              prerollHandledGen_) {
+            tryRunPreroll();
+          }
+          // Execute seek if needed
+          if (pendingSeekPositionMs > 0) {
+            uint32_t seekPosition = pendingSeekPositionMs;
+
+            // Reset the pending seek position
+            pendingSeekPositionMs = 0;
+
+            // Seek to the new position
+            VORBIS_SEEK(&vorbisFile, seekPosition);
+          }
+
+          long ret = VORBIS_READ(&vorbisFile, (char*)&pcmBuffer[0],
+                                 pcmBuffer.size(), &currentSection);
+
+          if (ret <= 0 && (ret < 0 || currentTrackStream->failed())) {
+            // spot5: a failed download is not the end of the song
+            CSPOT_LOG(error, "An error has occured in the stream %d",
+                      static_cast<int>(ret));
+            gaveUp = true;
+            break;
+          } else if (ret == 0) {
+            // spot5: a seek during the last read still counts
+            if (pendingSeekPositionMs == 0) {
+              CSPOT_LOG(info, "EOF");
+              // and done :)
+              eof = true;
+            }
+          } else {
+            streak.reset();
+            firstFailed = nullptr;
+            if (this->dataCallback != nullptr) {
+              auto toWrite = ret;
+
+              while (!eof && currentSongPlaying && !pendingReset &&
+                     toWrite > 0) {
+                int written = 0;
+                {
+                  std::scoped_lock dataOutLock(dataOutMutex);
+                  // If reset happened during playback, return
+                  if (!currentSongPlaying || pendingReset)
+                    break;
+
+                  written = dataCallback(pcmBuffer.data() + (ret - toWrite),
+                                         toWrite, track->identifier);
+                }
+                if (written == 0) {
+                  BELL_SLEEP_MS(50);
+                }
+                toWrite -= written;
+              }
+            }
+          }
+        }
+        ov_clear(&vorbisFile);
       }
-      ov_clear(&vorbisFile);
 
       CSPOT_LOG(info, "Playing done");
 
@@ -634,6 +769,62 @@ long TrackPlayer::_vorbisTell() {
     return 0;
   }
   return this->currentTrackStream->getPosition();
+}
+
+size_t TrackPlayer::_flacRead(void* ptr, size_t bytes) {
+  if (this->currentTrackStream == nullptr || ptr == nullptr) {
+    return 0;
+  }
+  // dr_flac treats any short read as end-of-stream, so loop across
+  // CDNAudioFile's header, chunk, and footer boundaries until filled or eof.
+  auto* dst = static_cast<uint8_t*>(ptr);
+  size_t total = 0;
+  while (total < bytes) {
+    const size_t n =
+        this->currentTrackStream->readBytes(dst + total, bytes - total);
+    if (n == 0) {
+      break;
+    }
+    total += n;
+  }
+  return total;
+}
+
+drflac_bool32 TrackPlayer::_flacSeek(int offset, drflac_seek_origin origin) {
+  if (this->currentTrackStream == nullptr ||
+      this->currentTrackStream->failed()) {
+    return DRFLAC_FALSE;
+  }
+  const int64_t size =
+      static_cast<int64_t>(this->currentTrackStream->getSize());
+  int64_t target = 0;
+  switch (origin) {
+    case DRFLAC_SEEK_SET:
+      target = static_cast<int64_t>(offset);
+      break;
+    case DRFLAC_SEEK_CUR:
+      target = static_cast<int64_t>(this->currentTrackStream->getPosition()) +
+               static_cast<int64_t>(offset);
+      break;
+    case DRFLAC_SEEK_END:
+      target = size + static_cast<int64_t>(offset);
+      break;
+    default:
+      return DRFLAC_FALSE;
+  }
+  if (target < 0 || target > size) {
+    return DRFLAC_FALSE;
+  }
+  this->currentTrackStream->seek(static_cast<size_t>(target));
+  return DRFLAC_TRUE;
+}
+
+drflac_bool32 TrackPlayer::_flacTell(drflac_int64* cursor) {
+  if (this->currentTrackStream == nullptr || cursor == nullptr) {
+    return DRFLAC_FALSE;
+  }
+  *cursor = static_cast<drflac_int64>(this->currentTrackStream->getPosition());
+  return DRFLAC_TRUE;
 }
 
 void TrackPlayer::setDataCallback(DataCallback callback) {
