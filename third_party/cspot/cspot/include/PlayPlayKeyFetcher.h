@@ -33,6 +33,8 @@ struct Context;
  */
 class PlayPlayKeyFetcher {
  public:
+  static constexpr int kDefaultMaxRetries = 3;
+
   explicit PlayPlayKeyFetcher(std::shared_ptr<Context> ctx);
 
   /**
@@ -40,20 +42,25 @@ class PlayPlayKeyFetcher {
    * @param fileId      the 20-byte Spotify file id (from storage-resolve)
    * @param accessKey   the Bearer access token
    * @param clientToken the Client-Token header of the session; empty omits it
-   * @param alive       checked while waiting out a retry, so a shutdown does
-   *                    not sleep through it; false gives up (null cipher)
+   * @param alive       checked while waiting for the license gate or out a
+   *                    retry, so a shutdown does not block; false gives up
+   * @param maxRetries  bounded transient-status retries (0 for fail-open ads)
+   * @param lowPriority yields to waiting music track fetches on the shared
+   *                    license gate
    * @returns a cipher at block 0, or null on any failure
    */
   std::unique_ptr<pplay::Cipher> fetchCipher(
       const std::vector<uint8_t>& fileId, const std::string& accessKey,
-      const std::string& clientToken, const std::function<bool()>& alive);
+      const std::string& clientToken, const std::function<bool()>& alive,
+      int maxRetries = kDefaultMaxRetries, bool lowPriority = false);
 
   /**
    * Why the last fetchCipher() failed, so the queue can say which failure it
    * saw: Refused is the license endpoint answering 403 (the token this build
    * carries was retired) - the queue latches on it and stops firing
-   * dead-token requests. Read on the queue thread right after the call;
-   * fetchCipher serialises on gLicenseMutex and has one caller.
+   * dead-token requests. Read on the caller's thread right after the call
+   * (each caller owns its own fetcher; in-flight POSTs serialise on
+   * licenseGate()).
    */
   enum class Outcome { Ok, Refused, Network, Malformed };
   Outcome lastOutcome() const { return outcome; }

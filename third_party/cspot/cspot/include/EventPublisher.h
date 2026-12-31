@@ -61,7 +61,9 @@ class EventPublisher {
                     const std::string& clientToken);
 
  private:
-  std::shared_ptr<Context> ctx;
+  // spot5: weak back-reference breaks the Context <-> EventPublisher
+  // ownership cycle created by Context::createFromBlob().
+  std::weak_ptr<Context> ctx;
   // Stable 16-byte per-install identifier (derived once from persisted
   // deviceId when present, or random per-run fallback).
   std::vector<uint8_t> installationId;
@@ -74,7 +76,8 @@ class EventPublisher {
   // Builds the five context fragments every event carries (application,
   // device, installation, client, time) and appends them to `envelope`.
   // nowMs feeds the time fragment; 0 omits it.
-  void appendContextFragments(EventEnvelope& envelope, int64_t nowMs);
+  void appendContextFragments(EventEnvelope& envelope, const Context& context,
+                              int64_t nowMs);
 };
 
 }  // namespace cspot

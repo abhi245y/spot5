@@ -46,7 +46,7 @@
 - Everything works with the controller. No PSN.
 - [Sign in](#signing-in) once, from the Spotify app on your phone or with a code. Spot5 remembers you.
 - Spot5 also shows up as a speaker in Spotify on your phone, tablet or computer.
-- Streams at 96, 160 or 320 kbps.
+- Streams at 96, 160 or 320 kbps (up to 160 kbps on free accounts).
 
 ## Screenshots
 
@@ -73,7 +73,6 @@ The songs, covers and names in these pictures are made up, except in the Control
   - a homebrew launcher that registers apps from `/data/homebrew` (for example etaHEN or ShadowMountPlus);
   - an ELF loader listening on port **9021**, for Background play and for signing in from the Spotify app;
   - FTP access to the console, to copy the app across.
-- A **Spotify Premium** account. Free accounts do not work.
 - To sign in: a phone or computer with the Spotify app on the **same network** as the PS5, or any phone or computer with a web browser ([sign in with a code](#signing-in)).
 
 ## Installation
@@ -91,7 +90,7 @@ The first screen offers two ways; use whichever you like.
 - **Use the Spotify app.** On a phone on the same network, open Spotify, tap the devices icon and choose **PS5**.
 - **Sign in with a code.** Use this if the PS5 never shows up in the Spotify app. Scan the QR code on the TV (or go to [spotify.com/pair](https://spotify.com/pair) and type the code), sign in on Spotify's page and approve. Spot5 never sees your password.
 
-That's it — from now on Spot5 signs in by itself. To sign out, open **Settings › Account › Forget this login**.
+That's it, from now on Spot5 signs in by itself. To sign out, open **Settings › Account › Forget this login**.
 
 > **Note:** deleting the Spot5 tile from the home screen also deletes its folder on the console, including the saved login and settings. You'll need to sign in again after reinstalling.
 
@@ -166,7 +165,7 @@ Spot5 grows in small releases.
 - ✅ **v1.0.0** — first release: Home, Your Library, playlist, album and artist pages, Now Playing, Settings, sign-in from your phone, Spotify Connect.
 - ✅ **v1.1.0** — faster artwork, names in more languages, button hints.
 - ✅ **v1.2.0** — Background play with the Control Center card, sign-in with a code, Search, Lyrics, Canvas, song menu, repeat.
-- ✅ **v1.2.1** — PlayPlay audio key path for newer Premium accounts, 1440p startup fallback, Spotify display-name & PS5 console-name detection, Punjabi/Gujarati script fonts, session and log hardening.
+- ✅ **v1.2.1** — Fixed issue with playback for newer Premium accounts, 1440p startup fallback, Spotify display-name & PS5 console-name detection, Punjabi/Gujarati script fonts, session and log hardening.
 
 ## Releases and branches
 

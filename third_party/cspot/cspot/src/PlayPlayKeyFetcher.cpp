@@ -1,12 +1,13 @@
 #include "PlayPlayKeyFetcher.h"
 
-#include <algorithm>    // for min
-#include <chrono>       // for steady_clock
-#include <cstdint>      // for int64_t, uint8_t, uint64_t
-#include <cstdio>       // for snprintf, sscanf
-#include <cstring>      // for strcmp
-#include <functional>   // for function
-#include <mutex>        // for mutex, scoped_lock
+#include <algorithm>           // for min, max
+#include <chrono>              // for steady_clock
+#include <condition_variable>  // for condition_variable
+#include <cstdint>             // for int64_t, uint8_t, uint64_t
+#include <cstdio>              // for snprintf, sscanf
+#include <cstring>             // for strcmp
+#include <functional>          // for function
+#include <mutex>               // for mutex, scoped_lock, unique_lock
 #include <string>
 #include <string_view>
 #include <vector>
@@ -38,13 +39,91 @@ constexpr const char* kAcceptLanguage = "en";
 // bounded retries on transient statuses. The WHOLE retry window (requests +
 // sleeps) is one budget: TrackPlayer gives up on a track after 20 s, and a
 // server Retry-After of 8 s honoured per retry would otherwise sleep 24 s.
-constexpr int kMaxRetries = 3;
 constexpr int kDefaultRetryWaitMs = 1000;
 constexpr int kMaxRetryWaitMs = 8000;
 constexpr int kRetryBudgetMs = 10000;
 
 // Spotify's PlayPlay rate limit is account-wide, including separate sessions.
-std::mutex gLicenseMutex;
+// Serializes in-flight license HTTP requests while:
+//  - letting music tracks (lowPriority=false) jump ahead of fail-open ad
+//    fetches (lowPriority=true),
+//  - releasing the gate during retry sleeps so one caller's backoff never
+//    starves another, and
+//  - checking alive() while waiting so teardown/cancel never stalls.
+struct LicenseGate {
+  std::mutex mu;
+  std::condition_variable cv;
+  bool busy = false;
+  int highWaiters = 0;
+
+  bool acquire(bool lowPriority, const std::function<bool()>& alive) {
+    if (alive && !alive()) {
+      return false;
+    }
+    std::unique_lock<std::mutex> lk(mu);
+    if (!lowPriority) {
+      ++highWaiters;
+    }
+    while (busy || (lowPriority && highWaiters > 0)) {
+      if (alive && !alive()) {
+        if (!lowPriority) {
+          --highWaiters;
+          cv.notify_all();
+        }
+        return false;
+      }
+      cv.wait_for(lk, std::chrono::milliseconds(100));
+    }
+    // Re-check cancellation after wakeup so a caller cancelled right as the
+    // gate freed never starts another blocking HTTP request during teardown.
+    if (alive && !alive()) {
+      if (!lowPriority) {
+        --highWaiters;
+        cv.notify_all();
+      }
+      return false;
+    }
+    if (!lowPriority) {
+      --highWaiters;
+    }
+    busy = true;
+    return true;
+  }
+
+  void release() {
+    {
+      std::scoped_lock lk(mu);
+      busy = false;
+    }
+    cv.notify_all();
+  }
+};
+
+class LicenseGateGuard {
+ public:
+  LicenseGateGuard(LicenseGate& gate, bool lowPriority,
+                   const std::function<bool()>& alive)
+      : gate_(gate), locked_(gate.acquire(lowPriority, alive)) {}
+  ~LicenseGateGuard() {
+    if (locked_) {
+      gate_.release();
+    }
+  }
+  LicenseGateGuard(const LicenseGateGuard&) = delete;
+  LicenseGateGuard& operator=(const LicenseGateGuard&) = delete;
+  bool locked() const { return locked_; }
+
+ private:
+  LicenseGate& gate_;
+  bool locked_ = false;
+};
+
+// Process-immortal gate so a detached background preroll thread finishing a
+// blocking HTTP call during process exit never touches a destroyed mutex/cv.
+LicenseGate& licenseGate() {
+  static auto* gate = new LicenseGate();
+  return *gate;
+}
 
 // The PlayPlay license token of that client (field 2 of the request).
 constexpr uint8_t kCurrentToken[16] = {
@@ -236,14 +315,14 @@ PlayPlayKeyFetcher::PlayPlayKeyFetcher(std::shared_ptr<Context> ctx)
 
 std::unique_ptr<pplay::Cipher> PlayPlayKeyFetcher::fetchCipher(
     const std::vector<uint8_t>& fileId, const std::string& accessKey,
-    const std::string& clientToken, const std::function<bool()>& alive) {
-  if (fileId.size() != 20 || accessKey.empty()) {
+    const std::string& clientToken, const std::function<bool()>& alive,
+    int maxRetries, bool lowPriority) {
+  if (!ctx || fileId.size() != 20 || accessKey.empty()) {
     outcome = Outcome::Malformed;
     return {};
   }
 
-  std::scoped_lock lock(gLicenseMutex);
-
+  const int effectiveMaxRetries = std::max(0, maxRetries);
   const std::string url =
       std::string(kPlayPlayUrl) + bytesToHexString(fileId);
 
@@ -284,42 +363,57 @@ std::unique_ptr<pplay::Cipher> PlayPlayKeyFetcher::fetchCipher(
   // spot5: one budget for the whole retry window - requests plus sleeps - so
   // the worst case stays inside TrackPlayer's 20 s load-wait ceiling.
   const auto budgetStart = std::chrono::steady_clock::now();
-  for (int attempt = 0; attempt <= kMaxRetries; ++attempt) {
-    const uint64_t timestampSeconds =
-        static_cast<uint64_t>(ctx->timeProvider->getSyncedTimestamp()) / 1000;
-    const std::vector<uint8_t> body = buildLicenseRequest(timestampSeconds);
+  for (int attempt = 0; attempt <= effectiveMaxRetries; ++attempt) {
+    if (alive && !alive()) {
+      CSPOT_LOG(info, "PlayPlay key request cancelled");
+      outcome = Outcome::Network;
+      return {};
+    }
 
     int status = 0;
     int waitMs = 0;
     bool retry = false;
-    try {
-      auto response = bell::HTTPClient::post(url, headers, body);
-      status = response->statusCode();
-      if (status == 200) {
-        reply = response->bytes();
-        break;
-      }
-      if (attempt < kMaxRetries && isRetryableStatus(status)) {
-        // bell::HTTPClient::Response::header compares against lowercase names.
-        const int retryAfterMs = parseRetryAfterMs(
-            response->header("retry-after"), timestampSeconds);
-        const int fallbackMs = kDefaultRetryWaitMs << attempt;
-        waitMs = std::min(retryAfterMs > 0 ? retryAfterMs : fallbackMs,
-                          kMaxRetryWaitMs);
-        retry = true;
-      } else {
-        // spot5: log HTTP status and response size only - avoid writing raw
-        // response bytes into FTP-readable console logs.
-        auto text = response->body();
-        CSPOT_LOG(info, "PlayPlay key request failed: HTTP %d (%zu bytes)",
-                  status, text.size());
-        outcome = status == 403 ? Outcome::Refused : Outcome::Network;
+    {
+      LicenseGateGuard gate(licenseGate(), lowPriority, alive);
+      if (!gate.locked()) {
+        CSPOT_LOG(info, "PlayPlay key request cancelled while queued");
+        outcome = Outcome::Network;
         return {};
       }
-    } catch (const std::exception& e) {
-      CSPOT_LOG(error, "PlayPlay key request errored: %s", e.what());
-      outcome = Outcome::Network;
-      return {};
+
+      const uint64_t timestampSeconds =
+          static_cast<uint64_t>(ctx->timeProvider->getSyncedTimestamp()) / 1000;
+      const std::vector<uint8_t> body = buildLicenseRequest(timestampSeconds);
+
+      try {
+        auto response = bell::HTTPClient::post(url, headers, body);
+        status = response->statusCode();
+        if (status == 200) {
+          reply = response->bytes();
+          break;
+        }
+        if (attempt < effectiveMaxRetries && isRetryableStatus(status)) {
+          // bell::HTTPClient::Response::header compares against lowercase names.
+          const int retryAfterMs = parseRetryAfterMs(
+              response->header("retry-after"), timestampSeconds);
+          const int fallbackMs = kDefaultRetryWaitMs << attempt;
+          waitMs = std::min(retryAfterMs > 0 ? retryAfterMs : fallbackMs,
+                            kMaxRetryWaitMs);
+          retry = true;
+        } else {
+          // spot5: log HTTP status and response size only - avoid writing raw
+          // response bytes into FTP-readable console logs.
+          auto text = response->body();
+          CSPOT_LOG(info, "PlayPlay key request failed: HTTP %d (%zu bytes)",
+                    status, text.size());
+          outcome = status == 403 ? Outcome::Refused : Outcome::Network;
+          return {};
+        }
+      } catch (const std::exception& e) {
+        CSPOT_LOG(error, "PlayPlay key request errored: %s", e.what());
+        outcome = Outcome::Network;
+        return {};
+      }
     }
 
     if (retry) {
@@ -341,12 +435,12 @@ std::unique_ptr<pplay::Cipher> PlayPlayKeyFetcher::fetchCipher(
       CSPOT_LOG(info,
                 "PlayPlay key request returned HTTP %d, retrying in %d ms "
                 "(%d/%d)",
-                status, waitMs, attempt + 1, kMaxRetries);
+                status, waitMs, attempt + 1, effectiveMaxRetries);
       // spot5: sleep in slices, so a shutdown (alive() false) does not wait
-      // the retry out.
+      // the retry out. licenseGate() is released here so other callers proceed.
       int sleptMs = 0;
       while (sleptMs < waitMs) {
-        if (!alive()) {
+        if (alive && !alive()) {
           CSPOT_LOG(info, "PlayPlay key request cancelled while waiting");
           outcome = Outcome::Network;
           return {};

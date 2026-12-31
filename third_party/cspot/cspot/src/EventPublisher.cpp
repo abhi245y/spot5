@@ -153,7 +153,7 @@ const char* audioFormatName(AudioFormat fmt) {
 }  // namespace
 
 EventPublisher::EventPublisher(std::shared_ptr<Context> ctx)
-    : ctx(std::move(ctx)) {
+    : ctx(ctx) {
   Crypto crypto;
   sessionId = crypto.generateVectorWithRandomData(16);
   sequenceId = crypto.generateVectorWithRandomData(16);
@@ -162,10 +162,10 @@ EventPublisher::EventPublisher(std::shared_ptr<Context> ctx)
   // rather than extending cspot-creds.json: deviceId is already persisted per
   // install by LoginBlob / Context::getCredentialsJson(), so this stays stable
   // across restarts while keeping old-creds files untouched.
-  if (this->ctx && !this->ctx->config.deviceId.empty()) {
+  if (ctx && !ctx->config.deviceId.empty()) {
     crypto.sha1Init();
     crypto.sha1Update(std::string("spot5-installation-id:") +
-                      this->ctx->config.deviceId);
+                      ctx->config.deviceId);
     auto digest = crypto.sha1FinalBytes();
     installationId.assign(digest.begin(), digest.begin() + 16);
   } else {
@@ -176,7 +176,8 @@ EventPublisher::EventPublisher(std::shared_ptr<Context> ctx)
 void EventPublisher::publishTrackStart(const TrackEvent& event,
                                        const std::string& accessKey,
                                        const std::string& clientToken) {
-  if (!ctx || accessKey.empty()) {
+  auto context = ctx.lock();
+  if (!context || accessKey.empty()) {
     return;
   }
 
@@ -193,7 +194,7 @@ void EventPublisher::publishTrackStart(const TrackEvent& event,
 
   try {
     const int64_t nowMs =
-        static_cast<int64_t>(ctx->timeProvider->getSyncedTimestamp());
+        static_cast<int64_t>(context->timeProvider->getSyncedTimestamp());
     const int64_t seq = ++sequenceNumber;
 
     Crypto crypto;
@@ -283,7 +284,7 @@ void EventPublisher::publishTrackStart(const TrackEvent& event,
     copyBytes(envelope.sequence_id, sequenceId);
     envelope.sequence_number = seq;
 
-    appendContextFragments(envelope, nowMs);
+    appendContextFragments(envelope, *context, nowMs);
     if (!appendFragment(envelope, "message", payloadBytes)) {
       CSPOT_LOG(debug, "event-sender: failed to attach payload fragment");
       return;
@@ -365,6 +366,7 @@ void EventPublisher::publishTrackStart(const TrackEvent& event,
 }
 
 void EventPublisher::appendContextFragments(EventEnvelope& envelope,
+                                            const Context& context,
                                             int64_t nowMs) {
   // The five context fragments every event carries, matching desktop
   // 1.3.12's EventSender contexts.
@@ -383,9 +385,9 @@ void EventPublisher::appendContextFragments(EventEnvelope& envelope,
   // device_manufacturer and device_model are left unset: Spot5 runs on PS5
   // while claiming Linux desktop 1.3.12 and has no honest Linux hardware
   // vendor/model strings to report.
-  if (!ctx->config.deviceId.empty()) {
+  if (!context.config.deviceId.empty()) {
     copyString(devCtx.device_id, sizeof(devCtx.device_id),
-               ctx->config.deviceId);
+               context.config.deviceId);
   }
   copyString(devCtx.os_version, sizeof(devCtx.os_version),
              cspot::linuxSystemRelease);
@@ -398,7 +400,7 @@ void EventPublisher::appendContextFragments(EventEnvelope& envelope,
       encodePb(EventSenderInstallationId_fields, &instCtx);
 
   std::vector<uint8_t> clientCtxBytes;
-  const auto clientIdBytes = decodeHex(ctx->config.clientId);
+  const auto clientIdBytes = decodeHex(context.config.clientId);
   if (!clientIdBytes.empty()) {
     EventSenderClientId clientCtx = EventSenderClientId_init_zero;
     copyBytes(clientCtx.value, clientIdBytes);
@@ -422,13 +424,14 @@ void EventPublisher::appendContextFragments(EventEnvelope& envelope,
 void EventPublisher::publishEndAd(const AdEvent& event,
                                   const std::string& accessKey,
                                   const std::string& clientToken) {
-  if (!ctx || accessKey.empty()) {
+  auto context = ctx.lock();
+  if (!context || accessKey.empty()) {
     return;
   }
 
   try {
     const int64_t nowMs =
-        static_cast<int64_t>(ctx->timeProvider->getSyncedTimestamp());
+        static_cast<int64_t>(context->timeProvider->getSyncedTimestamp());
     const int64_t seq = ++sequenceNumber;
 
     Crypto crypto;
@@ -482,7 +485,7 @@ void EventPublisher::publishEndAd(const AdEvent& event,
     copyBytes(envelope.sequence_id, sequenceId);
     envelope.sequence_number = seq;
 
-    appendContextFragments(envelope, nowMs);
+    appendContextFragments(envelope, *context, nowMs);
     if (!appendFragment(envelope, "message", payloadBytes)) {
       CSPOT_LOG(debug, "event-sender: failed to attach EndAd payload fragment");
       return;

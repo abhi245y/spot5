@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <exception>
 #include <string>
 #include <utility>
@@ -20,6 +21,14 @@ using namespace cspot;
 namespace {
 constexpr const char* kAdPrefetchUrl =
     "https://spclient.wg.spotify.com/ad-logic/prefetch";
+constexpr std::size_t kMaxTrackingUrlsPerEvent = 8;
+constexpr std::size_t kMaxTrackingUrlLen = 2560;
+
+bool endsWith(const std::string& str, const char* suffix) {
+  const std::size_t sufLen = std::strlen(suffix);
+  return str.size() >= sufLen &&
+         str.compare(str.size() - sufLen, sufLen, suffix) == 0;
+}
 
 int hexNibble(char c) {
   if (c >= '0' && c <= '9') return c - '0';
@@ -85,9 +94,12 @@ std::vector<std::string> parseUrlList(const nlohmann::json& events,
   const auto it = events.find(key);
   if (it == events.end() || !it->is_array()) return urls;
   for (const auto& entry : *it) {
+    if (urls.size() >= kMaxTrackingUrlsPerEvent) {
+      break;
+    }
     if (entry.is_string()) {
       const std::string url = entry.get<std::string>();
-      if (!url.empty()) {
+      if (AdFetch::isSafeHttpsUrl(url)) {
         urls.push_back(url);
       }
     }
@@ -142,7 +154,7 @@ std::optional<AdFetch::AdSpec> parseAdEntry(const nlohmann::json& entry) {
           }
         }
       } else if (mime == "audio/mpeg" && spec.mp3Url.empty() &&
-                 mediaFile.rfind("https://", 0) == 0) {
+                 AdFetch::isSafeHttpsUrl(mediaFile)) {
         spec.mp3Url = mediaFile;
         if (spec.durationSec <= 0 && dur > 0) {
           spec.durationSec = dur;
@@ -170,6 +182,130 @@ std::optional<AdFetch::AdSpec> parseAdEntry(const nlohmann::json& entry) {
 }  // namespace
 
 AdFetch::AdFetch(std::shared_ptr<Context> ctx) : ctx(std::move(ctx)) {}
+
+bool AdFetch::isSafeHttpsUrl(const std::string& url) {
+  constexpr std::size_t kPrefixLen = 8;  // "https://"
+  if (url.size() <= kPrefixLen || url.size() > kMaxTrackingUrlLen ||
+      url.rfind("https://", 0) != 0) {
+    return false;
+  }
+  for (unsigned char c : url) {
+    if (c <= 0x20 || c >= 0x7f) {
+      return false;
+    }
+  }
+
+  const std::size_t authEnd = url.find_first_of("/?#", kPrefixLen);
+  const std::string authority =
+      authEnd == std::string::npos
+          ? url.substr(kPrefixLen)
+          : url.substr(kPrefixLen, authEnd - kPrefixLen);
+  if (authority.empty() || authority.find('@') != std::string::npos ||
+      authority.find('[') != std::string::npos ||
+      authority.find(']') != std::string::npos) {
+    return false;
+  }
+
+  // Match bell::URLParser's BELL_DISABLE_REGEX limits (512 path, 2048 query,
+  // 512 fragment) so accepted URLs are never silently truncated mid-signature.
+  if (authEnd != std::string::npos) {
+    std::size_t pos = authEnd;
+    if (url[pos] == '/') {
+      const std::size_t pathEnd = url.find_first_of("?#", pos + 1);
+      const std::size_t pathLen = (pathEnd == std::string::npos ? url.size() : pathEnd) - (pos + 1);
+      if (pathLen > 512) {
+        return false;
+      }
+      pos = pathEnd;
+    }
+    if (pos != std::string::npos && url[pos] == '?') {
+      const std::size_t queryEnd = url.find('#', pos + 1);
+      const std::size_t queryLen = (queryEnd == std::string::npos ? url.size() : queryEnd) - (pos + 1);
+      if (queryLen > 2048) {
+        return false;
+      }
+      pos = queryEnd;
+    }
+    if (pos != std::string::npos && url[pos] == '#') {
+      const std::size_t hashLen = url.size() - (pos + 1);
+      if (hashLen > 512) {
+        return false;
+      }
+    }
+  }
+
+  std::string host = authority;
+  const std::size_t colon = authority.find(':');
+  if (colon != std::string::npos) {
+    const std::string port = authority.substr(colon + 1);
+    if (port != "443") {
+      return false;
+    }
+    host = authority.substr(0, colon);
+  }
+  if (host.empty() || host.size() > 253 || host.front() == '.' ||
+      host.back() == '.' || host.find("..") != std::string::npos) {
+    return false;
+  }
+
+  std::string lower;
+  lower.reserve(host.size());
+  std::size_t labelLen = 0;
+  for (std::size_t i = 0; i < host.size(); ++i) {
+    const unsigned char c = static_cast<unsigned char>(host[i]);
+    const char lc = (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a')
+                                           : static_cast<char>(c);
+    if (lc == '.') {
+      if (labelLen == 0 || labelLen > 63 || lower.back() == '-') {
+        return false;
+      }
+      labelLen = 0;
+    } else if ((lc >= 'a' && lc <= 'z') || (lc >= '0' && lc <= '9') ||
+               lc == '-') {
+      if (labelLen == 0 && lc == '-') {
+        return false;
+      }
+      ++labelLen;
+      if (labelLen > 63) {
+        return false;
+      }
+    } else {
+      return false;
+    }
+    lower.push_back(lc);
+  }
+  if (labelLen == 0 || lower.back() == '-') {
+    return false;
+  }
+
+  const std::size_t lastDot = lower.rfind('.');
+  if (lastDot == std::string::npos) {
+    return false;  // reject bare hostnames / integer IP literals
+  }
+  const std::string tld = lower.substr(lastDot + 1);
+  if (tld == "localhost" || tld == "local" || tld == "localdomain" ||
+      tld == "internal" || tld == "lan" || lower == "home.arpa" ||
+      endsWith(lower, ".home.arpa")) {
+    return false;
+  }
+  // Public DNS TLDs are either >=2 ASCII letters or punycode (xn--...);
+  // this also rejects every IPv4 literal form (dotted decimal, octal, hex).
+  if (tld.rfind("xn--", 0) == 0) {
+    if (tld.size() <= 4) {
+      return false;
+    }
+  } else {
+    if (tld.size() < 2) {
+      return false;
+    }
+    for (char c : tld) {
+      if (c < 'a' || c > 'z') {
+        return false;
+      }
+    }
+  }
+  return true;
+}
 
 const char* AdFetch::outcomeName(Outcome value) {
   switch (value) {

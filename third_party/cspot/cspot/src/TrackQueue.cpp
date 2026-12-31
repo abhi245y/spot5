@@ -268,14 +268,15 @@ void QueuedTrack::stepParseMetadata(Track* pbTrack, Episode* pbEpisode) {
 
   // spot5: free accounts cap at 160 kbps. The license service refuses the
   // 320 file for them (not entitled) and the official free client caps at
-  // 160 too - asking for 320 would fail the track instead of picking 160.
-  // Same predicate as the controller's not_premium(): an unknown (empty)
-  // type is left alone.
+  // 160 too - asking for 320 would fail the track and latch playPlayRetired
+  // for the whole session. Only request 320 once PRODUCT_INFO has explicitly
+  // confirmed "premium"; an unknown (empty) type before PRODUCT_INFO lands
+  // defaults to 160 so a free account cannot trip 403 at startup.
   AudioFormat wantedFormat = ctx->config.audioFormat;
   {
     const std::string accountType = ctx->session->getAccountType();
-    if (!accountType.empty() && accountType != "premium" &&
-        wantedFormat == AudioFormat_OGG_VORBIS_320) {
+    if (accountType != "premium" &&
+        wantedFormat >= AudioFormat_OGG_VORBIS_320) {
       wantedFormat = AudioFormat_OGG_VORBIS_160;
     }
   }

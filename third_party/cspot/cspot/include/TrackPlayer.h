@@ -70,7 +70,11 @@ class TrackPlayer : bell::Task {
 
   // spot5: a fresh playback session started (loadContext / Load frame); the
   // next track's gate consumes the preroll when the account is not premium.
-  void requestPreroll() { prerollPending = true; }
+  // Monotonic generation counter so a concurrent requestPreroll() cannot be
+  // lost when runTask advances its handled generation.
+  void requestPreroll() {
+    prerollRequestedGen_.fetch_add(1, std::memory_order_acq_rel);
+  }
 
  private:
   std::shared_ptr<cspot::Context> ctx;
@@ -107,31 +111,25 @@ class TrackPlayer : bell::Task {
   std::atomic<size_t> pendingSeekPositionMs = 0;
   std::atomic<bool> startPaused = false;
 
-  // spot5: the free account's preroll - consumed before the first track's
-  // audio. requestPreroll() marks a fresh playback session; the gate in
-  // runTask consumes it once, and only for non-premium accounts.
-  std::atomic<bool> prerollPending{false};
+  // spot5: the free account's preroll - consumed beside the first track.
+  // requestPreroll() increments prerollRequestedGen_; the gate in runTask
+  // advances prerollHandledGen_ only when the request is consumed.
+  std::atomic<uint64_t> prerollRequestedGen_{0};
+  uint64_t prerollHandledGen_{0};
   std::shared_ptr<PrerollPlayer> prerollPlayer_;
 
-  // spot5: the background preroll's cancellation token. The detached ad thread
-  // captures a copy of the token - never raw `this` - so a stop or the
-  // player's destruction cancels it by setting the token, with no use-after-
-  // free on TrackPlayer. A fresh preroll replaces the token, cancelling the
-  // previous thread. prerollCancelMutex guards the swap.
-  std::shared_ptr<std::atomic<bool>> prerollCancel_;
-  std::mutex prerollCancelMutex;
+  // spot5: serialized single-worker preroll runner. The worker captures a
+  // shared_ptr to the runner (never raw `this`), coalesces rapid playlist
+  // loads onto at most one background thread with BELL_TASK_MIN_STACK, and
+  // tags cancellations with Replaced vs Teardown.
+  struct PrerollRunner;
+  std::shared_ptr<PrerollRunner> prerollRunner_;
 
-  // Sets the current preroll's token, aborting its thread at its next alive
-  // check. stop() and ~TrackPlayer() call it after runningMutex (runTask has
-  // exited); the gate calls it to cancel a predecessor when a fresh preroll
-  // spawns. Navigation - resetState() - deliberately does not, so a Next or a
-  // seek never cuts a running ad short.
-  void cancelPreroll() {
-    std::scoped_lock lock(prerollCancelMutex);
-    if (prerollCancel_) {
-      prerollCancel_->store(true);
-    }
-  }
+  // Cancels any active or queued preroll with Teardown. stop() and
+  // ~TrackPlayer() call it after runningMutex (runTask has exited).
+  // Navigation - resetState() - deliberately does not, so Next or seek never
+  // cuts a running ad short.
+  void cancelPrerollTeardown();
 
   std::mutex runningMutex;
   std::mutex startMutex;

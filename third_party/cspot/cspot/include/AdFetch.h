@@ -90,6 +90,11 @@ class AdFetch {
   Outcome lastOutcome() const { return outcome; }
   static const char* outcomeName(Outcome value);
 
+  // Validates response-supplied HTTPS URLs (tracking pixels, CDN/audio URLs):
+  // HTTPS only, no control chars, no userinfo, port 443 only, no private/local
+  // hostnames or raw IP literals.
+  static bool isSafeHttpsUrl(const std::string& url);
+
  private:
   std::shared_ptr<Context> ctx;
   Outcome outcome = Outcome::Ok;

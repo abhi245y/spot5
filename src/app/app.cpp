@@ -238,6 +238,7 @@ screens::Model model_from(const Status &status)
         model.heading = status.heading;
     model.username = status.username;
     model.display_name = status.display_name;
+    model.account_type = status.account_type;
     model.sign_in = status.sign_in;
     model.home = status.home;
     model.home_loading = status.home_loading;

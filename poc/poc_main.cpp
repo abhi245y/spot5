@@ -24,6 +24,7 @@
 // Exit codes: 0 the whole path verified, 1 login failed, 2 ad/audio failed.
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -31,9 +32,11 @@
 #include <cstring>
 #include <fstream>
 #include <memory>
+#include <mutex>
 #include <sstream>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "AccessKeyFetcher.h"
@@ -50,6 +53,7 @@
 #include "TrackReference.h"
 #include "X509Bundle.h"
 #include "ConstantParameters.h"
+#include "pb_decode.h"
 #include "protobuf/storage_resolve.pb.h"
 
 #include <nlohmann/json.hpp>
@@ -62,6 +66,61 @@ static std::string readFile(const std::string& path) {
   std::ostringstream ss;
   ss << in.rdbuf();
   return ss.str();
+}
+
+static bool writeFile(const std::string& path, const std::string& data) {
+  std::ofstream out(path, std::ios::binary);
+  if (!out) {
+    std::printf("== failed to open %s for writing ==\n", path.c_str());
+    return false;
+  }
+  out.write(data.data(), static_cast<std::streamsize>(data.size()));
+  out.flush();
+  if (!out) {
+    std::printf("== failed to write %s ==\n", path.c_str());
+    return false;
+  }
+  return true;
+}
+
+static std::pair<bool, std::string> mercuryGet(cspot::MercurySession& session,
+                                               const std::string& uri,
+                                               int maxPolls) {
+  struct State {
+    std::mutex mu;
+    std::atomic<bool> done{false};
+    bool failed = false;
+    std::string collected;
+  };
+  auto state = std::make_shared<State>();
+  const uint64_t seq = session.execute(
+      cspot::MercurySession::RequestType::GET, uri,
+      [state](cspot::MercurySession::Response& res) {
+        {
+          std::scoped_lock lock(state->mu);
+          state->failed = res.fail;
+          if (!res.fail) {
+            for (auto& part : res.parts) {
+              state->collected.insert(state->collected.end(), part.begin(),
+                                      part.end());
+            }
+          }
+        }
+        state->done.store(true, std::memory_order_release);
+      });
+  if (seq == 0) {
+    return {false, {}};
+  }
+  for (int i = 0; i < maxPolls && !state->done.load(std::memory_order_acquire);
+       i++) {
+    session.handlePacket(100);
+  }
+  const bool done = state->done.load(std::memory_order_acquire);
+  if (!done) {
+    session.unregister(seq);
+  }
+  std::scoped_lock lock(state->mu);
+  return {done && !state->failed, state->collected};
 }
 
 int main(int argc, char** argv) {
@@ -252,6 +311,12 @@ int main(int argc, char** argv) {
           if (sr->statusCode() == 200) {
             std::vector<uint8_t> body = sr->bytes();
             StorageResolveResponse response = StorageResolveResponse_init_zero;
+            struct ResponseGuard {
+              StorageResolveResponse& msg;
+              ~ResponseGuard() {
+                pb_release(StorageResolveResponse_fields, &msg);
+              }
+            } responseGuard{response};
             pb_istream_t stream =
                 pb_istream_from_buffer(body.data(), body.size());
             if (pb_decode(&stream, StorageResolveResponse_fields, &response) &&
@@ -260,7 +325,7 @@ int main(int argc, char** argv) {
                                     cdnUrls.size() < 8;
                    i++) {
                 if (response.cdnurl[i] != nullptr &&
-                    response.cdnurl[i][0] != '\0')
+                    cspot::AdFetch::isSafeHttpsUrl(response.cdnurl[i]))
                   cdnUrls.emplace_back(response.cdnurl[i]);
               }
             }
@@ -287,7 +352,7 @@ int main(int argc, char** argv) {
         int fired = 0;
         auto fire = [&fired](const char* name,
                              const std::vector<std::string>& urls) {
-          if (urls.empty())
+          if (urls.empty() || !cspot::AdFetch::isSafeHttpsUrl(urls[0]))
             return;
           auto p = bell::HTTPClient::get(urls[0], bell::HTTPClient::Headers{});
           std::printf("==   pixel %s -> HTTP %d ==\n", name,
@@ -306,17 +371,19 @@ int main(int argc, char** argv) {
       // The full preroll path through PrerollPlayer - what the player's gate
       // calls: fetch + resolve + paced consumption + pixels + EndAd.
       int64_t consumed = 0;
+      bool completed = false;
       {
         cspot::PrerollPlayer preroll(ctx);
         consumed = preroll.consume(state.contextUri, state.currentTrackUri,
-                                   []() { return true; });
-        std::printf("== preroll consumed: %lld ms ==\n",
-                    static_cast<long long>(consumed));
+                                   []() { return true; }, {}, &completed);
+        std::printf("== preroll consumed: %lld ms (%s) ==\n",
+                    static_cast<long long>(consumed),
+                    completed ? "complete" : "partial");
       }
       // The proof is the whole path: the wire fetch, the audio's OggS, and a
-      // preroll that was actually consumed.
+      // preroll that completed end to end.
       return res.outcome == cspot::AdFetch::Outcome::Ok && audioOk &&
-                     consumed > 0
+                     completed && consumed > 0
                  ? 0
                  : 2;
     }
@@ -350,9 +417,8 @@ int main(int argc, char** argv) {
                   uri.c_str(), response->statusCode(), body.size());
       const std::string saveTo =
           outPath.empty() ? "poc/context-resolve.json" : outPath;
-      {
-        std::ofstream f(saveTo, std::ios::binary);
-        f << body;
+      if (!writeFile(saveTo, body)) {
+        return 6;
       }
       std::printf("== saved to %s ==\n", saveTo.c_str());
 
@@ -412,9 +478,10 @@ int main(int argc, char** argv) {
         headers.push_back({"client-token", client});
 
       // Shared body scan: does the reply mention ads / tracks at all?
-      auto scan = [&prefix](const std::string& label,
-                                      const std::string& body,
-                                      int status) {
+      bool writeFailed = false;
+      auto scan = [&prefix, &writeFailed](const std::string& label,
+                                          const std::string& body,
+                                          int status) {
         std::printf("-- %s -> HTTP %d, %zu bytes\n", label.c_str(), status,
                     body.size());
         for (const char* needle : {"spotify:ad", "spotify:track",
@@ -438,8 +505,9 @@ int main(int argc, char** argv) {
         std::string safeName;
         for (char c : label)
           safeName += (c == '/' || c == ' ' || c == '"') ? '_' : c;
-        std::ofstream f(prefix + "-" + safeName + ".bin", std::ios::binary);
-        f << body;
+        if (!writeFile(prefix + "-" + safeName + ".bin", body)) {
+          writeFailed = true;
+        }
       };
 
       // 1. context-resolve, protobuf variant.
@@ -499,17 +567,7 @@ int main(int argc, char** argv) {
       {
         for (const char* sub : {"", "ads", "get_ads"}) {
           std::string hm = std::string("hm://affinity/v1/") + sub;
-          std::string collected;
-          bool done = false;
-          ctx->session->execute(
-              cspot::MercurySession::RequestType::GET, hm,
-              [&done, &collected](cspot::MercurySession::Response& res) {
-                for (auto& part : res.parts)
-                  collected.insert(collected.end(), part.begin(), part.end());
-                done = true;
-              });
-          for (int i = 0; i < 100 && !done; i++)
-            ctx->session->handlePacket(100);
+          auto [done, collected] = mercuryGet(*ctx->session, hm, 100);
           scan(std::string("affinity") + (sub[0] ? std::string("/") + sub
                                                 : std::string()),
                collected, done ? 200 : 0);
@@ -526,17 +584,7 @@ int main(int argc, char** argv) {
           base62 = base62.substr(cut + 1);
         std::string hm =
             "hm://playlist/v2/playlist/" + base62 + "?from=0&length=50";
-        std::string collected;
-        bool done = false;
-        ctx->session->execute(
-            cspot::MercurySession::RequestType::GET, hm,
-            [&done, &collected](cspot::MercurySession::Response& res) {
-              for (auto& part : res.parts)
-                collected.insert(collected.end(), part.begin(), part.end());
-              done = true;
-            });
-        for (int i = 0; i < 200 && !done; i++)
-          ctx->session->handlePacket(100);
+        auto [done, collected] = mercuryGet(*ctx->session, hm, 200);
         scan("playlist-service", collected, done ? 200 : 0);
       }
 
@@ -588,17 +636,7 @@ int main(int argc, char** argv) {
         for (const char* sub : {"audio-ad-internal", "ads/audio-ad-internal",
                                 "slot/audio-ad-internal"}) {
           std::string hm = std::string("hm://affinity/v1/") + sub;
-          std::string collected;
-          bool done = false;
-          ctx->session->execute(
-              cspot::MercurySession::RequestType::GET, hm,
-              [&done, &collected](cspot::MercurySession::Response& res) {
-                for (auto& part : res.parts)
-                  collected.insert(collected.end(), part.begin(), part.end());
-                done = true;
-              });
-          for (int i = 0; i < 100 && !done; i++)
-            ctx->session->handlePacket(100);
+          auto [done, collected] = mercuryGet(*ctx->session, hm, 100);
           scan(std::string("affinity-") + sub, collected, done ? 200 : 0);
         }
       }
@@ -673,10 +711,11 @@ int main(int argc, char** argv) {
             std::printf("-- prefetch body %d -> HTTP %d, %zu bytes: %.220s\n",
                         i, r->statusCode(), body.size(), body.c_str());
             if (r->statusCode() == 200) {
-              std::ofstream f(prefix + "-prefetch-body" +
-                                 std::to_string(i) + ".json",
-                             std::ios::binary);
-              f << body;
+              if (!writeFile(
+                      prefix + "-prefetch-body" + std::to_string(i) + ".json",
+                      body)) {
+                writeFailed = true;
+              }
             }
           } catch (const std::exception& e) {
             std::printf("-- prefetch body %d -> error: %s\n", i, e.what());
@@ -765,6 +804,12 @@ int main(int argc, char** argv) {
                   std::vector<uint8_t> body = sr->bytes();
                   StorageResolveResponse response =
                       StorageResolveResponse_init_zero;
+                  struct ResponseGuard {
+                    StorageResolveResponse& msg;
+                    ~ResponseGuard() {
+                      pb_release(StorageResolveResponse_fields, &msg);
+                    }
+                  } responseGuard{response};
                   pb_istream_t stream =
                       pb_istream_from_buffer(body.data(), body.size());
                   if (!pb_decode(&stream, StorageResolveResponse_fields,
@@ -855,10 +900,10 @@ int main(int argc, char** argv) {
                             ? body.substr(0, 130).c_str()
                             : body.c_str());
             if (r->statusCode() == 200) {
-              std::ofstream f(prefix + "-state" + std::to_string(i) +
-                                  ".json",
-                              std::ios::binary);
-              f << body;
+              if (!writeFile(prefix + "-state" + std::to_string(i) + ".json",
+                             body)) {
+                writeFailed = true;
+              }
             }
           } catch (const std::exception& e) {
             std::printf("-- state %d -> error: %s\n", i, e.what());
@@ -920,10 +965,17 @@ int main(int argc, char** argv) {
                         !ev["started"].empty()
                     ? ev["started"][0].get<std::string>()
                     : std::string();
-            if (!url.empty()) {
+            if (!url.empty() && cspot::AdFetch::isSafeHttpsUrl(url)) {
+              // Never forward Authorization or client-token to response-
+              // supplied tracking hosts; test only non-credential headers.
+              bell::HTTPClient::Headers safeHeaders = {
+                  {"User-Agent", cspot::userAgent},
+                  {"App-Platform", "WebPlayer"},
+                  {"Spotify-App-Version",
+                   std::to_string(cspot::appVersionCode)}};
               std::printf("-- pixel url: %.80s\n", url.c_str());
-              auto p1 = bell::HTTPClient::get(url, headers);
-              std::printf("-- pixel full headers -> HTTP %d\n",
+              auto p1 = bell::HTTPClient::get(url, safeHeaders);
+              std::printf("-- pixel platform headers -> HTTP %d\n",
                           p1->statusCode());
               auto p2 = bell::HTTPClient::get(url, {});
               std::printf("-- pixel bare -> HTTP %d\n", p2->statusCode());
@@ -931,10 +983,10 @@ int main(int argc, char** argv) {
                   {"User-Agent", cspot::userAgent}};
               auto p3 = bell::HTTPClient::get(url, ua);
               std::printf("-- pixel UA-only -> HTTP %d\n", p3->statusCode());
-              auto p4 = bell::HTTPClient::post(url, headers, {});
+              auto p4 = bell::HTTPClient::post(url, safeHeaders, {});
               std::printf("-- pixel POST -> HTTP %d\n", p4->statusCode());
               auto p5 = bell::HTTPClient::post(
-                  url, headers,
+                  url, safeHeaders,
                   std::vector<uint8_t>{'{', '}'});
               std::printf("-- pixel POST body -> HTTP %d\n",
                           p5->statusCode());
@@ -948,14 +1000,14 @@ int main(int argc, char** argv) {
               std::printf("-- pixel Referer -> HTTP %d\n",
                           p7->statusCode());
               auto p8 = bell::HTTPClient::get("https://aet.spotify.com/v2/t",
-                                              headers);
+                                              safeHeaders);
               std::printf("-- pixel no-query -> HTTP %d\n",
                           p8->statusCode());
             }
           }
         }
       }
-      return 0;
+      return writeFailed ? 6 : 0;
     }
 
     // Debug probe: print the tokens and exit (POC iteration aid).

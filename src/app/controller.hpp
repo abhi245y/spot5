@@ -62,6 +62,7 @@ struct Status
     std::string heading; // what kind of Error, in a few words
     std::string username; // the signed-in account, once connected
     std::string display_name; // human-readable Spotify profile name, when fetched
+    std::string account_type; // "premium", "free", or empty until Spotify reports it
     screens::SignIn sign_in; // while Pairing
     NowPlaying now_playing;
     int volume = -1; // changed in the Control Center (Background play); -1: unknown
@@ -135,8 +136,6 @@ class Controller
     void step_queue();
     void refresh_home(const char *why);
     void set_notice(const std::string &text, bool stays = false);
-    // Spotify said this account is not Premium.
-    bool not_premium() const;
     // Says why tracks fail or there is no sound.
     void report_playback();
     // The busy pill: what is under way, and what ends it.
@@ -160,7 +159,6 @@ class Controller
     std::int64_t session_since_ms_ = 0;
     bool retry_sound_ = false; // Background play was just turned on by hand
     bool configured_ = false;  // settings_ holds the saved settings
-    bool premium_told_ = false;      // once a login
     bool volume_told_ = false;       // once
     std::int64_t home_asked_ms_ = 0; // last refresh request, to keep calls rare
     std::int64_t artwork_since_ms_ = 0; // launch: when Step::artwork began

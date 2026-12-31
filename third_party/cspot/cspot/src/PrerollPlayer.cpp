@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -74,9 +75,13 @@ PrerollPlayer::PrerollPlayer(std::shared_ptr<Context> ctx)
                        : std::make_shared<EventPublisher>(this->ctx);
 }
 
-int64_t PrerollPlayer::consume(const std::string& contextUri,
-                              const std::string& trackUri,
-                              const std::function<bool()>& alive) {
+int64_t PrerollPlayer::consume(
+    const std::string& contextUri, const std::string& trackUri,
+    const std::function<bool()>& alive,
+    const std::function<CancelReason()>& cancelReason, bool* completedOut) {
+  if (completedOut) {
+    *completedOut = false;
+  }
   if (!ctx) {
     return 0;
   }
@@ -89,8 +94,8 @@ int64_t PrerollPlayer::consume(const std::string& contextUri,
 
   // The whole operation is fail-open: a refusal, a dead stream, or any
   // network/CDN exception returns 0 and the caller proceeds to the music.
-  // The gate runs this on the player thread, which has no exception boundary
-  // of its own, so an escape would terminate the process.
+  // The background preroll worker has no exception boundary of its own, so an
+  // escape would terminate the process.
   try {
     // 1. Fetch the pod for this playback position.
     AdFetch fetcher(ctx);
@@ -100,6 +105,9 @@ int64_t PrerollPlayer::consume(const std::string& contextUri,
     state.playing = false;
     state.positionMs = 0;
     const auto res = fetcher.fetch(state);
+    if (alive && !alive()) {
+      return 0;
+    }
     if (res.outcome != AdFetch::Outcome::Ok || !res.ad) {
       CSPOT_LOG(info, "preroll: no ad (%s)",
                 AdFetch::outcomeName(res.outcome));
@@ -134,9 +142,12 @@ int64_t PrerollPlayer::consume(const std::string& contextUri,
     }
 
     // 2. Resolve the ad's ogg: the license key, then the CDN urls.
+    // Preroll is fail-open: no retry sleeps (maxRetries=0) and low priority on
+    // the shared license gate so an ad key fetch never starves music tracks.
     PlayPlayKeyFetcher keyFetcher(ctx);
-    auto cipher =
-        keyFetcher.fetchCipher(ad.oggFileId, accessKey, clientToken, alive);
+    auto cipher = keyFetcher.fetchCipher(ad.oggFileId, accessKey, clientToken,
+                                         alive, /*maxRetries=*/0,
+                                         /*lowPriority=*/true);
     if (!cipher) {
       CSPOT_LOG(info, "preroll: no license key for the ad file");
       return 0;
@@ -160,7 +171,7 @@ int64_t PrerollPlayer::consume(const std::string& contextUri,
                                       sh);
       // spot5: one 503 retry - the parity TrackQueue's storage-resolve does -
       // so a transient server hiccup does not cost the preroll.
-      if (sr->statusCode() == 503) {
+      if (sr->statusCode() == 503 && (!alive || alive())) {
         sr = bell::HTTPClient::get(kStorageResolvePrefix + toHex(ad.oggFileId),
                                    sh);
       }
@@ -180,7 +191,7 @@ int64_t PrerollPlayer::consume(const std::string& contextUri,
                                 cdnUrls.size() < 8;
                i++) {
             if (response.cdnurl[i] != nullptr &&
-                response.cdnurl[i][0] != '\0') {
+                AdFetch::isSafeHttpsUrl(response.cdnurl[i])) {
               cdnUrls.emplace_back(response.cdnurl[i]);
             }
           }
@@ -191,6 +202,9 @@ int64_t PrerollPlayer::consume(const std::string& contextUri,
       CSPOT_LOG(info, "preroll: no CDN url for the ad file");
       return 0;
     }
+    if (alive && !alive()) {
+      return 0;
+    }
 
     // 3. Open the stream and consume it at real-time pace. No ad audio reaches
     // the sink - the bytes are read and decrypted here and dropped - so the
@@ -199,9 +213,19 @@ int64_t PrerollPlayer::consume(const std::string& contextUri,
     audio.cancelled = [&alive]() { return alive && !alive(); };
     audio.openStream();
 
-    // The measurement pixels: fire-and-forget.
-    auto fire = [](const std::vector<std::string>& urls) {
+    const size_t total = audio.getSize();
+    if (total == 0) {
+      CSPOT_LOG(info, "preroll: empty ad audio stream");
+      return 0;
+    }
+
+    // The measurement pixels: fire-and-forget, checking alive() between URLs
+    // so teardown or replacement does not keep firing pixels.
+    auto fire = [&alive](const std::vector<std::string>& urls) {
       for (const auto& url : urls) {
+        if (alive && !alive()) {
+          return;
+        }
         try {
           bell::HTTPClient::get(url, bell::HTTPClient::Headers{});
         } catch (...) {
@@ -218,39 +242,30 @@ int64_t PrerollPlayer::consume(const std::string& contextUri,
     fire(ad.trackingEvents.started);
     fire(ad.trackingEvents.muted);
 
-    const size_t total = audio.getSize();
     const auto start = std::chrono::steady_clock::now();
     std::vector<uint8_t> buf(32768);
     size_t read = 0;
     bool q1 = false, q2 = false, q3 = false;
     bool completed = false;
     int64_t elapsedMs = 0;
+    constexpr int64_t kTailGraceMs = 2000;
     while (!alive || alive()) {
       elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
-                     std::chrono::steady_clock::now() - start)
-                       .count();
-      if (elapsedMs >= durationMs) {
-        completed = true;
+                      std::chrono::steady_clock::now() - start)
+                      .count();
+      if (elapsedMs >= durationMs + kTailGraceMs && read < total) {
         break;
       }
-      // (No early exit on `read >= total`: when the ad's bytes run out before
-      // its clock, the target pacing below stops reading and the loop holds
-      // until durationMs, so `ended` fires at the ad's true duration.)
-      if (!q1 && elapsedMs * 4 >= durationMs) {
-        q1 = true;
-        fire(ad.trackingEvents.firstQuartile);
-      }
-      if (!q2 && elapsedMs * 2 >= durationMs) {
-        q2 = true;
-        fire(ad.trackingEvents.midpoint);
-      }
-      if (!q3 && elapsedMs * 4 >= durationMs * 3) {
-        q3 = true;
-        fire(ad.trackingEvents.thirdQuartile);
-      }
-      // Read just enough bytes to stay on the ad's clock; hold when ahead.
-      const size_t target = static_cast<size_t>(
-          static_cast<int64_t>(total) * elapsedMs / durationMs);
+      const int64_t clampedMs = std::min(elapsedMs, durationMs);
+      // Read just enough bytes to stay on the ad's clock; drain to `total`
+      // once the clock reaches `durationMs`.
+      const size_t target =
+          clampedMs >= durationMs
+              ? total
+              : static_cast<size_t>(
+                    (static_cast<uint64_t>(total) *
+                     static_cast<uint64_t>(clampedMs)) /
+                    static_cast<uint64_t>(durationMs));
       if (read < target) {
         const size_t want = std::min(buf.size(), target - read);
         const auto n = audio.readBytes(buf.data(), want);
@@ -258,7 +273,47 @@ int64_t PrerollPlayer::consume(const std::string& contextUri,
           break;
         }
         read += n;
-      } else {
+      }
+      if (alive && !alive()) {
+        break;
+      }
+      // Quartile pixels require both wall clock and actual stream progress so
+      // a stalled network never fires pixels ahead of consumed audio.
+      const uint64_t readU64 = static_cast<uint64_t>(read);
+      const uint64_t totalU64 = static_cast<uint64_t>(total);
+      if (!q1 && elapsedMs * 4 >= durationMs && readU64 * 4 >= totalU64) {
+        q1 = true;
+        fire(ad.trackingEvents.firstQuartile);
+      }
+      if (!q2 && elapsedMs * 2 >= durationMs && readU64 * 2 >= totalU64) {
+        q2 = true;
+        fire(ad.trackingEvents.midpoint);
+      }
+      if (!q3 && elapsedMs * 4 >= durationMs * 3 &&
+          readU64 * 4 >= totalU64 * 3) {
+        q3 = true;
+        fire(ad.trackingEvents.thirdQuartile);
+      }
+      // Re-measure monotonic clock and re-check cancellation after blocking
+      // readBytes() / quartile pixel HTTP calls so an overdue final read or
+      // teardown during a quartile pixel never falsely latches completion.
+      elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                      std::chrono::steady_clock::now() - start)
+                      .count();
+      if (alive && !alive()) {
+        break;
+      }
+      if (elapsedMs >= durationMs + kTailGraceMs) {
+        break;
+      }
+      if (elapsedMs >= durationMs) {
+        if (read >= total) {
+          completed = true;
+          break;
+        }
+        continue;
+      }
+      if (read >= target) {
         BELL_SLEEP_MS(10);
       }
     }
@@ -266,24 +321,40 @@ int64_t PrerollPlayer::consume(const std::string& contextUri,
       fire(ad.trackingEvents.ended);
     }
 
-    // 4. The ad's play record. A preroll cut short (skipped, reset, shutdown)
-    // or failed mid-stream reports skipped, with what was actually consumed.
-    {
+    const int64_t streamMs =
+        static_cast<int64_t>((static_cast<uint64_t>(read) *
+                              static_cast<uint64_t>(durationMs)) /
+                             static_cast<uint64_t>(total));
+    const int64_t msPlayed =
+        completed ? durationMs : std::min({elapsedMs, durationMs, streamMs});
+    if (completedOut) {
+      *completedOut = completed;
+    }
+
+    // 4. The ad's play record. Publish unless the player is tearing down:
+    //  - complete ad       -> EndAd(skipped=false, msPlayed=durationMs)
+    //  - replaced/stalled  -> EndAd(skipped=true, msPlayed=consumed)
+    //  - teardown (stop/dtor) -> publish nothing
+    const CancelReason reason =
+        cancelReason ? cancelReason() : CancelReason::None;
+    if (completed || reason != CancelReason::Teardown) {
       EventPublisher::AdEvent endAd;
       endAd.fileId = ad.oggFileId;
       endAd.songId = decodeHex(ad.id);
       endAd.durationMs = durationMs;
-      endAd.msPlayed = std::min(elapsedMs, durationMs);
+      endAd.msPlayed = msPlayed;
       endAd.skipped = !completed;
       eventPublisher->publishEndAd(endAd, accessKey, clientToken);
     }
 
     CSPOT_LOG(info,
-              "preroll: consumed %lld ms of a %lld s ad (%zu bytes, %s)",
+              "preroll: consumed %lld ms (stream %lld ms) of a %lld s ad "
+              "(%zu/%zu bytes, %s)",
               static_cast<long long>(elapsedMs),
-              static_cast<long long>(ad.durationSec), read,
+              static_cast<long long>(msPlayed),
+              static_cast<long long>(ad.durationSec), read, total,
               completed ? "complete" : "partial");
-    return elapsedMs;
+    return msPlayed;
   } catch (const std::exception& e) {
     CSPOT_LOG(info, "preroll: failed (%s)", e.what());
     return 0;

@@ -8,7 +8,7 @@ cxx=${CXX:-clang++-18}
 cspot=third_party/cspot/cspot
 bell=$cspot/bell
 h=.deps/src/harfbuzz-11.2.1/src # text only; `make deps` fetches it
-[ $# -gt 0 ] || set -- shell_link library search home palette resampler connect playback now_note list_loop lyrics mp4 text
+[ $# -gt 0 ] || set -- shell_link library search home palette resampler connect playback free_ads playplay_gate now_note list_loop lyrics mp4 text
 jobs=()
 for name in "$@"; do
     sources=("tests/${name}_test.cpp")
@@ -26,6 +26,33 @@ for name in "$@"; do
         sources+=($bell/main/utilities/BellLogger.cpp)
         flags=(-Itests/stubs -isystem $bell/main/io/include -isystem $bell/main/utilities/include -I$cspot/include -I$cspot/src)
         [ "$name" = connect ] && flags=("${flags[@]:1}") || sources+=($cspot/src/CDNAudioFile.cpp $cspot/src/pplay/cvm.cpp)
+        ;;
+    free_ads)
+        case $cxx in
+        *clang++*) cc=${CC:-${cxx/clang++/clang}} ;;
+        *) cc=${CC:-${cxx/g++/gcc}} ;;
+        esac
+        nanopb_flags=(-DPB_ENABLE_MALLOC -DPB_FIELD_32BIT -I$bell/external/nanopb -Ithird_party/cspot/generated)
+        "$cc" -O1 -w -fsanitize=address,undefined "${nanopb_flags[@]}" -c $bell/external/nanopb/pb_common.c -o build/tests/pb_common.o
+        "$cc" -O1 -w -fsanitize=address,undefined "${nanopb_flags[@]}" -c $bell/external/nanopb/pb_decode.c -o build/tests/pb_decode.o
+        "$cc" -O1 -w -fsanitize=address,undefined "${nanopb_flags[@]}" -c $bell/external/nanopb/pb_encode.c -o build/tests/pb_encode.o
+        "$cc" -O1 -w -fsanitize=address,undefined "${nanopb_flags[@]}" -c third_party/cspot/generated/protobuf/event_sender.pb.c -o build/tests/event_sender.pb.o
+        "$cc" -O1 -w -fsanitize=address,undefined "${nanopb_flags[@]}" -c third_party/cspot/generated/protobuf/storage_resolve.pb.c -o build/tests/storage_resolve.pb.o
+        sources+=($bell/main/utilities/BellLogger.cpp $bell/main/io/URLParser.cpp \
+            $cspot/src/AdFetch.cpp $cspot/src/CDNAudioFile.cpp $cspot/src/EventPublisher.cpp \
+            $cspot/src/PrerollPlayer.cpp \
+            build/tests/pb_common.o build/tests/pb_decode.o build/tests/pb_encode.o \
+            build/tests/event_sender.pb.o build/tests/storage_resolve.pb.o)
+        flags=(-DBELL_DISABLE_REGEX -DPB_ENABLE_MALLOC -DPB_FIELD_32BIT \
+            -Itests/stubs -isystem $bell/main/io/include -isystem $bell/main/utilities/include \
+            -isystem $bell/external/nlohmann_json/include -isystem $bell/external/nanopb \
+            -I$cspot/include -I$cspot/src -Ithird_party/cspot/generated)
+        ;;
+    playplay_gate)
+        sources+=($bell/main/utilities/BellLogger.cpp $cspot/src/PlayPlayKeyFetcher.cpp)
+        flags=(-Itests/stubs -isystem $bell/main/io/include -isystem $bell/main/utilities/include \
+            -isystem $bell/external/nlohmann_json/include -isystem $bell/external/nanopb \
+            -I$cspot/include -I$cspot/src -Ithird_party/cspot/generated)
         ;;
     text)
         flags+=(-isystem $h -DHB_NO_MT)
