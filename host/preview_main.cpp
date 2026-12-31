@@ -19,8 +19,10 @@
 #include "../third_party/stb/stb_image_write.h"
 #pragma clang diagnostic pop
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <functional>
 #include <string>
 #include <vector>
@@ -53,7 +55,6 @@ using screens::Step;
 namespace
 {
 
-constexpr int kWidth = 1920;
 constexpr int kHeight = 1080;
 
 bool open_context()
@@ -180,6 +181,7 @@ bool check_clip(hui::ps5::ClipPlayer &player)
 }
 
 // Words of our own: real lyrics belong to their writers.
+std::shared_ptr<const screens::Profile> fixture_profile();
 std::shared_ptr<const screens::Lyrics> fixture_lyrics(const Model &m, bool some)
 {
     if (!m.queue)
@@ -359,7 +361,105 @@ screens::Art preview_art(const std::string &url)
     return art;
 }
 
+std::shared_ptr<const screens::Profile> fixture_profile()
+{
+    auto profile = std::make_shared<screens::Profile>();
+    profile->name = "Mira Solan";
+    profile->image = "face";
+    profile->followers = 128;
+    profile->following = 45;
+    profile->playlists = 12;
+    static const char *const kSongs[][2] = {{"Low Tide", "The Paper Lanterns"}, {"Amber Harbour", "The Paper Lanterns"},
+                                            {"Kestrel", "Juniper Vale"}, {"Night Bus Home", "Orchard Choir"},
+                                            {"A Very Long Name for a Very Short Song", "Harbour Lights"}, {"Amulet", "Kestrel"},
+                                            {"Second Sun", "The Paper Lanterns"}, {"Glass Rivers", "Mira Solan"}};
+    for (std::size_t i = 0; i < std::size(kSongs); ++i)
+    {
+        screens::TrackRow row;
+        row.uri = "spotify:track:" + std::to_string(i);
+        row.title = kSongs[i][0];
+        row.artists = kSongs[i][1];
+        row.duration_ms = 180000 + 23000 * static_cast<std::uint32_t>(i);
+        row.image = "song" + std::to_string(i);
+        screens::Card artist;
+        artist.uri = "spotify:artist:" + std::to_string(i);
+        artist.title = kSongs[i][1];
+        artist.subtitle = "Artist";
+        artist.image = "artist" + std::to_string(i);
+        artist.round = true;
+        row.artist_cards = {artist};
+        profile->top_songs.push_back(row);
+        profile->top_artists.push_back(artist);
+        screens::Card list;
+        list.uri = "spotify:playlist:" + std::to_string(i);
+        list.title = "Playlist " + std::to_string(i + 1);
+        list.subtitle = "Playlist \xC2\xB7 Mira Solan";
+        list.image = "list" + std::to_string(i);
+        profile->recent.push_back(list);
+        profile->public_playlists.push_back(list);
+    }
+    profile->loading = false;
+    return profile;
+}
+
 screens::Settings *g_settings = nullptr; // the beats switch the song menu's look
+
+// One evening with it, at a person's pace: for films (PREVIEW_VIDEO), where only the flow counts.
+const std::vector<Beat> &story()
+{
+    constexpr std::uint32_t kConfirm = action_bit(Action::confirm), kBack = action_bit(Action::back);
+    static const std::vector<Beat> beats = {
+        {1.4f, [](Model &m) { m.step = Step::certificates; }, 0, "s1-launch"},
+        {0.5f, [](Model &m) { m.step = Step::login; }},
+        {1.3f, [](Model &m) { m.step = Step::connect; }},
+        {0.5f, nullptr, kConfirm},
+        {0.5f, [](Model &m) { m.step = Step::start; }},
+        {0.7f, [](Model &m) { m.step = Step::home; }},
+        {0.5f, [](Model &m) { m.step = Step::artwork; m.artwork_done = 40; m.artwork_total = 162; }},
+        {0.5f, [](Model &m) { m.artwork_done = 120; }},
+        {4.6f, [](Model &m) { m.connection = Connection::ready; m.step = Step::done; m.profile = fixture_profile(); m.account_type = "premium"; }, 0, "s1-end"},
+
+        {0.5f, nullptr, 0, "s2-browse", Direction::right},
+        {0.35f, nullptr, 0, nullptr, Direction::down},
+        {0.7f, nullptr, 0, nullptr, Direction::down},
+        {0.4f, nullptr, 0, nullptr, Direction::right},
+        {0.3f, nullptr, 0, nullptr, Direction::right},
+        {0.9f, nullptr, 0, nullptr, Direction::right},
+        {1.6f, nullptr, kConfirm},                               // the page
+        {0.3f, nullptr, 0, nullptr, Direction::down},
+        {0.7f, nullptr, 0, nullptr, Direction::down},
+        {1.3f, nullptr, kBack},
+        {0.6f, nullptr, 0, nullptr, Direction::down},
+        {0.9f, nullptr, 0, "s2-end", Direction::down},
+
+        {1.1f, nullptr, action_bit(Action::page_next), "s3-tabs"}, // Library
+        {0.4f, nullptr, 0, nullptr, Direction::down},
+        {0.6f, nullptr, 0, nullptr, Direction::right},
+        {0.8f, nullptr, action_bit(Action::page_next)},          // Search
+        {1.8f, nullptr, action_bit(Action::page_next)},          // the user's page
+        {0.8f, nullptr, 0, nullptr, Direction::down},
+        {0.4f, nullptr, 0, nullptr, Direction::right},
+        {0.8f, nullptr, 0, nullptr, Direction::down},
+        {1.0f, nullptr, 0, nullptr, Direction::down},
+        {1.5f, nullptr, kConfirm},                               // a card's page
+        {1.4f, nullptr, kBack, "s3-end"},
+
+        {1.4f, [](Model &m) { playing(m, "a", "Low Tide", "The Paper Lanterns", "Harbour", 47000, 214000); with_cover(m, 0); }, 0, "s4-playing"},
+        {1.8f, nullptr, action_bit(Action::north)},              // Now Playing
+        {1.3f, nullptr, kBack},
+        {1.0f, nullptr, action_bit(Action::touch)},              // Settings
+        {0.5f, nullptr, kConfirm},
+        {0.45f, nullptr, 0, nullptr, Direction::down},
+        {0.25f, nullptr, 0, nullptr, Direction::left},
+        {0.6f, nullptr, 0, nullptr, Direction::left},
+        {0.5f, nullptr, 0, nullptr, Direction::down},
+        {0.8f, nullptr, kConfirm},                               // a switch
+        {0.7f, nullptr, action_bit(Action::jump_next)},
+        {0.7f, nullptr, kBack},
+        {1.0f, nullptr, kBack, "s4-end"},
+    };
+    return beats;
+}
 
 const std::vector<Beat> &script()
 {
@@ -517,6 +617,21 @@ const std::vector<Beat> &script()
         {1.0f, nullptr, 0, "06a3-artist-albums", Direction::right},
         {0.6f, nullptr, action_bit(Action::back)},
         {0.6f, nullptr, action_bit(Action::back), "06l6-back-home"},
+        // The user's page: R1 three times.
+        {0.25f, nullptr, action_bit(Action::page_next)},
+        {0.25f, nullptr, action_bit(Action::page_next)},
+        {0.12f, nullptr, action_bit(Action::page_next), "06u0-nav-travel"},
+        {0.9f, nullptr, 0, "06u1-profile-loading"},
+        {1.4f, [](Model &m) { m.profile = fixture_profile(); m.account_type = "premium"; }, 0, "06u2-profile"},
+        {0.9f, nullptr, 0, "06u3-profile-songs", Direction::down},
+        {0.3f, nullptr, 0, nullptr, Direction::right},
+        {0.3f, nullptr, 0, nullptr, Direction::down},
+        {0.9f, nullptr, 0, "06u4-profile-artists", Direction::right},
+        {0.3f, nullptr, 0, nullptr, Direction::down},
+        {0.18f, nullptr, action_bit(Action::confirm), "06u5-cover-flying"},
+        {0.8f, nullptr, 0, nullptr},
+        {0.8f, nullptr, action_bit(Action::back)},
+        {0.8f, nullptr, action_bit(Action::back)},
         {3.5f, [](Model &m) { playing(m, "a", "Amsham - അംശം", "Aksomaniac", "Amsham", 47000, 214000); },
          0, nullptr},
         {0.8f, nullptr, 0, "06g-home-mini-player"},
@@ -630,10 +745,16 @@ const std::vector<Beat> &script()
         // Control Room: Options opens it over Now Playing.
         {1.0f, nullptr, action_bit(Action::touch), "13-control-room"},
         {0.4f, nullptr, action_bit(Action::confirm)},          // into Playback's rows
+        {0.6f, nullptr, 0, "13b-playback-rows"},
         {0.3f, nullptr, 0, nullptr, Direction::down},           // Volume
         {0.25f, nullptr, 0, nullptr, Direction::left},          // 9
         {0.25f, nullptr, 0, nullptr, Direction::left},          // 8
         {1.3f, nullptr, 0, "14-volume-saved"},                  // the toast says Saved
+        {0.3f, nullptr, action_bit(Action::back)},              // back to the rail
+        {0.6f, nullptr, 0, "17b-display", Direction::down},     // Display
+        {0.3f, nullptr, action_bit(Action::confirm)},           // into its rows
+        {0.12f, nullptr, 0, "17c0-row-opening", Direction::down},
+        {0.6f, nullptr, 0, "17c-reduce-motion-row"},
         {0.3f, nullptr, action_bit(Action::back)},              // back to the rail
         {0.6f, nullptr, 0, "15-device", Direction::down},       // Device
         {0.3f, nullptr, action_bit(Action::confirm)},           // into its row
@@ -644,17 +765,41 @@ const std::vector<Beat> &script()
         {0.12f, nullptr, action_bit(Action::page_next)},
         {0.7f, nullptr, action_bit(Action::page_next), "16d-timezone-scrolled"},
         {0.5f, nullptr, action_bit(Action::back)},              // cancel the list
-        {0.3f, nullptr, 0, nullptr, Direction::up},             // back to Name
         {0.3f, nullptr, action_bit(Action::back)},              // back to the rail
         {0.3f, nullptr, 0, nullptr, Direction::down},           // Account
         {0.6f, nullptr, 0, "17-account", Direction::none},
-        {0.6f, nullptr, 0, "17b-display", Direction::down},     // Display
-        {0.3f, nullptr, action_bit(Action::confirm)},           // into its rows
-        {0.3f, nullptr, 0, nullptr, Direction::down},
-        {0.6f, nullptr, 0, "17c-song-menu-row", Direction::down}, // Song menu
-        {0.3f, nullptr, action_bit(Action::back)},              // back to the rail
         {0.3f, nullptr, 0, nullptr, Direction::down},           // About
         {0.8f, nullptr, 0, "18-about"},
+        {0.3f, nullptr, action_bit(Action::confirm)},           // into its rows
+        {0.6f, [](Model &m) { m.update.state = screens::Update::State::checking; }, 0, "18b-update-checking", Direction::down},
+        {0.6f, [](Model &m) {
+             m.update.state = screens::Update::State::available;
+             m.update.version = "1.3.1";
+             m.update.notes = {"Your own page, with the songs and artists of your month", "New look for Settings",
+                               "Songs start faster on slow lines"};
+         }, 0, "18c-update-available"},
+        {0.6f, nullptr, action_bit(Action::confirm), "18d-update-dialog"},
+        {0.6f, [](Model &m) {
+             m.update.state = screens::Update::State::downloading;
+             m.update.done_mb = 14;
+             m.update.total_mb = 38;
+         }, action_bit(Action::back), "18e-update-downloading"},
+        {0.6f, [](Model &m) { m.update.state = screens::Update::State::ready; }, 0, "18e2-update-ready"},
+        {0.6f, nullptr, action_bit(Action::confirm), "18f-update-install"},
+        {0.5f, nullptr, action_bit(Action::back)},
+        {0.6f, nullptr, 0, "18f2-logs-row", Direction::down},
+        {1.0f, [](Model &m) { m.logs.state = screens::Logs::State::collecting; }, action_bit(Action::confirm), "18f3-logs-collecting"},
+        {1.2f, [](Model &m) {
+             m.logs = {screens::Logs::State::ready, "http://192.168.1.20:7868/k7m2xq9d", "", 7, 214, 583, 0};
+         }, 0, "18f4-logs-ready"},
+        {0.6f, [](Model &m) { m.logs.downloads = 1; }, 0, "18f5-logs-downloaded"},
+        {1.0f, [](Model &m) {
+             m.logs = {screens::Logs::State::failed, "", "Your PS5 isn't connected to a network. Connect it and try again.", 0, 0, 0, 0};
+         }, 0, "18f6-logs-failed"},
+        {0.6f, [](Model &m) { m.logs = {}; }, action_bit(Action::back)},
+        {0.3f, nullptr, 0, nullptr, Direction::down},
+        {0.7f, nullptr, 0, "18g-about-end", Direction::down},
+        {0.3f, nullptr, action_bit(Action::back)},              // back to the rail
         {0.3f, nullptr, 0, nullptr, Direction::down},           // Quit
         {0.3f, nullptr, action_bit(Action::confirm)},           // into its row
         {0.8f, nullptr, action_bit(Action::confirm), "19-quit-dialog"},
@@ -665,6 +810,11 @@ const std::vector<Beat> &script()
         {1.5f, nullptr, 0, "21-hold-to-quit", Direction::none, action_bit(Action::touch)},
         {0.15f, nullptr, 0, "21b-hold-draining"},
         {0.8f, nullptr, 0, "21c-hold-gone"},
+        // The notes: a new version, then the star, on Home.
+        {1.0f, [](Model &m) { g_settings->update_skipped = "1.3.1+"; m.update.version = "1.3.1"; }, action_bit(Action::back)},
+        {3.2f, [](Model &m) { m.update.state = screens::Update::State::available; }, 0, "22-note-update"},
+        {15.0f, [](Model &) { g_settings->starts = 5; }},
+        {18.0f, nullptr, 0, "23-note-star"},
     };
     return beats;
 }
@@ -729,7 +879,26 @@ int main(int argc, char **argv)
     }
 
     gfx::Canvas target;
-    if (!target.create(kWidth, kHeight, 1))
+    // PREVIEW_VIDEO=from,to[,height] plays story() instead and writes every frame between two moments as raw RGBA to
+    // video.raw in the output folder, for judging how things move (tools/preview.sh makes the film).
+    std::string film_from, film_to;
+    int out_h = kHeight;
+    if (const char *film = std::getenv("PREVIEW_VIDEO"); film && *film)
+    {
+        char from[64] = {}, to[64] = {};
+        std::sscanf(film, "%63[^,],%63[^,],%d", from, to, &out_h);
+        film_from = from;
+        film_to = to;
+    }
+    const int out_w = out_h * 16 / 9;
+    std::FILE *film = film_from.empty() ? nullptr : std::fopen((out + "/video.raw").c_str(), "wb");
+    bool filming = false;
+    if (!film_from.empty() && !film)
+    {
+        std::fprintf(stderr, "cannot write %s/video.raw\n", out.c_str());
+        return 1;
+    }
+    if (!target.create(out_w, out_h, 1))
         return 1;
 
     screens::Settings settings;
@@ -764,7 +933,6 @@ int main(int argc, char **argv)
     }
     g_renderer = &renderer;
     g_fixture = assets + "/../tests/home-fixture";
-    std::remove((g_fixture + "/missing-covers.txt").c_str());
     g_home = load_home_fixture(g_fixture);
     load_rows_fixture(g_fixture);
     // Letters beyond ASCII: baked accents, Greek and Cyrillic; shaped scripts,
@@ -793,11 +961,38 @@ int main(int argc, char **argv)
     model.library = g_library;
     model.username = "abhi245y";
     model.about = {"01.000.000", "ps5@555ea3c", "192.168.1.2"};
-    std::vector<unsigned char> pixels(static_cast<std::size_t>(kWidth) * kHeight * 4);
+    std::vector<unsigned char> pixels(static_cast<std::size_t>(out_w) * out_h * 4);
     constexpr float kDt = 1.0f / 60.0f;
+    // PREVIEW_ONLY=06,13-c draws only the moments whose names start so; PREVIEW_SHARD=1/4 every
+    // fourth of them, from the second (tools/preview.sh runs the shards side by side).
+    std::vector<std::string> only;
+    if (const char *names = std::getenv("PREVIEW_ONLY"))
+        for (std::string rest = names; !rest.empty();)
+        {
+            const std::size_t comma = rest.find(',');
+            only.push_back(rest.substr(0, comma));
+            rest = comma == std::string::npos ? "" : rest.substr(comma + 1);
+        }
+    int shard = 0, shards = 1, captured = 0;
+    if (const char *part = std::getenv("PREVIEW_SHARD"))
+        std::sscanf(part, "%d/%d", &shard, &shards);
 
-    for (const Beat &beat : script())
+    const auto render = [&] {
+        target.bind();
+        glClearColor(0, 0, 0, 1);
+        glClear(GL_COLOR_BUFFER_BIT);
+        shell.compose(renderer, model);
+        shaper.upload(renderer.batch());
+        renderer.present(target.framebuffer(), out_w, out_h);
+        glBindFramebuffer(GL_FRAMEBUFFER, target.framebuffer());
+        glReadPixels(0, 0, out_w, out_h, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+    };
+    const auto named = [](const Beat &beat, const std::string &name) { return beat.capture && std::string(beat.capture).rfind(name, 0) == 0; };
+
+    for (const Beat &beat : film ? story() : script())
     {
+        if (film && named(beat, film_from))
+            filming = true;
         if (beat.change)
             beat.change(model);
         const int frames = static_cast<int>(beat.seconds / kDt + 0.5f);
@@ -838,22 +1033,36 @@ int main(int argc, char **argv)
             for (Command c : commands)
                 if (c == Command::play_pause)
                     model.paused = !model.paused;
+            if (filming)
+            {
+                render();
+                if (std::fwrite(pixels.data(), 1, pixels.size(), film) != pixels.size())
+                {
+                    std::fprintf(stderr, "cannot write the film: disk full?\n");
+                    return 1;
+                }
+            }
         }
-        if (!beat.capture)
+        if (film)
+        {
+            if (filming && named(beat, film_to))
+                break;
             continue;
-        target.bind();
-        glClearColor(0, 0, 0, 1);
-        glClear(GL_COLOR_BUFFER_BIT);
-        shell.compose(renderer, model);
-        shaper.upload(renderer.batch());
-        renderer.present(target.framebuffer(), kWidth, kHeight);
-        glBindFramebuffer(GL_FRAMEBUFFER, target.framebuffer());
-        glReadPixels(0, 0, kWidth, kHeight, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+        }
+        if (!beat.capture || (!only.empty() && std::none_of(only.begin(), only.end(), [&](const std::string &name) {
+                return std::string(beat.capture).rfind(name, 0) == 0;
+            })))
+            continue;
+        if (captured++ % std::max(shards, 1) != shard)
+            continue;
+        render();
         const std::string path = out + "/" + beat.capture + ".png";
         stbi_flip_vertically_on_write(1);
-        const bool ok = stbi_write_png(path.c_str(), kWidth, kHeight, 4, pixels.data(), kWidth * 4) != 0;
+        const bool ok = stbi_write_png(path.c_str(), out_w, out_h, 4, pixels.data(), out_w * 4) != 0;
         std::printf("%s %s (draws=%zu shapes=%zu gl=0x%x)\n", ok ? "wrote" : "FAILED", path.c_str(),
                     renderer.last_draw_calls(), renderer.last_instances(), glGetError());
     }
+    if (film && std::fclose(film) != 0)
+        return 1;
     return 0;
 }

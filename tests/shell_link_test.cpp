@@ -7,6 +7,7 @@
 #undef NDEBUG
 #include <cassert>
 #include <cstdio>
+#include <cstdlib>
 #include <string>
 #include <vector>
 
@@ -14,6 +15,8 @@
 #include "link.hpp"
 #include "service/card_state.hpp"
 #include "service/core_protocol.hpp"
+#include "service/list_loop.hpp"
+#include "service/sleep_timer.hpp"
 
 namespace
 {
@@ -132,6 +135,124 @@ void card_lines()
     assert(!watch.changed(card, 900000000)); // paused: time stands still
 }
 
+// The menu's fields and its second line, with the longest names there can be.
+void card_menu_lines()
+{
+    service::CardState card;
+    card.signed_in = true;
+    card.title = card.artist = card.album = card.device = std::string(1000, '"');
+    card.track = "spotify:episode:" + std::string(22, 'z');
+    card.cover = "/user/data/spot5/shell/cover-18446744073709551615.jpg";
+    card.duration_ms = card.position_ms = 4294967295u;
+    card.shuffle = card.repeat = true;
+    card.quality = card.max_quality = card.playing = 3;
+    card.sleep = 60;
+    card.sleep_left = 3600;
+    assert(service::to_json(card).size() <= shell_link::kMaxState);
+    auto line = nlohmann::json::parse(service::to_json(card));
+    assert(line["v"] == 1 && line["shuffle"] == true && line["quality"] == 3 && line["sleep_left"] == 3600);
+    // An account not known yet: no quality to choose. Signed out: nothing of the menu.
+    card.max_quality = card.playing = -1;
+    line = nlohmann::json::parse(service::to_json(card));
+    assert(!line.contains("quality") && !line.contains("max_quality") && !line.contains("playing"));
+    card.signed_in = false;
+    line = nlohmann::json::parse(service::to_json(card));
+    assert(!line.contains("shuffle") && !line.contains("repeat") && !line.contains("sleep"));
+
+    service::UpNext next;
+    for (const char fill : {'"', '\x01', '\xff'})
+    {
+        next.from = std::string(1000, fill);
+        next.songs.assign(5, {std::string(22, 'a'), next.from, next.from});
+        const std::string text = service::to_json(next);
+        assert(text.size() <= shell_link::kMaxState);
+        assert(nlohmann::json::parse(text)["songs"].size() == 5);
+    }
+}
+
+void card_commands()
+{
+    service::CardCommand command;
+    const std::string id(22, 'A');
+    for (const char *good : {"play", "pause", "next", "previous", "quit", "seek 0", "seek 215000", "volume 0",
+                             "volume 10", "shuffle 0", "shuffle 1", "repeat 0", "repeat 1", "quality 0", "quality 3",
+                             "sleep -1", "sleep 0", "sleep 15", "sleep 30", "sleep 45", "sleep 60"})
+        assert(service::parse_card_command(good, command));
+    assert(service::parse_card_command("sleep -1", command) && command.name == "sleep" && command.value == -1);
+    assert(service::parse_card_command("jump " + id, command) && command.id == id);
+    assert(service::parse_card_command("jump " + id + " 2", command) && command.id == id && command.value == 2);
+    assert(("jump " + id + " 2").size() <= 31);
+    for (const char *bad : {"", "stop", "play 1", "seek", "seek -1", "seek 1x", "volume 11", "volume -1", "shuffle 2",
+                            "repeat", "quality 4", "quality -1", "sleep 1", "sleep 75", "sleep -15", "jump",
+                            "jump short", "jump spotify:track:aaaaaaaa", "seek 99999999999999999999"})
+        assert(!service::parse_card_command(bad, command));
+}
+
+void sleep_timer()
+{
+    constexpr std::int64_t kSecond = 1000000;
+    service::SleepTimer timer;
+    timer.set(15, 0);
+    assert(timer.choice() == 15 && timer.left_s(0) == 900 && timer.left_s(1) == 900 && timer.left_s(kSecond) == 899);
+    assert(timer.step(0, "a", 0, 1000).gain == 1.0f);
+    auto step = timer.step(897 * kSecond, "a", 0, 1000); // three seconds left: fading
+    assert(!step.pause && step.gain > 0.2f && step.gain < 0.3f);
+    step = timer.step(900 * kSecond, "b", 0, 1000);
+    assert(step.pause && step.gain == 1.0f && timer.choice() == 0 && timer.left_s(900 * kSecond) == 0);
+    assert(!timer.step(901 * kSecond, "b", 0, 1000).pause); // once
+
+    timer.set(-1, 0); // end of song
+    assert(timer.left_s(0) == 0);
+    assert(timer.step(0, "a", 10000, 200000).gain == 1.0f);
+    assert(!timer.step(0, "b", 0, 200000).pause); // picked by hand long before the end: that one's end
+    assert(timer.step(0, "b", 196700, 200000).gain < 0.3f);
+    assert(timer.step(0, "b", 199800, 200000).pause && timer.choice() == 0);
+    // The next song came before the length said so.
+    timer.set(-1, 0);
+    timer.step(0, "a", 195000, 200000);
+    assert(timer.step(0, "b", 0, 100000).pause);
+    // Its clock starts over before its name changes.
+    timer.set(-1, 0);
+    timer.step(0, "a", 195000, 200000);
+    assert(timer.step(0, "a", 0, 200000).pause);
+    // Skipped from the card in the last seconds: not the end.
+    timer.set(-1, 0);
+    timer.step(0, "a", 195000, 200000);
+    timer.skipped(0);
+    assert(!timer.step(0, "a", 195100, 200000).pause); // the old one still sounds
+    assert(!timer.step(kSecond, "b", 0, 100000).pause && timer.choice() == -1);
+    // Sought back to the start in the last seconds, and heard to its end then.
+    timer.set(-1, 0);
+    timer.step(20 * kSecond, "a", 195000, 200000);
+    timer.sought(20 * kSecond);
+    assert(!timer.step(20 * kSecond, "a", 195100, 200000).pause && !timer.step(20 * kSecond, "a", 0, 200000).pause);
+    assert(!timer.step(22 * kSecond, "a", 2000, 200000).pause && timer.step(23 * kSecond, "a", 199900, 200000).pause);
+    // A song shorter than the last seconds: its start is not its end.
+    timer.set(-1, 0);
+    assert(!timer.step(30 * kSecond, "c", 0, 8000).pause && !timer.step(30 * kSecond, "c", 20, 8000).pause);
+    // Nothing loaded: waits.
+    assert(!timer.step(0, "", 0, 0).pause);
+    timer.set(0, 0);
+    assert(timer.step(0, "b", 99999, 100000).gain == 1.0f);
+}
+
+void shuffle_off()
+{
+    const std::vector<std::string> list{"a", "b", "c", "d"};
+    std::vector<std::string> left{"d", "new", "b", "c"};
+    service::restore_order(left, list);
+    assert((left == std::vector<std::string>{"b", "c", "d", "new"}));
+    left = {"d", "b", "d", "a"}; // with a repeat behind it: a further round
+    service::restore_order(left, list);
+    assert((left == std::vector<std::string>{"a", "b", "d", "d"}));
+    left = {"d", "a", "c", "e"}; // "a" is there twice, and was heard once
+    service::restore_order(left, {"a", "b", "c", "d", "a", "e"});
+    assert((left == std::vector<std::string>{"c", "d", "a", "e"}));
+    left = {"a", "x", "a"};
+    service::restore_order(left, {"a", "x", "a"});
+    assert((left == std::vector<std::string>{"a", "x", "a"}));
+}
+
 void settings_of_a_wrong_type()
 {
     const std::string path = "build/tests/settings.json";
@@ -142,6 +263,53 @@ void settings_of_a_wrong_type()
     assert(read.quality == 1); // the good ones still count
 
     // Console system name default and legacy "PS5" migration.
+    // An app store replaces the folder: login and settings come back. Forgetting them holds.
+    {
+        const std::string here = "build/tests/app0", kept = "build/tests/kept";
+        assert(std::system(("rm -rf " + here + " " + kept + " && mkdir -p " + here).c_str()) == 0);
+        app::write_file(here + "/cspot-creds.json", "login");
+        app::write_file(here + "/settings.json", "{}");
+        app::keep_copies(here, kept);
+        assert(std::system(("rm -rf " + here + " && mkdir -p " + here).c_str()) == 0);
+        app::restore_copies(kept, here);
+        assert(app::read_file(here + "/cspot-creds.json") == "login" && app::read_file(here + "/settings.json") == "{}");
+        std::remove((here + "/cspot-creds.json").c_str());
+        app::restore_copies(kept, here); // the folder is not a fresh one
+        assert(app::read_file(here + "/cspot-creds.json").empty());
+        app::write_file(kept + "/restoring", "/cspot-creds.json\n/settings.json\n"); // the power went before the login was back
+        app::restore_copies(kept, here);
+        assert(app::read_file(here + "/cspot-creds.json") == "login" && app::read_file(kept + "/restoring").empty());
+        std::remove((here + "/cspot-creds.json").c_str());
+        app::keep_copies(here, kept);
+        std::remove((here + "/settings.json").c_str());
+        app::restore_copies(kept, here);
+        assert(app::read_file(here + "/cspot-creds.json").empty() && app::read_file(here + "/settings.json") == "{}");
+        // One that cannot be put back: the copies stay, and the next start tries again.
+        app::write_file(kept + "/cspot-creds.json", "login");
+        assert(std::system(("rm -rf " + here + " && mkdir -p " + here + "/settings.json.tmp").c_str()) == 0);
+        app::restore_copies(kept, here);
+        app::write_file(here + "/settings.json", "defaults");
+        app::keep_copies(here, kept);
+        assert(app::read_file(kept + "/settings.json") == "{}" && !app::read_file(kept + "/restoring").empty());
+        std::remove((here + "/cspot-creds.json").c_str()); // signed out meanwhile: that copy goes
+        app::keep_copies(here, kept);
+        assert(app::read_file(kept + "/cspot-creds.json").empty());
+        assert(std::system(("rm -rf " + here + "/settings.json.tmp").c_str()) == 0);
+        app::restore_copies(kept, here); // over the defaults saved meanwhile
+        assert(app::read_file(here + "/settings.json") == "{}" && app::read_file(kept + "/restoring").empty());
+        // A login that could not be put back, then a new one, then "Forget login": none comes back.
+        app::write_file(kept + "/cspot-creds.json", "old");
+        assert(std::system(("rm -rf " + here + " && mkdir -p " + here + "/cspot-creds.json.tmp").c_str()) == 0);
+        app::restore_copies(kept, here);
+        app::keep_copies(here, kept);
+        assert(app::read_file(kept + "/cspot-creds.json") == "old");
+        app::write_file(here + "/cspot-creds.json", "new");
+        app::keep_copies(here, kept);
+        assert(app::read_file(kept + "/cspot-creds.json") == "new" && app::read_file(kept + "/restoring").empty());
+        std::remove((here + "/cspot-creds.json").c_str());
+        app::keep_copies(here, kept);
+        assert(app::read_file(kept + "/cspot-creds.json").empty());
+    }
     const screens::Settings fresh = app::load_settings("build/tests/missing-settings.json", "PS5-LivingRoom");
     assert(fresh.device_name == "PS5-LivingRoom" && !fresh.device_name_custom);
 
@@ -193,6 +361,10 @@ int main()
     ring_keeps_every_frame();
     messages_split_and_join();
     card_lines();
+    card_menu_lines();
+    card_commands();
+    sleep_timer();
+    shuffle_off();
     settings_of_a_wrong_type();
     std::puts("shell_link_test: ok");
 }

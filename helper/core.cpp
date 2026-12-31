@@ -27,6 +27,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <utility>
 
 #include "BellLogger.h"
 #include "ConstantParameters.h"  // spot5: userAgent on the cover fetch
@@ -40,7 +41,9 @@
 #include "service/card_state.hpp"
 #include "service/core_protocol.hpp"
 #include "service/engine.hpp"
+#include "service/sleep_timer.hpp"
 #include "shell_sink.hpp"
+#include "update_task.hpp"
 
 extern "C"
 {
@@ -145,7 +148,6 @@ class AppLink
         return fd_ >= 0;
     }
 
-  private:
     void drop()
     {
         if (fd_ >= 0)
@@ -155,6 +157,7 @@ class AppLink
         out_.clear();
     }
 
+  private:
     int server_ = -1, fd_ = -1;
     std::string in_, out_;
 };
@@ -268,16 +271,39 @@ class Core
         return true;
     }
 
-    // Until asked to quit, or nobody needs it any more.
+    // After open() and the root certificates: a command may bring a download at once.
+    void start_updates()
+    {
+        if (!update_.start())
+            hui::sys::log("[CORE] no updater (%d)", errno);
+    }
+
+    // Until asked to quit, or nobody needs it any more. An update under way comes first.
     void run()
     {
         std::int64_t busy_us = hui::sys::monotonic_us();
-        while (!quit_)
+        bool leaving = false; // asked to quit, but an update is still to be done
+        for (;;)
         {
+            if (quit_ || update_.replaced())
+            {
+                engine_.reset(); // the music stops now
+                if (replace_ || update_.replaced() || !update_.busy())
+                    break;
+                hui::sys::log("[CORE] quitting once the update is done");
+                app_.drop(); // Spot5 waits for this
+                quit_ = false;
+                leaving = true;
+                stage_ = "idle";
+            }
+            // A few seconds more, so Spot5 can still ask how the update ended.
+            if (leaving && !update_.busy() && !app_.connected() && hui::sys::monotonic_us() - busy_us > 5 * kSecond)
+                break;
             if (app_.accept_new())
             {
                 app_.send({{"build", SPOT5_BUILD_ID}});
                 last_state_.clear();
+                leaving = false; // Spot5 is back
                 hui::sys::log("[CORE] Spot5 connected");
             }
             bool asked = false;
@@ -303,18 +329,29 @@ class Core
             while (sink_->take_command(text))
             {
                 asked = true;
-                run_card_command(text);
+                try
+                {
+                    run_card_command(text);
+                }
+                catch (const std::exception &e)
+                {
+                    hui::sys::log("[CORE] card command failed: %s", e.what());
+                }
             }
 
             if (engine_)
+            {
                 engine_->pump(20);
+                if (sleep_.choice() != 0)
+                    run_sleep_timer();
+            }
             else
                 usleep(20 * 1000);
 
             const std::int64_t now = hui::sys::monotonic_us();
             if (asked || now - published_us_ > kSecond / 10)
                 publish();
-            if (app_.connected() || (engine_ && !engine_->now_playing().paused))
+            if (app_.connected() || update_.busy() || (engine_ && !engine_->now_playing().paused))
                 busy_us = now;
             else if (now - busy_us > kIdleLimit)
             {
@@ -323,6 +360,7 @@ class Core
             }
         }
         engine_.reset();
+        update_.stop(); // a swap under way finishes first
         hui::sys::log("[CORE] end");
     }
 
@@ -335,6 +373,7 @@ class Core
         if (name == "quit")
         {
             quit_ = true;
+            replace_ = command.value("now", false); // another build's app: end, update or not
             return true;
         }
         if (name == "card")
@@ -351,8 +390,9 @@ class Core
         }
         if (name == "repeat")
         {
+            repeat_ = command.value("on", false);
             if (engine_)
-                engine_->set_repeat(command.value("on", false));
+                engine_->set_repeat(repeat_);
             return true;
         }
         if (name == "volume")
@@ -365,6 +405,10 @@ class Core
         }
         if (!engine_)
             return false;
+        if (name == "seek")
+            sleep_.sought(hui::sys::monotonic_us());
+        else if (name == "play" || name == "jump" || name == "next" || name == "previous")
+            sleep_.skipped(hui::sys::monotonic_us());
         if (name == "play")
         {
             service::PlayList list;
@@ -384,38 +428,126 @@ class Core
         else if (name == "previous")
             engine_->previous();
         else if (name == "quality")
-            engine_->set_quality(std::clamp(command.value("quality", 2), 0, 3));
+            engine_->set_quality(quality_ = std::clamp(command.value("quality", 2), 0, 3));
         else if (name == "timezone")
             engine_->set_timezone(command.value("timezone", std::string()));
+        else if (name == "list") // what the app calls the list that plays
+        {
+            list_context_ = command.value("context", std::string());
+            list_name_ = command.value("name", std::string());
+        }
         else
             return false;
         return true;
     }
 
     // What the Control Center card asks for (shell/README.md).
-    void run_card_command(const std::string &command)
+    void run_card_command(const std::string &text)
     {
-        hui::sys::log("[CORE] card: %s", command.c_str());
-        const std::size_t space = command.find(' ');
-        const std::string name = command.substr(0, space);
-        const int value = space == std::string::npos ? 0 : std::atoi(command.c_str() + space);
+        hui::sys::log("[CORE] card: %s", text.c_str());
+        service::CardCommand command;
+        if (!service::parse_card_command(text, command))
+            return;
+        const std::string &name = command.name;
+        const int value = command.value;
         if (name == "quit")
             quit_ = true;
         if (!engine_)
             return;
         if (name == "play" || name == "pause")
             engine_->set_paused(name == "pause");
-        else if (name == "next")
-            engine_->next();
-        else if (name == "previous")
-            engine_->previous();
+        else if (name == "next" || name == "previous")
+        {
+            sleep_.skipped(hui::sys::monotonic_us());
+            name == "next" ? engine_->next() : engine_->previous();
+        }
+        else if (name == "jump")
+            jump_to(command.id, command.value);
         else if (name == "seek")
-            engine_->seek(static_cast<std::uint32_t>(std::max(0, value)));
+        {
+            sleep_.sought(hui::sys::monotonic_us()); // back to the start is not the end of the song
+            engine_->seek(static_cast<std::uint32_t>(value));
+        }
         else if (name == "volume")
         {
-            volume_ = std::clamp(value, 0, 10);
+            volume_ = value;
             engine_->set_volume(volume_, phone_volume_);
         }
+        else if (name == "shuffle")
+            engine_->set_shuffle(value != 0);
+        else if (name == "repeat")
+            engine_->set_repeat(repeat_ = value != 0);
+        else if (name == "quality")
+        {
+            if (const int most = max_quality(); most >= 0)
+                engine_->set_quality(quality_ = std::min(value, most));
+        }
+        else if (name == "sleep")
+        {
+            sleep_.set(value, hui::sys::monotonic_us());
+            seeks_ = engine_->now_playing().seeks; // those before do not count
+            engine_->set_fade(1.0f);
+        }
+    }
+
+    // The song after the playing one, with `skip` of the same before it; by id, as the queue may
+    // have moved.
+    void jump_to(const std::string &id, int skip)
+    {
+        int index = -1;
+        const std::vector<std::string> queue = engine_->queue(index);
+        for (std::size_t at = static_cast<std::size_t>(index + 1); at < queue.size(); ++at)
+            if (queue[at].ends_with(":" + id) && skip-- == 0)
+            {
+                sleep_.skipped(hui::sys::monotonic_us());
+                engine_->jump(static_cast<int>(at));
+                return;
+            }
+    }
+
+    void run_sleep_timer()
+    {
+        const NowPlaying now = engine_->now_playing();
+        if (std::exchange(seeks_, now.seeks) != now.seeks) // from the phone too
+            sleep_.sought(hui::sys::monotonic_us());
+        const auto step = sleep_.step(hui::sys::monotonic_us(), now.track_id, now.position_ms, now.duration_ms);
+        if (step.pause)
+        {
+            hui::sys::log("[CORE] sleep timer: paused");
+            engine_->set_paused(true); // before the level comes back
+        }
+        engine_->set_fade(step.gain);
+    }
+
+    // The best quality the account may choose, as Control Room has it; -1: not known yet.
+    int max_quality() const
+    {
+        const std::string account = engine_->account_type();
+        if (account.empty())
+            return -1;
+        return engine_->lossless_capable() ? 3 : account == "premium" ? 2 : 1;
+    }
+
+    // The card's second line: the songs after it, and the list's name when it is known.
+    service::UpNext up_next(const std::vector<std::string> &queue, int index, const NowPlaying &now)
+    {
+        service::UpNext next;
+        const std::string context = engine_->queue_context();
+        if (context.find(":album:") != std::string::npos)
+            next.from = now.album;
+        else if (context == list_context_)
+            next.from = list_name_;
+        if (index < 0)
+            return next;
+        for (std::size_t at = static_cast<std::size_t>(index) + 1; at < queue.size() && next.songs.size() < 5; ++at)
+        {
+            const std::string &uri = queue[at];
+            if (uri.empty())
+                continue;
+            const auto name = engine_->song_name(uri);
+            next.songs.push_back({uri.substr(uri.find_last_of(':') + 1), name.title, name.artist});
+        }
+        return next;
     }
 
     bool login(const json &command)
@@ -446,14 +578,13 @@ class Core
             config.device_name == device_name_ && config.client_id == client_id_)
         {
             hui::sys::log("[CORE] already signed in: going on");
-            engine_->set_quality(config.quality);
             engine_->set_share(config.share);
-            engine_->set_repeat(config.repeat);
             // A zone changed while the core ran: the license requests would
             // keep sending the old one until this point.
             if (!config.timezone.empty())
                 engine_->set_timezone(config.timezone);
-            // volume_ stays: the card may have changed it, and the app takes it from the state.
+            // Volume, quality and repeat stay: the card may have changed them, and the app takes
+            // them from the state.
             engine_->set_volume(volume_, phone_volume_);
             if (config.hold_ms > 0)
                 engine_->hold_first_play(config.hold_ms);
@@ -463,6 +594,8 @@ class Core
             return true;
         }
         volume_ = config.volume;
+        quality_ = config.quality;
+        repeat_ = config.repeat;
         engine_.reset();
         error_.clear();
         std::string error;
@@ -491,8 +624,9 @@ class Core
 
     // The loader and the worker look for this file; without it there is no card. False: it could
     // not be made or taken away.
-    static bool show_card(bool on)
+    bool show_card(bool on)
     {
+        card_on_ = on;
         const std::string name = std::string(kShellDir) + "/card-on";
         if (!on)
             return unlink(name.c_str()) == 0 || errno == ENOENT;
@@ -532,10 +666,15 @@ class Core
         published_us_ = time;
 
         json state = {{"stage", stage_}, {"error", error_}, {"sound", name_of(sink_->state())}, {"volume", volume_}};
+        std::string queue_line;
         if (engine_)
         {
             int index = -1;
             std::vector<std::string> queue = engine_->queue(index);
+            if (card_on_)
+                queue_line = service::to_json(up_next(queue, index, now));
+            state["quality"] = quality_;
+            state["repeat"] = repeat_;
             state["username"] = engine_->username();
             state["country"] = engine_->country();
             state["catalogue"] = engine_->catalogue();
@@ -593,6 +732,17 @@ class Core
         card.paused = now.paused;
         card.volume = volume_;
         card.device = device_name_;
+        if (engine_)
+        {
+            card.shuffle = engine_->shuffle();
+            card.repeat = repeat_;
+            card.max_quality = max_quality();
+            card.quality = std::min(quality_, card.max_quality);
+            card.playing = now.format;
+            card.sleep = sleep_.choice();
+            card.sleep_left = sleep_.left_s(time);
+        }
+        sink_->set_queue(queue_line); // sent when it differs
         if (card_.changed(card, time))
             sink_->set_card(service::to_json(card));
     }
@@ -603,10 +753,15 @@ class Core
     Covers covers_;
     service::CardWatch card_;
 
-    bool quit_ = false;
+    update::Task update_;
+    bool quit_ = false, replace_ = false;
     std::string stage_ = "idle", error_, device_name_, client_id_;
-    int volume_ = 10;
+    int volume_ = 10, quality_ = 2;
+    bool repeat_ = false, card_on_ = false;
     bool phone_volume_ = true;
+    service::SleepTimer sleep_;
+    std::uint32_t seeks_ = 0;
+    std::string list_context_, list_name_;
     std::string last_state_;
     std::optional<cspot::TrackFailure> failure_; // for the app
     std::int64_t published_us_ = 0, position_sent_us_ = 0;
@@ -629,6 +784,8 @@ int main()
     service::NowNote::remove(kNowNote); // of a core that crashed
     bell::setDefaultLogger();
     bell::X509Bundle::init(spot5_x509_bundle, spot5_x509_bundle_size);
+    spotify.start_updates();
+    logs::gather(); // beside the core's, for people who use FTP
     // The PlayPlay derivation resources; the payload runs outside the app's
     // sandbox so /app0 is not guaranteed. Fall back to the staging copy and
     // the standard homebrew/sandbox install paths.

@@ -12,6 +12,7 @@
 #include <string>
 #include <vector>
 
+#include "core/tween.hpp"
 #include "core/input.hpp"
 #include "gfx/backdrop_spec.hpp"
 #include "gfx/draw_list.hpp"
@@ -54,7 +55,7 @@ struct Art
 };
 
 // Long-lived things every screen needs.
-struct Clip // a picture of it
+struct Clip // a picture of a Canvas
 {
     std::uint32_t texture = 0;
     float w = 0.0f, h = 0.0f;
@@ -89,6 +90,25 @@ struct Context
     };
     std::optional<SongPick> song_pick;
     bool song_menu_open = false; // set by the shell: screens leave their hints to the menu
+    // Set by the shell while it draws a cover (or the mark) on its way between two screens: neither
+    // of them draws its own then.
+    std::string flying; // its uri ("now": the playing song's cover)
+    float flown = 1.0f; // how much of its way it has behind it
+    bool flies(const std::string &uri) const { return !flying.empty() && uri == flying; }
+    // How much of the outline round `uri` is there: it comes with the cover's last steps.
+    float landed(const std::string &uri) const { return flies(uri) ? hui::tween::smoothstep((flown - 0.45f) / 0.3f) : 1.0f; }
+    bool open_settings = false; // a screen's Settings button; the shell takes it
+    bool settings_at_updates = false; // Settings opens on its update row the next time
+    bool logo_flying = false;
+};
+
+// The cover a screen is about: when the next screen is about the same thing, it flies there.
+struct KeyCover
+{
+    std::string uri;
+    gfx::Rect rect;
+    float radius = 0.0f;
+    std::uint32_t texture = 0;
 };
 
 // The Spot5 mark filling the square r.
@@ -112,6 +132,7 @@ class Screen
                         ui::Feedback &feedback, std::vector<Command> &commands) = 0;
     // Must not change state (it can be drawn twice in a transition).
     virtual void draw(const Model &model, Frame &frame) const = 0;
+    virtual std::optional<KeyCover> key_cover(const Model &) const { return std::nullopt; }
 };
 
 } // namespace screens

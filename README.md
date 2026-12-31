@@ -29,13 +29,14 @@
 
 **Background play**
 - Music goes on in games, on the home screen, and also when you close Spot5 there. Turn it on in **Settings › Playback › Background play** (off by default). It needs the ELF loader on port 9021.
-- **Control Center card:** press the PS button and open Spot5's entry. Cover, play/pause, next, previous, volume and stop.
+- **Control Center menu:** press the PS button and open Spot5. See the cover and move through the song. Play, pause, skip, shuffle, repeat, change the volume or mute. Pick a song from **Up next** to jump to it, change the audio quality, set a sleep timer or stop Spot5.
 - Works beside [Dcord](https://github.com/abhi245y/dcord), our Discord app for PS5.
 - Quitting from inside Spot5 (hold the touchpad, or **Settings › Quit**) stops the music.
 
 **Your music**
 - **Home**, **Your Library**, playlist, album and artist pages.
 - **Search** for songs, artists, albums and playlists, with recent searches.
+- **Your profile** with your picture, followers, top songs and artists this month, songs you've played lately and your public playlists.
 - **Now Playing** with the queue, seeking and repeat for the whole list.
 - **Lyrics** in time with the song. Choose a line to jump there. Off by default.
 - **Canvas:** the short looping video some songs have, in the cover's place. Off by default.
@@ -44,6 +45,7 @@
 
 **Easy to use**
 - Everything works with the controller. No PSN.
+- **Updates** from inside Spot5. Choose **Off**, **Ask first** or **Automatic** in **Settings › About › Updates**. Spot5 checks the developer's signature before it installs an update. The update goes in after you close Spot5.
 - [Sign in](#signing-in) once, from the Spotify app on your phone or with a code. Spot5 remembers you.
 - Spot5 also shows up as a speaker in Spotify on your phone, tablet or computer.
 - Streams at 96, 160 or 320 kbps (up to 160 kbps on free accounts), and **lossless FLAC** on Premium Platinum accounts - a small LOSSLESS chip marks the songs that play lossless.
@@ -104,13 +106,17 @@ Spot5 needs no configuration file. To override the Spotify client ID it uses, pl
 
 ## Something not working?
 
-Spot5 writes a log. Fetch it from the console over FTP:
+Go to **Settings › About** and select **Collect logs**. Connect your phone to the same network as your PS5, then scan the QR code and download the ZIP file. Spot5 hides your username, console name, addresses, keys and song titles in it. Spotify links to songs and playlists stay in the file, but it contains no login details.
 
+Open an [issue](../../issues) and attach the ZIP file, with the homebrew launcher and ELF loader you use and the message on screen.
+
+If Spot5 won't open, copy the logs from the console over FTP:
+
+- `/data/spot5/logs/` — everything in one folder: `app.log` and `app.prev.log` (the app), `core.log` (background play), `shell-loader.log` and `shell-worker.log` (the Control Center card);
 - `/data/homebrew/PPSA99061/logs/app.log` — the run before the current one: start Spot5 once more after a problem, then fetch it;
 - `/mnt/sandbox/PPSA99061_000/download0/spt/app.log` — the current run, only while Spot5 is open;
-- `/data/spot5/logs/` — Background play (`core.log`, `shell-worker.log`, `shell-loader.log`). Attach these too if the problem is with Background play or the card.
 
-Open an [issue](../../issues) and attach the log of the run with the problem, with your firmware version, the homebrew launcher and ELF loader you use, the Spot5 version (Settings › About) and the message on screen. The log holds no password or login, but it does name your Spotify user, the console's name and the songs you played: remove what you would rather not post.
+These files are unedited and show your Spotify username, console name and song titles, so check them before sharing. They hold no password or login. Add your firmware version and the Spot5 version (Settings › About).
 
 ## Using Spot5
 
@@ -166,6 +172,7 @@ Spot5 grows in small releases.
 - ✅ **v1.1.0** — faster artwork, names in more languages, button hints.
 - ✅ **v1.2.0** — Background play with the Control Center card, sign-in with a code, Search, Lyrics, Canvas, song menu, repeat.
 - ✅ **v1.2.1** — Fixed issue with playback for newer Premium accounts, 1440p startup fallback, Spotify display-name & PS5 console-name detection, Punjabi/Gujarati script fonts, session and log hardening.
+- ✅ **v1.3.0** — Updates from inside Spot5, your profile, a new look and launch screen, and more controls in the Control Center menu.
 
 ## Releases and branches
 

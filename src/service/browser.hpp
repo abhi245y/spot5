@@ -54,10 +54,14 @@ struct Resolved
     std::optional<screens::Card> card; // a page whose card comes with it (song radio)
 };
 
-struct ProfileName
+// What Spotify answered about the signed-in user.
+struct ProfileNews
 {
-    std::string username;
-    std::string display_name;
+    std::string username;   // whose it is
+    screens::Profile parts; // only what came; `recent` holds the profile's artists
+    bool page = false;      // answers profile_page()
+    bool view = false;      // ... with the profile's lists
+    int top = 0;            // ... with this month's artists (1) and songs (2)
 };
 
 class Browser
@@ -101,8 +105,10 @@ class Browser
     // Search (take_search()). It goes ahead of everything queued, and
     // replaces a search still waiting.
     void search(const std::string &query);
-    // Fetch the signed-in account's display name (take_display_name()).
+    // Fetch the signed-in account's name and picture (take_profile()).
     void refresh_profile(const std::string &username);
+    // ... and the rest of the user's page: two requests. The caller decides how often.
+    void profile_page(const std::string &username);
     // Clear cache: forget the library kept here, so the next check fetches it.
     void forget_library();
 
@@ -115,7 +121,7 @@ class Browser
     std::shared_ptr<const screens::Library> take_library();
     // Something to tell the user once (a failure with no page to show it on).
     std::string take_notice();
-    std::optional<ProfileName> take_display_name();
+    std::vector<ProfileNews> take_profile();
     std::shared_ptr<const screens::ArtistPage> take_artist();
     std::shared_ptr<const screens::Lyrics> take_lyrics();
     std::shared_ptr<const screens::Canvas> take_canvas();
@@ -129,7 +135,8 @@ class Browser
   private:
     struct Job
     {
-        enum class Kind { refresh, resolve, open, describe, library, artist, lyrics, canvas, search, profile } kind = Kind::refresh;
+        enum class Kind { refresh, resolve, open, describe, library, artist, lyrics, canvas, search, profile,
+                          profile_page } kind = Kind::refresh;
         bool forget = false;                // refresh
         screens::PlayRequest play;          // resolve
         std::string uri;                    // open (a track's URI for radio), artist, canvas; search: the words
@@ -173,6 +180,8 @@ class Browser
     void fetch_canvas(const std::string &uri);
     void fetch_search(const std::string &query);
     void fetch_profile(const std::string &username);
+    Reply profile_view(const std::string &username, int items);
+    void fetch_profile_page(const std::string &username);
 
     std::shared_ptr<cspot::Context> ctx_;
     std::string timezone_; // under lock_ (set_timezone from the controller thread)
@@ -205,7 +214,7 @@ class Browser
     std::size_t library_shown_ = 0; // worker thread only: items of a first load that show already
     screens::Library library_kept_; // worker thread only: the last library, for its wide art
     std::string notice_;                    // under lock_ (take_notice)
-    std::optional<ProfileName> display_name_; // under lock_ (take_display_name)
+    std::vector<ProfileNews> profile_news_; // under lock_ (take_profile)
     // Worker thread only: operation ids from web-player-ids.json (saved, so
     // they last across launches), and when it was last read.
     std::map<std::string, std::string> ids_;

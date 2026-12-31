@@ -50,6 +50,8 @@ void DrawList::clear()
     clips_.clear();
     transforms_.clear();
     opacities_.clear();
+    fades_.clear();
+    fade_ = Fade{};
     transform_ = Transform{};
     opacity_ = 1.0f;
 }
@@ -74,6 +76,7 @@ Instance &DrawList::append(std::uint32_t texture)
         run.texture = texture; // untextured instances can share a textured run
     ++run.count;
     instances_.push_back(Instance{});
+    set4(instances_.back().fade, fade_.y[0], fade_.y[1], fade_.y[2], fade_.y[3]);
     return instances_.back();
 }
 
@@ -249,6 +252,13 @@ void DrawList::image_gradient(std::uint32_t texture, const Rect &r, const Rect &
     set_color(instances_.back().color_bottom, bottom);
 }
 
+void DrawList::image_melt(std::uint32_t texture, const Rect &r, const Rect &uv, Color tint,
+                          float left, float below)
+{
+    image(texture, r, uv, tint);
+    set4(instances_.back().params, 0.0f, left, below, static_cast<float>(Shape::image));
+}
+
 void DrawList::star(float cx, float cy, float radius, Color fill, float outline)
 {
     Instance &i = append(0);
@@ -319,12 +329,33 @@ void DrawList::push_transform(float scale, float origin_x, float origin_y, float
     transform_ = next;
 }
 
+void DrawList::push_still()
+{
+    transforms_.push_back(transform_);
+    transform_ = {};
+}
+
 void DrawList::pop_transform()
 {
     if (!transforms_.empty())
     {
         transform_ = transforms_.back();
         transforms_.pop_back();
+    }
+}
+
+void DrawList::push_fade(float top, float whole_from, float whole_to, float bottom)
+{
+    fades_.push_back(fade_);
+    fade_ = {{apply_y(top), apply_y(whole_from), apply_y(whole_to), apply_y(bottom)}};
+}
+
+void DrawList::pop_fade()
+{
+    if (!fades_.empty())
+    {
+        fade_ = fades_.back();
+        fades_.pop_back();
     }
 }
 

@@ -12,7 +12,6 @@
 
 #include "core/tween.hpp"
 #include "screens/style.hpp"
-#include "screens/top_bar.hpp"
 #include "ui/glyphs.hpp"
 #include "ui/motion.hpp"
 
@@ -51,7 +50,6 @@ constexpr float kGridBottom = 990.0f;
 constexpr float kGridView = kGridBottom - kGridTop;
 constexpr float kRowInset = 30.0f;
 constexpr float kReveal = 38.0f;
-constexpr float kFeather = 14.0f;
 constexpr float kEdgeCover = 8.0f;
 
 // Header (under the Home · Library tabs).
@@ -147,7 +145,8 @@ class LibraryScreen final : public Screen
 
     void enter() override
     {
-        age_ = 0.0f;
+        age_ = entered_ ? 10.0f : 0.2f; // the entrance plays once: coming back is quick
+        entered_ = true;
     }
 
     void update(const Model &model, const InputFrame &input, float dt, ui::Feedback &feedback,
@@ -220,16 +219,25 @@ class LibraryScreen final : public Screen
 
     void draw(const Model &model, Frame &frame) const override
     {
-        frame.backdrop.mode = gfx::BackdropMode::aurora;
-        for (int i = 0; i < 4; ++i)
-            frame.backdrop.colors[i] = palette_[i].value();
-        frame.backdrop.time = context_.settings.reduced_motion ? 0.0f : clock_ * 0.6f;
+        light_stage(frame.backdrop, palette_, context_.settings.reduced_motion ? 0.0f : clock_, 0.5f, -0.1f);
         gfx::DrawList &list = frame.scene;
         draw_grid(list);
-        draw_edges(list);
         draw_empty(list, model);
-        draw_header(list, model);
+        draw_header(list);
         draw_hints(list, model);
+    }
+
+    std::optional<KeyCover> key_cover(const Model &) const override
+    {
+        const LibraryItem *item = focused_item();
+        const auto found = item ? motion_.find(item->card.uri) : motion_.end();
+        if (found == motion_.end())
+            return std::nullopt;
+        const float grown = 1.0f + kLift;
+        const Rect card = scaled({found->second.x.value, found->second.y.value + kGridTop - scroll_.offset(), kCardW, kCardH}, grown);
+        const float inset = kCoverInset * grown, side = card.w - 2 * inset;
+        return KeyCover{item->card.uri, {card.x + inset, card.y + inset, side, side}, item->card.round ? side * 0.5f : 8.0f * grown,
+                        cover(item->card.image).texture};
     }
 
   private:
@@ -507,7 +515,9 @@ class LibraryScreen final : public Screen
         const Rect art{r.x + kCoverInset, r.y + kCoverInset, r.w - 2 * kCoverInset, r.w - 2 * kCoverInset};
         const float corner = item.card.round ? art.w * 0.5f : 8.0f;
         const Art image = cover(item.card.image);
-        if (image.texture)
+        if (focused && context_.flies(item.card.uri))
+            list.rounded_rect(art, corner, kWhite.with_alpha(0.04f)); // it is on its way to or from the page
+        else if (image.texture)
             list.image(image.texture, art, gfx::kFullUv, kWhite, corner);
         else
         {
@@ -542,7 +552,9 @@ class LibraryScreen final : public Screen
     {
         prefetch();
         const std::string focused = focused_uri();
-        list.push_clip({0, kGridTop, gfx::kVirtualWidth, kGridView});
+        // Scrolled edges melt; at the top there is nothing to melt before it has scrolled.
+        const float above = tween::clamp01(scroll_.offset() / 40.0f);
+        list.push_fade(kGridTop - 60.0f * (1.0f - above) - 6.0f, kGridTop + 22.0f - 60.0f * (1.0f - above), kFootFrom, kFootTo);
         // Leaving cards lowest, then the shelf in order, then the focus.
         for (const LibraryItem &item : items())
         {
@@ -572,30 +584,7 @@ class LibraryScreen final : public Screen
         if (ring_alpha > 0.01f)
             list.bordered_rect(ring.inset(-kRingGap), radius + kRingGap, Color::rgb(0, 0.0f), 3.0f,
                                kWhite.with_alpha(ring_alpha));
-        list.pop_clip();
-    }
-
-    // Scrolled edges dissolve into the table instead of cutting cards.
-    void draw_edges(gfx::DrawList &list) const
-    {
-        const float offset = scroll_.offset();
-        const float above = tween::clamp01(offset / 40.0f);
-        const float below = tween::clamp01((content_height() - kGridView - offset) / 40.0f);
-        const float width = gfx::kVirtualWidth;
-        const Color table = gfx::mix(palette_[0].value(), palette_[1].value(), 0.3f);
-        if (above > 0.01f)
-        {
-            const Color c = table.with_alpha(above);
-            list.gradient_rect({0, kGridTop - kFeather, width, kFeather}, 0, c.with_alpha(0.0f), c);
-            list.rounded_rect({0, kGridTop, width, kEdgeCover}, 0, c);
-            list.gradient_rect({0, kGridTop + kEdgeCover, width, kFeather}, 0, c, c.with_alpha(0.0f));
-        }
-        if (below > 0.01f)
-        {
-            const Color c = table.with_alpha(below);
-            list.gradient_rect({0, kGridBottom - kFeather, width, kFeather}, 0, c.with_alpha(0.0f), c);
-            list.gradient_rect({0, kGridBottom, width, kFeather}, 0, c, c.with_alpha(0.0f));
-        }
+        list.pop_fade();
     }
 
     void draw_empty(gfx::DrawList &list, const Model &model) const
@@ -621,13 +610,12 @@ class LibraryScreen final : public Screen
         list.pop_opacity();
     }
 
-    void draw_header(gfx::DrawList &list, const Model &model) const
+    void draw_header(gfx::DrawList &list) const
     {
         const ui::Fonts &fonts = context_.fonts;
         const bool reduced = context_.settings.reduced_motion;
         char text[64];
         float in = tween::stagger(age_, 0, 0.05f, 0.5f);
-        draw_top_bar(list, context_, model, Tab::library, in);
         list.push_opacity(in);
         const float rise = reduced ? 0.0f : 14.0f * (1.0f - in);
         const float title_w = ui::text(list, fonts.semibold, "Your Library", kMargin - 3, kTitleBaseline - rise, 52, kWhite);
@@ -688,7 +676,6 @@ class LibraryScreen final : public Screen
         if (model.has_track)
             hints[count++] = {ui::Button::triangle, "Now Playing"};
         hints[count++] = {ui::Button::circle, "Home"};
-        hints[count++] = {ui::Button::r1, "Search"};
         hints[count++] = {ui::Button::right_stick, "Refresh"};
         hints[count++] = {ui::Button::touchpad, "Settings \xC2\xB7 Hold to quit"};
         ui::draw_hints(list, context_.fonts, style::hint_style(), hints, count, kRight, true, style::hint_layout());
@@ -703,6 +690,7 @@ class LibraryScreen final : public Screen
     Filter filter_ = Filter::all;
     Sort sort_ = Sort::recents;
     Sort previous_sort_ = Sort::recents;
+    bool entered_ = false;
     float age_ = 0.0f;
     float clock_ = 0.0f;
     ui::Scroller scroll_;

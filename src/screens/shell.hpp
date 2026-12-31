@@ -17,9 +17,12 @@
 #include <vector>
 
 #include "core/tween.hpp"
+#include "screens/note.hpp"
 #include "screens/screen.hpp"
 #include "screens/song_menu.hpp"
 #include "ui/motion.hpp"
+
+#include <optional>
 
 namespace hui::gfx
 {
@@ -50,33 +53,51 @@ class Shell
         library, // the Library tab
         artist,  // an artist opened from Home or Library
         search,  // the Search tab
+        profile, // the user's own page: the picture at the end of the top bar
     };
     enum class Move
     {
         none,
-        iris,  // out of the launch screen
-        black, // back to it
-        slide, // between home and now playing
+        arrive, // out of the launch screen: the mark flies into the top bar
+        black,  // back to it
+        slide,  // between all the others
     };
 
     Screen &screen(Id id);
     Id wanted(const Model &model) const;
-    void go(Id next, Move move, float seconds);
-    void record(Frame &frame, Id id, const Model &model, float opacity, float dx, float scale);
+    static bool is_tab(Id id) { return id == Id::home || id == Id::library || id == Id::search || id == Id::profile; }
+    void go(Id next, Move move, float seconds, const Model &model);
+    void record(Frame &frame, Id id, const Model &model, float opacity, float dx, float dy, float scale);
+    gfx::Rect mini_rect() const;
+    std::optional<KeyCover> cover_of(Id id, Id other, const Model &model) const;
+    void draw_flight(const Model &model, float t);
+    void draw_nav(gfx::DrawList &list, const Model &model) const;
+    gfx::Rect nav_target() const;
     void draw_overlays(gfx::DrawList &list, const Model &model);
 
     Context &context_;
-    std::unique_ptr<Screen> launch_, home_, playing_, menu_, page_, library_, artist_, search_;
+    std::unique_ptr<Screen> launch_, home_, playing_, menu_, page_, library_, artist_, search_, profile_;
     bool menu_open_ = false;
     SongMenu song_menu_; // Options on a song, over any screen
     bool playing_open_ = false; // Triangle on Home or a page opens Now Playing; Circle closes it
-    int tab_ = 0;               // L1 / R1: Home, Library, Search
+    int tab_ = 0;               // L1 / R1: Home, Library, Search, the user's page
+    std::size_t stack_was_ = 0; // stack_'s size before this frame's buttons
     std::vector<Id> stack_;     // pages opened over the tab (page / artist), newest last
     float back_held_ = -1.0f;   // seconds Circle has been down on a page; -1 when up or used
     Id current_ = Id::launch;
     Id previous_ = Id::launch;
     Move move_ = Move::none;
     tween::Timer transition_;
+    bool deeper_ = false;               // the move goes further in (or to a tab on the right)
+    std::optional<KeyCover> flight_;    // the cover that left the last screen, on its way to this one
+    gfx::DrawList flight_list_;
+    // The top bar: one for all tabs, so it stays while they change. The plate under the active
+    // tab glides, and becomes a ring round the user's picture.
+    tween::Spring nav_shown_;
+    ui::SpringRect nav_plate_;
+    tween::Spring nav_ring_;
+    tween::Spring nav_ink_[4];
+    tween::Spring live_; // 1 while music plays: the light swells with it
     Frame frames_[2];
     // Separate lists: the renderer keeps a reference to each list it is
     // given until the frame is presented, so a list cannot be reused within
@@ -106,6 +127,10 @@ class Shell
     std::string notice_;
     float notice_age_ = 100.0f;
     bool notice_stays_ = false;
+    void consider_notes(const Model &model, const InputFrame &input, float dt, ui::Feedback &feedback);
+    Note note_;
+    float lost_ = 0.0f; // seconds since the connection went
+    float still_ = 0.0f; // seconds since the last button
 };
 
 } // namespace screens

@@ -371,9 +371,12 @@ void SpircHandler::sendCmd(MessageType typ) {
   auto responseLambda = [=](MercurySession::Response& res) {
   };
   auto parts = MercurySession::DataParts({encodedFrame});
-  ctx->session->execute(MercurySession::RequestType::SEND,
-                        "hm://remote/user/" + ctx->config.username + "/",
-                        responseLambda, parts);
+  // spot5: not waiting for a lost connection, or whoever pauses or quits would
+  // wait too. Hello brings the state when it is back (subscribeToMercury).
+  ctx->session->executeSubscription(
+      MercurySession::RequestType::SEND,
+      "hm://remote/user/" + ctx->config.username + "/", responseLambda, nullptr,
+      parts, false);
 }
 void SpircHandler::setEventHandler(EventHandler handler) {
   this->eventHandler = handler;
@@ -388,8 +391,9 @@ void SpircHandler::setPause(bool isPaused) {
 
     playbackState->setPlaybackState(PlaybackState::State::Playing);
   }
-  notify();
+  // spot5: the event first; notify() waits while the connection is lost
   sendEvent(EventType::PLAY_PAUSE, isPaused);
+  notify();
   // spot5: Play after playback stopped on failures tries again
   if (!isPaused && trackQueue->resumeHalted()) {
     playbackState->updatePositionMs(0);

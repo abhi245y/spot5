@@ -260,6 +260,8 @@ class NowPlaying final : public Screen
         queue_focus_.update(dt, 16.0f);
         ring_.target(ring_target());
         ring_.update(dt, 18.0f);
+        if (queue_ptr_) // a shorter one may have come
+            queue_row_index_ = std::clamp(queue_row_index_, 0, std::max(0, static_cast<int>(queue_ptr_->tracks.size()) - 1));
         queue_row_.target = static_cast<float>(queue_row_index_);
         queue_row_.update(dt, 18.0f);
         // The list keeps the focused row in view; left alone it follows the
@@ -280,10 +282,8 @@ class NowPlaying final : public Screen
 
     void draw(const Model &, Frame &frame) const override
     {
-        frame.backdrop.mode = gfx::BackdropMode::aurora; // as Home and the pages
-        for (int i = 0; i < 4; ++i)
-            frame.backdrop.colors[i] = palette_[i].value();
-        frame.backdrop.time = drift_;
+        const Rect art = art_rect();
+        style::light_stage(frame.backdrop, palette_, drift_, art.cx() / gfx::kVirtualWidth, art.cy() / gfx::kVirtualHeight);
 
         gfx::DrawList &list = frame.scene;
         list.gradient_rect({0, 540, gfx::kVirtualWidth, 540}, 0, kClear, Color::rgb(0x000000, 0.45f));
@@ -295,6 +295,15 @@ class NowPlaying final : public Screen
         draw_transport(list);
         draw_focus_ring(list, false);
         draw_hints(frame.overlay);
+    }
+
+    std::optional<KeyCover> key_cover(const Model &model) const override
+    {
+        if (canvas_in_.value > 0.5f)
+            return std::nullopt; // a moving picture of another shape has the cover's place
+        const Rect art = art_rect();
+        const float size = art.w * tween::lerp(kPausedScale, 1.0f, play_.value);
+        return KeyCover{"now", {art.cx() - size * 0.5f, art.cy() - size * 0.5f, size, size}, kArtRadius, model.track.art};
     }
 
     bool uses_back() const
@@ -322,7 +331,7 @@ class NowPlaying final : public Screen
         return queue_ptr_ ? queue_ptr_->playing : -1;
     }
 
-    float appear(int order) const { return tween::stagger(age_, order, 0.07f, 0.55f); }
+    float appear(int order) const { return tween::stagger(age_, order, 0.04f, 0.4f); }
 
     float slide(float in, float distance) const
     {
@@ -720,7 +729,8 @@ class NowPlaying final : public Screen
         const Clip now = context_.clip ? context_.clip(on && here ? model.canvas->file : nullptr, playing_) : Clip{};
         if (now.texture)
             clip_ = now;
-        canvas_in_.target = now.texture ? 1.0f : 0.0f;
+        // Not while the cover is still on its way here.
+        canvas_in_.target = now.texture && !context_.flies("now") ? 1.0f : 0.0f;
         canvas_in_.update(dt, 6.0f);
         if (!now.texture && canvas_in_.value < 0.01f)
             clip_ = {};
@@ -813,6 +823,13 @@ class NowPlaying final : public Screen
                  kWhite.with_alpha(0.92f), gfx::Align::center, kTracking);
     }
 
+    // The part of a picture (width / height) that fills `r` without stretching it.
+    static Rect middle_of(float picture, const Rect &r)
+    {
+        const float part = r.w / r.h / picture;
+        return part < 1.0f ? Rect{(1.0f - part) * 0.5f, 0, part, 1} : Rect{0, (1.0f - 1.0f / part) * 0.5f, 1, 1.0f / part};
+    }
+
     void draw_cover(gfx::DrawList &list, const Rect &art, const Shown &track, float alpha,
                     float dx, float live) const
     {
@@ -827,25 +844,29 @@ class NowPlaying final : public Screen
         if (real < 0.99f)
             draw_generated_cover(list, r, track, tint);
         if (real > 0.01f)
-            list.image(track.art, r, gfx::kFullUv, tint.with_alpha(real), kArtRadius);
+            list.image(track.art, r, middle_of(1.0f, r), tint.with_alpha(real), kArtRadius);
         list.bordered_rect(r, kArtRadius, kClear, 2, kWhite.with_alpha(0.16f));
         if (track.lossless)
             draw_lossless_chip(list, r);
         list.pop_opacity();
     }
 
-    // As high as the cover and upright: in the middle, or over the title's left edge beside a side view.
-    void draw_canvas(gfx::DrawList &list, const Rect &art, float alpha, float live,
-                     bool lossless) const
+    // The clip's place: as high as the cover and upright, in the middle, or over the title's left edge
+    // beside a side view.
+    Rect canvas_rect(const Rect &art) const
     {
-        if (alpha <= 0.01f || !clip_.texture)
-            return;
         const float scale = std::min(art.w / clip_.w, art.h / clip_.h);
         const float w = clip_.w * scale, h = clip_.h * scale;
-        const Rect r{art.x + (art.w - w) * 0.5f * (1.0f - side_.value), art.cy() - h * 0.5f, w, h};
+        return {art.x + (art.w - w) * 0.5f * (1.0f - side_.value), art.cy() - h * 0.5f, w, h};
+    }
+
+    void draw_canvas(gfx::DrawList &list, const Rect &r, float alpha, float live, bool lossless) const
+    {
+        if (alpha <= 0.01f)
+            return;
         list.push_opacity(alpha);
         list.shadow({r.x, r.y + 28, r.w, r.h}, kArtRadius, 50, Color::rgb(0x000000, 0.5f));
-        list.image(clip_.texture, r, gfx::kFullUv, gfx::mix(Color::rgb(0xb9bcc8), kWhite, live), kArtRadius);
+        list.image(clip_.texture, r, middle_of(clip_.w / clip_.h, r), gfx::mix(Color::rgb(0xb9bcc8), kWhite, live), kArtRadius);
         list.bordered_rect(r, kArtRadius, kClear, 2, kWhite.with_alpha(0.16f));
         // spot5: the chip stays on while the Canvas plays - the track it badges
         // did not change.
@@ -856,6 +877,8 @@ class NowPlaying final : public Screen
 
     void draw_artwork(gfx::DrawList &list) const
     {
+        if (context_.flies("now"))
+            return;
         const bool reduced = context_.settings.reduced_motion;
         const float in = appear(1);
         const float live = play_.value;
@@ -877,8 +900,17 @@ class NowPlaying final : public Screen
         }
         else
         {
-            draw_cover(list, art, current_, 1.0f - canvas_in_.value, 0.0f, live);
-            draw_canvas(list, art, canvas_in_.value, live, current_.lossless);
+            // The cover draws itself in to the clip's shape while the clip comes over it.
+            const float clip = clip_.texture ? canvas_in_.value : 0.0f;
+            Rect shape = art;
+            if (clip > 0.0f)
+            {
+                const Rect to = canvas_rect(art);
+                const float e = tween::smoothstep(clip);
+                shape = {tween::lerp(art.x, to.x, e), tween::lerp(art.y, to.y, e), tween::lerp(art.w, to.w, e), tween::lerp(art.h, to.h, e)};
+            }
+            draw_cover(list, shape, current_, 1.0f - tween::smoothstep((clip - 0.6f) / 0.4f), 0.0f, live);
+            draw_canvas(list, shape, tween::smoothstep(clip / 0.6f), live, current_.lossless);
         }
         list.pop_transform();
         list.pop_opacity();

@@ -67,10 +67,11 @@ bool send_text(int fd, const std::string &text)
     return true;
 }
 
-// Asks the core on `fd` to end and waits until it has (its ports are free then).
-void quit_and_close(int fd)
+// Asks the core on `fd` to stop playing and end, and waits for it to close the link. With
+// an update under way it stays to finish that, unless `now` (another build's core).
+void quit_and_close(int fd, bool now = false)
 {
-    send_text(fd, R"({"cmd":"quit"})");
+    send_text(fd, now ? R"({"cmd":"quit","now":true})" : R"({"cmd":"quit"})");
     const std::int64_t until = hui::sys::monotonic_us() + 4 * 1000000;
     char bytes[4096];
     while (hui::sys::monotonic_us() < until)
@@ -96,7 +97,7 @@ std::unique_ptr<CoreEngine> CoreEngine::open(std::string &error)
     if (engine->fd_ >= 0)
     {
         hui::sys::log("[APP] ending another build's core (%s)", engine->build_.c_str());
-        quit_and_close(std::exchange(engine->fd_, -1));
+        quit_and_close(std::exchange(engine->fd_, -1), true);
         engine->drop();
     }
     if (!send_payload(kCore, error))
@@ -227,6 +228,8 @@ void CoreEngine::handle(const std::string &text)
             next.account = from.value("account", std::string());
             next.lossless_capable = from.value("lossless_capable", false);
             next.volume = from.value("volume", -1);
+            next.quality = from.value("quality", -1);
+            next.repeat = from.contains("repeat") ? static_cast<int>(from.value("repeat", false)) : -1;
             next.phone_volume = from.value("phone_volume", 65535);
             next.queue = from.value("queue", std::vector<std::string>());
             next.context = from.value("context", std::string());
@@ -240,8 +243,9 @@ void CoreEngine::handle(const std::string &text)
             next.now.duration_ms = now.value("duration", 0u);
             next.now.paused = now.value("paused", true);
             next.now.lossless = now.value("lossless", false);
-            if (next.volume == asked_volume_)
-                asked_volume_ = -1;
+            asked_volume_.heard(next.volume);
+            asked_quality_.heard(next.quality);
+            asked_repeat_.heard(next.repeat);
             const bool new_stage = next.stage != state_.stage;
             state_ = std::move(next);
             if (progress_ && new_stage && (state_.stage == "connecting" || state_.stage == "starting"))
@@ -318,19 +322,31 @@ std::vector<std::string> CoreEngine::queue(int &index) const
 
 void CoreEngine::set_quality(int quality)
 {
+    // Every settings change comes here; only a new value needs waiting for.
+    if (const int wanted = std::clamp(quality, 0, 3); wanted != state_.quality || asked_quality_.value >= 0)
+        asked_quality_.ask(wanted);
     send(json{{"cmd", "quality"}, {"quality", std::clamp(quality, 0, 3)}}.dump());
 }
 
-// A state from before the user's change must not bring the old level back.
+void CoreEngine::Asked::ask(int wanted)
+{
+    value = wanted;
+    until_us = hui::sys::monotonic_us() + 6 * 1000000; // a playback call can hold the core for five seconds
+}
+
+int CoreEngine::Asked::over(int said) const
+{
+    return value >= 0 && hui::sys::monotonic_us() < until_us ? value : said;
+}
+
 int CoreEngine::volume() const
 {
-    return asked_volume_ >= 0 && hui::sys::monotonic_us() < asked_until_us_ ? asked_volume_ : state_.volume;
+    return asked_volume_.over(state_.volume);
 }
 
 void CoreEngine::set_volume(int level, bool follow_phone)
 {
-    asked_volume_ = level;
-    asked_until_us_ = hui::sys::monotonic_us() + 6 * 1000000; // a playback call can hold the core for five seconds
+    asked_volume_.ask(level);
     send(json{{"cmd", "volume"}, {"level", level}, {"phone", follow_phone}}.dump());
 }
 
@@ -346,7 +362,15 @@ void CoreEngine::set_share(bool on)
 
 void CoreEngine::set_repeat(bool on)
 {
+    if (static_cast<int>(on) != state_.repeat || asked_repeat_.value >= 0)
+        asked_repeat_.ask(on);
     send(json{{"cmd", "repeat"}, {"on", on}}.dump());
+}
+
+void CoreEngine::set_list_name(const std::string &context, const std::string &name)
+{
+    send(json{{"cmd", "list"}, {"context", context}, {"name", name}}
+             .dump(-1, ' ', false, json::error_handler_t::replace));
 }
 
 void CoreEngine::set_timezone(std::string timezone)

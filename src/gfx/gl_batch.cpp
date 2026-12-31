@@ -22,6 +22,7 @@ layout(location = 2) in vec4 a_bottom;
 layout(location = 3) in vec4 a_border;
 layout(location = 4) in vec4 a_params;
 layout(location = 5) in vec4 a_extra;
+layout(location = 6) in vec4 a_fade;
 layout(location = 0) uniform vec4 u_viewport; // scale, offset x, offset y
 layout(location = 1) uniform vec2 u_surface;
 out vec2 v_local;
@@ -34,6 +35,7 @@ flat out vec4 v_bottom;
 flat out vec4 v_border;
 flat out vec4 v_params;
 flat out vec4 v_extra;
+flat out vec4 v_fade;
 const vec2 kCorners[6] = vec2[6](vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(0.0, 1.0),
                                  vec2(1.0, 0.0), vec2(1.0, 1.0), vec2(0.0, 1.0));
 void main()
@@ -68,6 +70,7 @@ void main()
     v_border = a_border;
     v_params = a_params;
     v_extra = a_extra;
+    v_fade = a_fade;
     vec2 surface = virt * u_viewport.x + u_viewport.yz;
     vec2 ndc = surface / u_surface * 2.0 - 1.0;
     gl_Position = vec4(ndc.x, -ndc.y, 0.0, 1.0);
@@ -88,6 +91,7 @@ flat in vec4 v_bottom;
 flat in vec4 v_border;
 flat in vec4 v_params;
 flat in vec4 v_extra;
+flat in vec4 v_fade;
 out vec4 frag_color;
 
 float round_box(vec2 p, vec2 b, float r)
@@ -178,6 +182,9 @@ void main()
             float radius = min(v_params.x, min(v_half.x, v_half.y));
             color.a *= clamp(0.5 - round_box(v_local, v_half, radius) / px, 0.0, 1.0);
         }
+        if (v_params.y > 0.0) // image_melt
+            color.a *= smoothstep(0.0, v_params.y, v_local.x / (2.0 * v_half.x) + 0.5) *
+                       (1.0 - smoothstep(1.0 - v_params.z, 1.0, v_t));
     }
     else if (shape == 4)
     {
@@ -240,6 +247,10 @@ void main()
             d = abs(d + 0.5 * v_params.y) - 0.5 * v_params.y;
         color = vec4(fill.rgb, fill.a * clamp(0.5 - d / px, 0.0, 1.0));
     }
+    if (v_fade.x < v_fade.y) // equal edges are undefined for smoothstep
+        color.a *= smoothstep(v_fade.x, v_fade.y, v_virtual.y);
+    if (v_fade.z < v_fade.w)
+        color.a *= 1.0 - smoothstep(v_fade.z, v_fade.w, v_virtual.y);
     if (color.a <= 0.0)
         discard;
     frag_color = color;
@@ -321,7 +332,7 @@ bool GlBatch::init()
     glBindVertexArray(vao_);
     glBindBuffer(GL_ARRAY_BUFFER, buffer_);
     constexpr GLsizei stride = sizeof(Instance);
-    for (GLuint attribute = 0; attribute < 6; ++attribute)
+    for (GLuint attribute = 0; attribute < 7; ++attribute)
     {
         glEnableVertexAttribArray(attribute);
         glVertexAttribPointer(

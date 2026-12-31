@@ -4,6 +4,8 @@
 #include "service/library.hpp"
 
 #include <algorithm>
+#include <cctype>
+#include <climits>
 #include <cstdlib>
 
 #include "nlohmann/json.hpp"
@@ -225,7 +227,216 @@ screens::Card release_card(const json &release, const char *type)
     return card;
 }
 
+// A count from a reply; -1 when it is missing or not a sane whole number.
+int count_of(const json &object, const char *key)
+{
+    const json value = field(object, key);
+    if (!value.is_number_integer())
+        return -1;
+    const long long n = value.get<long long>();
+    return n < 0 || n > INT_MAX ? -1 : static_cast<int>(n);
+}
+
+// A card from the profile can be opened, which puts its URI into a request path.
+bool safe_uri(const std::string &uri)
+{
+    return uri.size() <= 256 && uri.rfind("spotify:", 0) == 0 && std::all_of(uri.begin(), uri.end(), [](unsigned char c) {
+               return std::isalnum(c) || c == ':' || c == '_' || c == '-' || c == '.' || c == '%';
+           });
+}
+
+bool is_hex(const std::string &text)
+{
+    return !text.empty() &&
+           std::all_of(text.begin(), text.end(), [](unsigned char c) { return std::isxdigit(c) != 0; });
+}
+
+// An entry of the profile's own lists: {"uri", "name", "image_url", "followers_count"}.
+screens::Card profile_card(const json &entry)
+{
+    screens::Card card;
+    card.uri = str(entry, "uri");
+    card.title = clean_name(str(entry, "name"));
+    card.image = card.image_large = profile_image(str(entry, "image_url"));
+    return card;
+}
+
 } // namespace
+
+std::string clean_name(std::string raw)
+{
+    for (char &ch : raw)
+    {
+        const unsigned char byte = static_cast<unsigned char>(ch);
+        if (byte < 0x20 || byte == 0x7f)
+            ch = ' ';
+    }
+    raw = drawable(raw);
+    const std::size_t first = raw.find_first_not_of(' ');
+    if (first == std::string::npos)
+        return std::string();
+    const std::size_t last = raw.find_last_not_of(' ');
+    return raw.substr(first, last - first + 1);
+}
+
+std::string profile_image(const std::string &url)
+{
+    const auto after = [&](const std::string &prefix) {
+        return url.rfind(prefix, 0) == 0 ? url.substr(prefix.size()) : std::string();
+    };
+    if (const std::string id = after("spotify:image:"); !id.empty())
+        return id.size() <= 128 && is_hex(id) ? "https://i.scdn.co/image/" + id : std::string();
+    // A playlist without its own cover: four album covers, drawn by the mosaic host.
+    if (std::string ids = after("spotify:mosaic:"); !ids.empty())
+    {
+        ids.erase(std::remove(ids.begin(), ids.end(), ':'), ids.end());
+        return ids.size() == 160 && is_hex(ids) ? "https://mosaic.scdn.co/300/" + ids : std::string();
+    }
+    // Plain printable ASCII only: the address goes into an HTTP request.
+    if (url.size() > 2048 || !std::all_of(url.begin(), url.end(), [](unsigned char c) { return c > 0x20 && c < 0x7f && c != '\\'; }))
+        return {};
+    const std::string rest = after("https://");
+    const std::size_t slash = rest.find('/');
+    if (slash == std::string::npos)
+        return {};
+    const std::string host = rest.substr(0, slash);
+    // No user, port, query or fragment may hide the real host.
+    if (!std::all_of(host.begin(), host.end(),
+                     [](unsigned char c) { return std::isalnum(c) || c == '.' || c == '-'; }))
+        return {};
+    const auto ends = [&](const std::string &tail) {
+        return host.size() > tail.size() && host.compare(host.size() - tail.size(), tail.size(), tail) == 0;
+    };
+    return ends(".scdn.co") || ends(".spotifycdn.com") ? url : std::string();
+}
+
+bool parse_profile(const std::string &reply, screens::Profile &out)
+{
+    const json doc = parse_reply(reply);
+    if (!doc.is_object())
+        return false;
+    out.name = clean_name(str(doc, "name"));
+    out.image = profile_image(str(doc, "image_url"));
+    out.followers = count_of(doc, "followers_count");
+    out.following = count_of(doc, "following_count");
+    out.playlists = count_of(doc, "total_public_playlists_count");
+    for (const json &entry : list(doc, "public_playlists"))
+    {
+        screens::Card card = profile_card(entry);
+        if (out.public_playlists.size() >= kProfileItems || card.title.empty() || !safe_uri(card.uri) ||
+            card.uri.find(":playlist:") == std::string::npos)
+            continue;
+        const int followers = count_of(entry, "followers_count");
+        card.subtitle = "Playlist";
+        if (followers > 0)
+            card.subtitle += " \xC2\xB7 " + with_commas(followers) + (followers == 1 ? " follower" : " followers");
+        out.public_playlists.push_back(std::move(card));
+    }
+    for (const json &entry : list(doc, "recently_played_artists"))
+    {
+        screens::Card card = profile_card(entry);
+        if (out.recent.size() >= kProfileItems || card.title.empty() || !safe_uri(card.uri))
+            continue;
+        card.subtitle = "Artist";
+        card.round = true;
+        out.recent.push_back(std::move(card));
+    }
+    return true;
+}
+
+std::string top_variables()
+{
+    const json input = {{"offset", 0}, {"limit", kProfileItems}, {"sortBy", "AFFINITY"}, {"timeRange", "SHORT_TERM"}};
+    return json({{"includeTopArtists", true},
+                 {"topArtistsInput", input},
+                 {"includeTopTracks", true},
+                 {"topTracksInput", input}})
+        .dump();
+}
+
+int parse_top_content(const std::string &reply, screens::Profile &out)
+{
+    const json profile = field(field(field(parse_reply(reply), "data"), "me"), "profile");
+    const json artists = field(field(profile, "topArtists"), "items");
+    const json tracks = field(field(profile, "topTracks"), "items");
+    const auto artist_card = [](const json &data) {
+        screens::Card card;
+        card.uri = str(data, "uri");
+        card.title = clean_name(str(field(data, "profile"), "name"));
+        card.subtitle = "Artist";
+        card.round = true;
+        return card;
+    };
+    if (artists.is_array())
+        for (const json &entry : artists)
+        {
+            const json data = field(entry, "data");
+            screens::Card card = artist_card(data);
+            if (out.top_artists.size() >= kProfileItems || card.title.empty() || !safe_uri(card.uri))
+                continue;
+            const json avatar = field(field(data, "visuals"), "avatarImage");
+            card.image = profile_image(pick(avatar, 300));
+            card.image_large = profile_image(pick(avatar, 640));
+            out.top_artists.push_back(std::move(card));
+        }
+    if (tracks.is_array())
+        for (const json &entry : tracks)
+        {
+            const json data = field(entry, "data");
+            const json album = field(data, "albumOfTrack");
+            screens::TrackRow row;
+            row.uri = str(data, "uri");
+            row.title = clean_name(str(data, "name"));
+            if (out.top_songs.size() >= kProfileItems || row.title.empty() || !safe_uri(row.uri))
+                continue;
+            for (const json &artist : list(field(data, "artists"), "items"))
+            {
+                screens::Card card = artist_card(artist);
+                if (card.title.empty())
+                    continue;
+                row.artists += (row.artists.empty() ? "" : ", ") + card.title;
+                if (safe_uri(card.uri))
+                    row.artist_cards.push_back(std::move(card));
+            }
+            row.duration_ms = static_cast<std::uint32_t>(
+                std::max(0, count_of(field(data, "duration"), "totalMilliseconds")));
+            row.album = clean_name(str(album, "name"));
+            if (const std::string uri = str(album, "uri"); safe_uri(uri))
+                row.album_uri = uri;
+            row.image = profile_image(pick(field(album, "coverArt"), 300));
+            out.top_songs.push_back(std::move(row));
+        }
+    return (artists.is_array() ? 1 : 0) | (tracks.is_array() ? 2 : 0);
+}
+
+std::vector<screens::Card> recent_cards(const screens::HomePage *home, const screens::Library *library,
+                                        const std::vector<screens::Card> &fallback)
+{
+    std::vector<screens::Card> out;
+    const auto add = [&](const screens::Card &card) {
+        if (out.size() < kProfileItems)
+            out.push_back(card);
+    };
+    if (home)
+        for (const screens::Shelf &shelf : home->shelves)
+        {
+            std::string title = shelf.title; // Home is asked for in English
+            std::transform(title.begin(), title.end(), title.begin(),
+                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            if (out.empty() && title == "recently played")
+                for (const screens::Card &card : shelf.cards)
+                    add(card);
+        }
+    // The library is in Recents order; a pinned item's place says nothing about when it played.
+    if (out.empty() && library)
+        for (const screens::LibraryItem &item : library->items)
+            if (!item.pinned)
+                add(item.card);
+    if (out.empty())
+        for (const screens::Card &card : fallback)
+            add(card);
+    return out;
+}
 
 std::string query(const char *operation, const char *hash, const std::string &variables_json)
 {

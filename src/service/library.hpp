@@ -21,7 +21,9 @@ namespace service::library
 constexpr const char *kLibraryV3 = "390c78e5b951029bad359785e69b07b536a509c581cbcd0aded5e5067f187455";
 constexpr const char *kArtistOverview = "9f8134ef565e78621f1e1793555bd6633c5ac144ae0f89604ed3ae3f80b3c8e6";
 constexpr const char *kSearchDesktop = "eef7cc54888d91bdd6802623477873caa3948ae173a0c34fd86827b267e94c03";
+constexpr const char *kUserTopContent = "49ee15704de4a7fdeac65a02db20604aa11e46f02e809c55d9a89f6db9754356";
 constexpr int kPageSize = 50;
+constexpr std::size_t kProfileItems = 10; // of each list on the user's page
 constexpr std::size_t kSearchSongs = 8;      // songs shown for a search
 constexpr std::size_t kRecentSearches = 10;
 
@@ -46,6 +48,22 @@ void remember_search(std::vector<std::string> &recent, const std::string &query)
 // ... and their cache file (searches.json). A broken file is an empty list.
 std::string recents_to_json(const std::vector<std::string> &recent);
 std::vector<std::string> recents_from_json(const std::string &text);
+
+// The user's own page. A name from Spotify made drawable (control characters
+// and outer spaces gone).
+std::string clean_name(std::string raw);
+// A picture's address when it is on a Spotify image host, else empty.
+std::string profile_image(const std::string &url);
+// user-profile-view/v3/profile/{user} -> name, picture, counts, public
+// playlists and (as `recent`) the artists played lately. False if not one.
+bool parse_profile(const std::string &reply, screens::Profile &out);
+// userTopContent, this month's artists (1) and songs (2): which of them came.
+std::string top_variables();
+int parse_top_content(const std::string &reply, screens::Profile &out);
+// What was played lately, from what the app has already: Home's shelf, else
+// Your Library's Recents order, else `fallback` (the profile's artists).
+std::vector<screens::Card> recent_cards(const screens::HomePage *home, const screens::Library *library,
+                                        const std::vector<screens::Card> &fallback);
 
 // Liked Songs appears as spotify:collection:tracks; playback needs the user's URI.
 std::string playable_uri(const std::string &uri, const std::string &username);

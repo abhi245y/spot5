@@ -37,6 +37,7 @@ SceShellUI part it carries.
 | --- | --- | --- |
 | SceShellUI loader (`shell/vendor/shellui-loader/`) | https://github.com/erickdavestech/ps5-dualsense-overlay and https://github.com/ps5-payload-dev/shsrv, John Törnblom | GPL-3.0-or-later (`COPYING` and `SOURCES.md` there) |
 | `helper/kernel_1423_shim.c` | written for ps5-payload-dev/sdk v0.50 | MIT (its header) |
+| zlib 1.3.2 (inflate, for the updater in the core payload; pinned by `tools/setup-native-dependencies.sh`) | https://zlib.net | zlib licence |
 
 ## Video decoder (in the app)
 

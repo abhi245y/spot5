@@ -68,7 +68,8 @@ class MercurySession : public bell::Task, public cspot::Session {
 
   uint64_t executeSubscription(RequestType type, const std::string& uri,
                                ResponseCallback callback,
-                               ResponseCallback subscription, DataParts& parts);
+                               ResponseCallback subscription, DataParts& parts,
+                               bool wait = true);
   uint64_t executeSubscription(RequestType type, const std::string& uri,
                                ResponseCallback callback,
                                ResponseCallback subscription) {

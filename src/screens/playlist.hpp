@@ -17,6 +17,10 @@
 namespace screens
 {
 
+// Where the page's cover stands: the shell sends a cover there before the page has arrived.
+constexpr gfx::Rect kPageCover{style::kMargin, 150, 620, 620};
+constexpr float kPageCoverRadius = 28.0f;
+
 std::unique_ptr<Screen> make_playlist(Context &context);
 
 } // namespace screens

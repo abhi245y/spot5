@@ -1,21 +1,26 @@
-// spot5 - Launch screen: title card and an honest loader; with nothing
-// saved, the loader makes way for the two ways to sign in.
+// spot5 - Launch screen: the mark and an honest loader; with nothing saved,
+// the loader makes way for the two ways to sign in.
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// Techniques and numbers from ps5-homebrew-ui src/concepts/boot.cpp
-// (GPL-3.0-or-later, BlackBearReloaded): draw_title() and draw_loading().
+// The loader is a song's waveform that fills as the steps are done. Everything
+// answers the controller: a button sends a wave through the bars and a ring out
+// of the mark, the left stick leans the mark. Home's covers circle the mark as
+// they arrive. The light sweep over the mark is from ps5-homebrew-ui
+// src/concepts/boot.cpp (GPL-3.0-or-later, BlackBearReloaded).
 
 #include "screens/launch.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
+#include <ctime>
 #include <string>
 #include <vector>
 
 #include "core/tween.hpp"
+#include "screens/qr.hpp"
 #include "screens/style.hpp"
-#include "third_party/qrcodegen/qrcodegen.h"
 #include "ui/glyphs.hpp"
 #include "ui/motion.hpp"
 
@@ -30,12 +35,10 @@ using gfx::Rect;
 using namespace style;
 
 // ---- title ----
-constexpr const char *kWord = "SPOT5";
-constexpr float kLogoSize = 168.0f;
-constexpr float kLogoTracking = 12.0f;
-constexpr float kLogoBaseline = 520.0f;
-constexpr int kLogoBands = 12;      // slices of the gradient fill
-constexpr float kSweepFirst = 1.6f; // seconds after the title arrives
+constexpr const char *kLetters[] = {"S", "P", "O", "T", "5"};
+constexpr float kWordSize = 104.0f;
+constexpr float kWordTracking = 20.0f;
+constexpr float kWordBaseline = 640.0f;
 constexpr float kSweepPeriod = 5.0f;
 constexpr float kSweepSeconds = 1.2f;
 constexpr int kSweepStrips = 9;
@@ -46,9 +49,43 @@ constexpr float kSweepProfile[kSweepStrips] = {0.08f, 0.22f, 0.42f, 0.64f, 0.80f
                                                0.64f, 0.42f, 0.22f, 0.08f};
 
 // ---- loader ----
-constexpr float kBarY = 928.0f;
-constexpr float kBarH = 8.0f;
-constexpr float kHandOver = 0.9f; // seconds "ready" stays before the hand-over
+constexpr int kBars = 76;
+constexpr float kBarW = 7.0f;
+constexpr float kBarPitch = 14.0f;
+constexpr float kWaveY = 836.0f; // the waveform's middle
+constexpr float kWaveH = 92.0f;  // its loudest bar
+constexpr float kStatusY = 944.0f;
+constexpr float kHandOver = 0.42f; // seconds "ready" stays before the hand-over
+
+// ---- what moves on its own or when a button is pressed ----
+constexpr int kRipples = 6;
+constexpr float kRippleSeconds = 1.6f;
+constexpr int kDust = 46;
+constexpr int kOrbit = 14; // covers around the mark
+
+// 0..1, the same for the same number.
+float scatter(int n)
+{
+    const float x = std::sin(static_cast<float>(n) * 127.1f + 11.7f) * 43758.547f;
+    return x - std::floor(x);
+}
+
+// How loud the song is at bar `i`: quiet ends, a few swells, no two bars alike.
+float loudness(int i)
+{
+    const float x = static_cast<float>(i) / static_cast<float>(kBars - 1);
+    const float swell = 0.55f + 0.27f * std::sin(x * 9.4f + 0.6f) + 0.18f * std::sin(x * 23.0f);
+    const float ends = tween::smoothstep(std::min(x, 1.0f - x) * 7.0f);
+    return std::clamp((0.22f + 0.78f * swell * (0.45f + 0.55f * scatter(i))) * (0.3f + 0.7f * ends), 0.08f, 1.0f);
+}
+
+// "Good evening", by the console's clock.
+const char *greeting(int utc_minutes)
+{
+    const std::int64_t minutes = static_cast<std::int64_t>(std::time(nullptr)) / 60 + utc_minutes;
+    const int hour = static_cast<int>(minutes / 60 % 24);
+    return hour < 5 ? "Good night" : hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
+}
 
 // ---- signing in: two equal halves ----
 constexpr float kHalfGap = 48.0f;
@@ -58,35 +95,27 @@ constexpr float kHalfH = 392.0f;
 constexpr float kPad = 40.0f;
 // The QR code: whole pixels per module (5 or more), quiet zone included.
 constexpr float kQrSide = 270.0f;
-constexpr int kQrQuiet = 4;       // modules of white around it
-constexpr int kQrMaxVersion = 7;  // 45 modules: still 5 px each
 
 const char *step_name(Step step)
 {
     switch (step)
     {
     case Step::certificates:
-        return "Checking certificates";
+        return "Checking security";
     case Step::login:
-        return "Reading your saved login";
+        return "Loading your sign-in details";
     case Step::connect:
         return "Connecting to Spotify";
     case Step::start:
         return "Getting ready to play";
     case Step::home:
-        return "Loading your Home";
+        return "Loading Home";
     case Step::artwork:
-        return "Fetching artwork";
+        return "Loading artwork";
     case Step::done:
         return "Ready";
     }
     return "";
-}
-
-void check_mark(gfx::DrawList &list, float cx, float cy, float s, float thickness, Color colour)
-{
-    list.line(cx - s * 0.42f, cy + s * 0.02f, cx - s * 0.12f, cy + s * 0.32f, thickness, colour);
-    list.line(cx - s * 0.12f, cy + s * 0.32f, cx + s * 0.44f, cy - s * 0.30f, thickness, colour);
 }
 
 class Launch final : public Screen
@@ -100,6 +129,8 @@ class Launch final : public Screen
         bar_.snap(0.0f);
         ready_ = false;
         ready_age_ = 0.0f;
+        ripples_.fill(kRippleSeconds);
+        orbit_.fill(0.0f);
     }
 
     void update(const Model &model, const InputFrame &input, float dt, ui::Feedback &feedback,
@@ -134,9 +165,18 @@ class Launch final : public Screen
         const int step = static_cast<int>(model.step);
         if (step != step_)
         {
-            previous_step_ = step_;
             step_ = step;
             step_age_ = 0.0f;
+            if (tap_.value < 0.02f) // the answer to a button stands alone
+                ripple(); // a step done
+        }
+        // Its words stay long enough to be read: a quick step may get none.
+        said_age_ += dt;
+        if (said_ != step_ && ((said_age_ > 0.9f && step_age_ > 0.35f) || failed || model.step == Step::done))
+        {
+            said_before_ = said_;
+            said_ = step_;
+            said_age_ = 0.0f;
             stage_fade_.start(0.3f);
         }
         step_age_ += dt;
@@ -168,8 +208,8 @@ class Launch final : public Screen
             feedback.play(audio::Cue::select);
             commands.push_back(Command::retry);
         }
-        if (model.sign_in.link != qr_link_)
-            encode_qr(model.sign_in.link);
+        if (model.sign_in.link != qr_.link())
+            qr_.encode(model.sign_in.link);
 
         pair_.target = model.connection == Connection::pairing ? 1.0f : 0.0f;
         pair_.update(dt, 7.0f);
@@ -178,67 +218,179 @@ class Launch final : public Screen
         else
             pair_age_ = 0.0f;
 
-        spinner_.target = ready_ || failed ? 0.0f : 0.45f + 0.55f * (step_age_ > 2.0f);
-        spinner_.update(dt, 8.0f);
+        for (float &age : ripples_)
+            age = std::min(age + dt, kRippleSeconds);
+        // Something to play with while it loads. The touchpad has its own work, and so has Cross
+        // when there is something to try again.
+        const bool asks = failed || model.connection == Connection::pairing;
+        const std::uint32_t own = action_bit(Action::touch) | (asks ? action_bit(Action::confirm) : 0u);
+        if (!reduced && ((input.pressed & ~own) != 0 || (input.nav != Direction::none && !input.nav_repeat)))
+        {
+            ripple();
+            tap_.trigger();
+            feedback.play(audio::Cue::focus, 0.9f + 0.25f * scatter(static_cast<int>(clock_ * 7.0f)));
+            feedback.rumble(0.18f, 0.05f);
+        }
+        lean_x_.target = reduced ? 0.0f : input.stick_x;
+        lean_y_.target = reduced ? 0.0f : input.stick_y;
+        lean_x_.update(dt, 9.0f);
+        lean_y_.update(dt, 9.0f);
+        // Home's first covers join the circle as they arrive.
+        collect_covers(model, dt);
+        quiet_.target = failed ? 0.0f : 1.0f;
+        quiet_.update(dt, 7.0f);
         flash_.update(dt, 2.6f);
+        tap_.update(dt, 6.0f);
         deny_.update(dt, 9.0f);
         stage_fade_.update(dt);
     }
 
     void draw(const Model &model, Frame &frame) const override
     {
-        frame.backdrop.mode = gfx::BackdropMode::stars;
-        frame.backdrop.colors[0] = gfx::mix(kDeep, kNight, 0.82f);
-        frame.backdrop.colors[1] = gfx::mix(kDeep, kNight, 0.5f);
-        frame.backdrop.colors[2] = kDeep;
-        frame.backdrop.colors[3] = gfx::mix(kDeep, kGreen, 0.35f);
-        frame.backdrop.params[0] = drift_ * 0.05f; // a slow pan keeps the stars alive
+        const bool failed = model.connection == Connection::error;
+        const Color lights[4] = {kNight, gfx::mix(kDeep, kNight, 0.55f),
+                                 gfx::mix(kGreen, kDeep, failed ? 0.9f : 0.62f - 0.25f * flash_.value),
+                                 Color::rgb(0x0e5a5a)};
+        frame.backdrop.mode = gfx::BackdropMode::stage;
+        for (int i = 0; i < 4; ++i)
+            frame.backdrop.colors[i] = lights[i];
+        frame.backdrop.params[1] = 0.5f + 0.02f * lean_x_.value;
+        frame.backdrop.params[2] = 0.34f + 0.02f * lean_y_.value;
         frame.backdrop.time = drift_;
-        frame.post.mode = gfx::BackdropMode::vignette;
-        frame.post.colors[0] = kNight;
-        frame.post.params[0] = 0.45f;
 
-        draw_title(frame.scene);
-        frame.scene.push_opacity(1.0f - pair_.value);
-        draw_loader(frame.scene, model);
-        frame.scene.pop_opacity();
-        draw_pairing(frame.scene, model);
-        draw_hints(frame.scene, model);
+        gfx::DrawList &list = frame.scene;
+        draw_dust(list);
+        // Signing in needs the room: the mark and the name step up and back.
+        const float up = pair_.value;
+        const auto brand = [&] { list.push_transform(1.0f - 0.24f * up, kCentreX, 236, 0, -124.0f * up); };
+        brand();
+        draw_orbit(list, false);
+        draw_mark(list);
+        draw_orbit(list, true);
+        draw_word(list);
+        list.pop_transform();
+        list.push_opacity(1.0f - up);
+        draw_loader(list, model);
+        list.pop_opacity();
+        draw_pairing(list, model);
+        draw_hints(list, model);
     }
 
     bool finished() const { return ready_ && ready_age_ >= kHandOver; }
 
   private:
-    // The Spot5 mark above the wordmark: the arcs pop in one by one, bottom
-    // to top, like sound going out; a light sweeps across a beat before the
-    // wordmark's, then it breathes while the app loads.
-    void draw_emblem(gfx::DrawList &list, float cy, float in) const
+    void ripple()
     {
-        constexpr float kSide = 200.0f;
-        constexpr float kLogoSweepFirst = 0.95f;
+        // The oldest one makes room.
+        *std::max_element(ripples_.begin(), ripples_.end()) = 0.0f;
+    }
+
+    void collect_covers(const Model &model, float dt)
+    {
+        covers_.fill(0); // another account's must not come back
+        int n = 0;
+        if (model.home && context_.art)
+            for (const Shelf &shelf : model.home->shelves)
+                for (const Card &card : shelf.cards)
+                {
+                    if (n >= kOrbit)
+                        break;
+                    if (card.image.empty() || card.round)
+                        continue;
+                    const std::size_t at = static_cast<std::size_t>(n++);
+                    covers_[at] = context_.art(card.image).texture; // every frame: it may be let go of
+                }
+        for (std::size_t i = 0; i < covers_.size(); ++i)
+            orbit_[i] = covers_[i] ? std::min(1.0f, orbit_[i] + dt / 0.7f) : 0.0f;
+    }
+
+    // Specks rising through the light, faster for a moment after every ripple.
+    void draw_dust(gfx::DrawList &list) const
+    {
+        const float in = tween::clamp01(age_ / 1.2f);
+        for (int i = 0; i < kDust; ++i)
+        {
+            const float speed = 0.018f + 0.035f * scatter(i * 3 + 1);
+            const float life = std::fmod(scatter(i) + drift_ * speed, 1.0f);
+            const float depth = 0.4f + 0.6f * scatter(i * 7 + 2);
+            const float x = scatter(i * 5 + 3) * gfx::kVirtualWidth + 26.0f * std::sin(drift_ * 0.4f + static_cast<float>(i)) -
+                            38.0f * depth * lean_x_.value;
+            const float y = gfx::kVirtualHeight * (1.05f - 1.1f * life) - 20.0f * depth * lean_y_.value;
+            list.circle(x, y, 1.2f + 2.0f * depth, kMint.with_alpha(0.34f * depth * tween::ping(life) * in));
+        }
+    }
+
+    // Home's covers on a flat circle round the mark; `front`: the half nearer to the viewer.
+    void draw_orbit(gfx::DrawList &list, bool front) const
+    {
+        const float leave = ready_ ? tween::clamp01((ready_age_ - 0.24f) / 0.5f) : 0.0f;
+        for (int i = 0; i < kOrbit; ++i)
+        {
+            const float in = orbit_[static_cast<std::size_t>(i)];
+            if (in <= 0.0f)
+                continue;
+            const float angle = kTau * static_cast<float>(i) / kOrbit + drift_ * 0.16f;
+            const float depth = std::sin(angle); // 1: nearest
+            if ((depth > 0.0f) != front)
+                continue;
+            const bool calm = context_.settings.reduced_motion;
+            const float size = (74.0f + 34.0f * depth) * (calm ? 1.0f : tween::back_out(in)) * (1.0f + 0.25f * leave);
+            const float reach = 690.0f + 130.0f * leave + 50.0f * (1.0f - tween::cubic_out(in));
+            const float x = kCentreX + std::cos(angle) * reach - 30.0f * depth * lean_x_.value;
+            const float y = kLaunchMark.cy() + 40.0f + depth * 104.0f - 16.0f * depth * lean_y_.value;
+            // They part for the mark: none crosses it.
+            const float aside = front ? tween::smoothstep((std::fabs(x - kCentreX) - 190.0f) / 170.0f) : 1.0f;
+            const float alpha = tween::clamp01(in * 2.0f) * (0.34f + 0.30f * depth) * (1.0f - leave) * (1.0f - pair_.value) * aside;
+            if (alpha < 0.005f)
+                continue;
+            const Rect r{x - size * 0.5f, y - size * 0.5f, size, size};
+            list.shadow({r.x, r.y + 10, r.w, r.h}, 12, 22, Color::rgb(0x000000, 0.45f * alpha));
+            list.image(covers_[static_cast<std::size_t>(i)], r, gfx::kFullUv, Color::rgb(0xffffff, alpha), 12);
+        }
+    }
+
+    // The mark: its arcs pop in one by one, bottom to top, like sound going out, then go on
+    // swaying one after the other. The stick leans them apart, as they lie at different depths.
+    void draw_mark(gfx::DrawList &list) const
+    {
+        constexpr float kSweepFirst = 0.95f;
         // Each arc's middle in its frame (tools/icon/split_logo.py prints them).
         constexpr float kArcCentre[3][2] = {{0.499f, 0.276f}, {0.523f, 0.645f}, {0.458f, 0.774f}};
+        if (context_.logo_flying)
+            return;
         const bool reduced = context_.settings.reduced_motion;
         const float t = age_;
-        const Rect r{kCentreX - kSide * 0.5f, cy - kSide * 0.5f, kSide, kSide};
+        const Rect r = kLaunchMark;
+        const float in = tween::stagger(t, 0, 0.1f, 0.5f);
         list.push_opacity(in);
-        list.glow(r.inset(40), 30, 90, kGreen.with_alpha(0.22f + 0.10f * ui::breathe(clock_, 3.0f)));
+        for (const float age : ripples_)
+        {
+            const float p = age / kRippleSeconds;
+            if (p >= 1.0f || reduced)
+                continue;
+            const float e = tween::cubic_out(p);
+            list.ring(r.cx(), r.cy(), 120.0f + 330.0f * e, 3.0f - 2.0f * p, kGreen.with_alpha((0.28f + 0.6f * tap_.value) * (1.0f - p) * (1.0f - p)));
+        }
+        list.glow(r.inset(60), 60, 130, kGreen.with_alpha(0.16f + 0.10f * ui::breathe(clock_, 3.0f) + 0.3f * flash_.value + 0.35f * tap_.value));
         for (int i = 2; i >= 0; --i)
         {
-            const float p = tween::clamp01((t - 0.1f - 0.18f * static_cast<float>(2 - i)) / 0.5f);
+            const float p = tween::clamp01((t - 0.1f - 0.16f * static_cast<float>(2 - i)) / 0.55f);
             if (p <= 0.0f || !context_.logo[i])
                 continue;
-            const float scale = reduced ? 1.0f : 0.3f + 0.7f * tween::back_out(p);
+            const float order = static_cast<float>(2 - i); // 0: the lowest arc, nearest
+            const float sway = reduced ? 0.0f : std::sin(clock_ * 2.5f - order * 0.75f) * tween::smoothstep(t - 0.8f) * quiet_.value;
+            const float scale = reduced ? 1.0f : (0.3f + 0.7f * tween::back_out(p)) * (1.0f + 0.022f * sway) * (1.0f - 0.07f * tap_.value);
+            const float near = 1.0f - 0.3f * order;
             list.push_opacity(tween::clamp01(p * 4.0f));
-            list.push_transform(scale, r.x + r.w * kArcCentre[i][0], r.y + r.h * kArcCentre[i][1], 0, 0);
+            list.push_transform(scale, r.x + r.w * kArcCentre[i][0], r.y + r.h * kArcCentre[i][1],
+                                16.0f * near * lean_x_.value, -5.0f * sway + 12.0f * near * lean_y_.value);
             list.image(context_.logo[i], r, gfx::kFullUv, Color::rgb(0xffffff));
             list.pop_transform();
             list.pop_opacity();
         }
-        // The light: the white silhouette drawn in thin slanted strips,
-        // finer than the wordmark's so the gloss reads as one smooth band.
-        const float cycle = std::fmod(t + kSweepPeriod - kLogoSweepFirst, kSweepPeriod) / kSweepSeconds;
-        if (!reduced && context_.logo[3] && t > kLogoSweepFirst && cycle < 1.0f)
+        // The light: the white silhouette drawn in thin slanted strips.
+        const float cycle = std::fmod(t + kSweepPeriod - kSweepFirst, kSweepPeriod) / kSweepSeconds;
+        if (!reduced && context_.logo[3] && t > kSweepFirst && cycle < 1.0f && std::fabs(lean_x_.value) < 0.1f)
         {
             constexpr int kSub = 4;   // strips per profile step
             constexpr int kRows = 18;
@@ -266,229 +418,127 @@ class Launch final : public Screen
                     const float top = r.y + row_h * static_cast<float>(row);
                     list.image(context_.logo[3], {left, top, right - left, row_h},
                                {(left - r.x) / r.w, (top - r.y) / r.h, (right - left) / r.w, row_h / r.h},
-                               Color::rgb(0xffffff, 0.75f * alpha));
+                               Color::rgb(0xffffff, 0.6f * alpha));
                 }
             }
         }
         list.pop_opacity();
     }
 
-    void draw_title(gfx::DrawList &list) const
+    // The name, letter by letter.
+    void draw_word(gfx::DrawList &list) const
     {
         const ui::Fonts &fonts = context_.fonts;
         const bool reduced = context_.settings.reduced_motion;
-        const float t = age_;
-        const Color pale = gfx::mix(kGreen, Color::rgb(0xffffff), 0.65f);
-        const Color deep = gfx::mix(kGreen, kDeep, 0.35f);
-
-        const std::string logo = kWord;
-        const float size = kLogoSize;
-        const float tracking = kLogoTracking;
-        const float width = fonts.display.measure(logo, size, tracking);
-        const float x = kCentreX - width * 0.5f;
-        const float baseline = kLogoBaseline;
-        const float top = baseline - size * 0.76f; // cap height of the display face
-        const float height = size * 0.80f;
-        const auto letters = [&](float dx, float dy, Color colour) {
-            ui::text(list, fonts.display, logo, x + dx, baseline + dy, size, colour,
-                     gfx::Align::left, tracking);
-        };
-
-        draw_emblem(list, top - 150.0f + 20.0f * (1.0f - tween::stagger(t, 0, 0.1f, 0.7f)),
-                    tween::stagger(t, 0, 0.1f, 0.7f));
-
-        // ---- the wordmark, back to front ----
-        const float arrive = tween::quint_out((t - 0.15f) / 0.9f);
-        list.push_opacity(tween::clamp01(arrive * 1.2f));
-        list.push_transform(1.0f + (reduced ? 0.0f : 0.06f * (1.0f - arrive)), kCentreX,
-                            baseline - size * 0.38f, 0, 0);
-        // 1. bloom
-        list.glow({x + 60, top + height * 0.25f, width - 120, height * 0.5f}, height * 0.25f, 150,
-                  kGreen.with_alpha(0.10f + 0.04f * ui::breathe(clock_, 4.0f)));
-        // 2. a dark copy below gives the letters weight
-        letters(0.0f, 9.0f, kNight.with_alpha(0.55f));
-        // 3. halo: faint copies on a circle
-        for (int i = 0; i < 8; ++i)
+        float width = -kWordTracking;
+        for (const char *letter : kLetters)
+            width += fonts.display.measure(letter, kWordSize) + kWordTracking;
+        float x = kCentreX - width * 0.5f + 5.0f * lean_x_.value;
+        int order = 0;
+        for (const char *letter : kLetters)
         {
-            const float angle = kTau * static_cast<float>(i) / 8.0f;
-            letters(std::sin(angle) * 5.0f, std::cos(angle) * 5.0f, kGreen.with_alpha(0.09f));
+            const float p = tween::clamp01((age_ - 0.5f - 0.07f * static_cast<float>(order++)) / 0.6f);
+            const float rise = reduced ? 0.0f : 34.0f * (1.0f - tween::quint_out(p));
+            const float w = fonts.display.measure(letter, kWordSize);
+            ui::text(list, fonts.display, letter, x, kWordBaseline + rise, kWordSize, kInk.with_alpha(tween::smoothstep(p)));
+            x += w + kWordTracking;
         }
-        // 4. fill drawn in clipped bands, pale to deep green
-        for (int band = 0; band < kLogoBands; ++band)
-        {
-            const float slice = height / static_cast<float>(kLogoBands);
-            Rect clip{x - 40, top + slice * static_cast<float>(band), width + 80, slice + 1.0f};
-            if (band == 0)
-            {
-                clip.y -= size * 0.3f;
-                clip.h += size * 0.3f;
-            }
-            if (band == kLogoBands - 1)
-                clip.h += size * 0.3f;
-            list.push_clip(clip);
-            letters(0.0f, 0.0f,
-                    gfx::mix(pale, deep,
-                             static_cast<float>(band) / static_cast<float>(kLogoBands - 1)));
-            list.pop_clip();
-        }
-        // 5. the light sweep: a slanted band of white only where letters are
-        const float cycle = std::fmod(t + kSweepPeriod - kSweepFirst, kSweepPeriod) / kSweepSeconds;
-        if (!reduced && t > kSweepFirst && cycle < 1.0f)
-        {
-            const float band_width = kSweepStrip * static_cast<float>(kSweepStrips);
-            const float centre =
-                tween::lerp(x - band_width, x + width + band_width, tween::smoothstep(cycle));
-            const float row_height = (height + size * 0.1f) / static_cast<float>(kSweepRows);
-            for (int row = 0; row < kSweepRows; ++row)
-            {
-                const float lean = kSweepLean * static_cast<float>(kSweepRows - 1 - row);
-                for (int strip = 0; strip < kSweepStrips; ++strip)
-                {
-                    list.push_clip({centre + lean - band_width * 0.5f +
-                                        kSweepStrip * static_cast<float>(strip),
-                                    top - size * 0.05f + row_height * static_cast<float>(row),
-                                    kSweepStrip, row_height});
-                    letters(0.0f, 0.0f, Color::rgb(0xffffff, kSweepProfile[strip]));
-                    list.pop_clip();
-                }
-            }
-        }
-        list.pop_transform();
-        list.pop_opacity();
     }
 
-    void draw_stage(gfx::DrawList &list, const Model &model, int step, float alpha,
-                    float dy) const
+    std::string status_text(const Model &model, int step) const
+    {
+        if (model.connection == Connection::error)
+            return model.heading;
+        std::string name = step_name(static_cast<Step>(step));
+        if (static_cast<Step>(step) == Step::done)
+        {
+            const std::string &who = model.display_name;
+            name = context_.settings.starts == 1 ? "Welcome to Spot5" : greeting(context_.console_utc_minutes);
+            if (context_.settings.starts != 1 && !who.empty())
+                name += ", " + who;
+        }
+        else if (static_cast<Step>(step) == Step::artwork && model.artwork_total > 0)
+            name += "  " + std::to_string(model.artwork_done) + " of " + std::to_string(model.artwork_total);
+        return name;
+    }
+
+    void draw_status(gfx::DrawList &list, const Model &model, int step, float alpha, float dy) const
     {
         if (alpha <= 0.01f)
             return;
         const bool failed = model.connection == Connection::error;
-        std::string name = failed ? model.heading : step_name(static_cast<Step>(step));
-        if (!failed && static_cast<Step>(step) == Step::artwork && model.artwork_total > 0)
-            name += "  " + std::to_string(model.artwork_done) + " / " + std::to_string(model.artwork_total);
-        ui::text(list, context_.fonts.semibold, ui::upper(name), kMargin + 36, 906 + dy, 17,
-                 (failed ? kDanger : kInk).with_alpha(0.85f * alpha), gfx::Align::left, 3.5f);
+        const float ready = ready_ ? tween::cubic_out(ready_age_ / 0.4f) : 0.0f;
+        const std::string text = context_.fonts.semibold.font->fit(status_text(model, step), 30, 1500);
+        ui::text(list, context_.fonts.semibold, text, kCentreX + ui::shake(deny_.value, clock_, 8.0f), kStatusY + dy, 30,
+                 (failed ? kDanger : kInk).with_alpha((0.72f + 0.28f * ready) * alpha), gfx::Align::center);
     }
 
+    // The waveform: what is filled is done.
     void draw_loader(gfx::DrawList &list, const Model &model) const
     {
-        const ui::Fonts &fonts = context_.fonts;
-        const float t = age_;
         const bool failed = model.connection == Connection::error;
+        const bool reduced = context_.settings.reduced_motion;
         const float shown = tween::clamp01(bar_.value);
-        const float ready = ready_ ? tween::cubic_out(ready_age_ / 0.4f) : 0.0f;
+        const float left = kCentreX - 0.5f * (kBarPitch * static_cast<float>(kBars - 1) + kBarW);
+        const float head = shown * static_cast<float>(kBars);
         const Color tone = failed ? kDanger : kGreen;
-        char text[32];
-
-        list.push_opacity(tween::stagger(t, 3, 0.08f, 0.6f));
-
-        // The error, in words: what happened and what to do.
-        if (failed)
+        const float rest = tween::lerp(0.16f, 1.0f, quiet_.value); // a failure lets the bars drop
+        // Done: they leap once, from the middle out, and settle into a line.
+        const float settle = ready_ ? tween::smoothstep((ready_age_ - 0.24f) / 0.5f) : 0.0f;
+        for (int i = 0; i < kBars; ++i)
         {
-            ui::paragraph(list, fonts.regular, model.message, kMargin + ui::shake(deny_.value, clock_, 8.0f),
-                          806, 28, 1100, 40, kInk.with_alpha(0.92f), 2);
+            const float at = static_cast<float>(i);
+            const float in = tween::back_out(tween::clamp01((age_ - 0.55f - 0.008f * at) / 0.45f));
+            const float away = std::fabs(at - 0.5f * static_cast<float>(kBars - 1));
+            float height = loudness(i);
+            if (!reduced)
+            {
+                height *= 0.80f + 0.20f * std::sin(clock_ * 3.1f + at * 0.55f) * std::sin(clock_ * 1.3f + at * 0.21f);
+                for (const float age : ripples_)
+                {
+                    const float front = away - age * 46.0f; // bars from the wave's crest
+                    height += 0.55f * std::exp(-front * front * 0.05f) * (1.0f - age / kRippleSeconds);
+                }
+                if (ready_)
+                {
+                    const float front = away - ready_age_ * 90.0f;
+                    height += 0.7f * std::exp(-front * front * 0.02f);
+                }
+            }
+            height = std::min(height, 1.45f) * rest * (1.0f - 0.92f * settle);
+            const float done = tween::clamp01(head - at);
+            const float near = failed ? 0.0f : std::exp(-(at - head) * (at - head) * 0.12f) * (ready_ ? 0.0f : 1.0f);
+            const float h = std::max(kBarW, kWaveH * (height + 0.16f * near) * std::max(0.0f, in));
+            const float x = left + kBarPitch * at;
+            const Rect bar{x, kWaveY - h * 0.5f, kBarW, h};
+            const float alpha = tween::clamp01(in * 2.0f);
+            list.rounded_rect(bar, kBarW * 0.5f, kInk.with_alpha(0.15f * alpha));
+            if (done > 0.0f)
+                list.gradient_rect(bar, kBarW * 0.5f, gfx::mix(tone, kInk, 0.35f + 0.5f * near).with_alpha(done * alpha),
+                                   gfx::mix(tone, kDeep, 0.15f).with_alpha(done * alpha));
+            if (near > 0.3f && done > 0.0f)
+                list.glow(bar, kBarW * 0.5f, 16, tone.with_alpha(0.22f * near * alpha));
         }
 
-        // Spinner: brighter and wider in a slow step; a check mark when done.
-        const float spin_x = kMargin + 11;
-        const float spin_y = 900;
-        const float busy = spinner_.value;
-        if (failed)
-        {
-            list.circle(spin_x, spin_y, 11, kDanger.with_alpha(0.25f));
-            list.line(spin_x - 5, spin_y - 5, spin_x + 5, spin_y + 5, 3, kDanger);
-            list.line(spin_x - 5, spin_y + 5, spin_x + 5, spin_y - 5, 3, kDanger);
-        }
-        else if (ready < 1.0f)
-        {
-            list.arc(spin_x, spin_y, 11, 3, 0.0f, kTau, kInk.with_alpha(0.14f * (1.0f - ready)));
-            list.arc(spin_x, spin_y, 11, 3, clock_ * 5.5f,
-                     1.3f + 1.5f * busy + 0.5f * std::sin(clock_ * 2.3f),
-                     gfx::mix(kInk, kGreen, busy).with_alpha((0.5f + 0.5f * busy) * (1.0f - ready)));
-        }
-        if (ready > 0.0f)
-            check_mark(list, spin_x, spin_y, 22.0f * tween::back_out(ready), 3.5f,
-                       kGreen.with_alpha(ready));
-
+        list.push_opacity(tween::stagger(age_, 7, 0.08f, 0.6f));
         if (stage_fade_.running)
         {
             const float f = stage_fade_.progress();
-            draw_stage(list, model, previous_step_, 1.0f - tween::smoothstep(f * 2.0f), -8.0f * f);
-            draw_stage(list, model, step_, tween::smoothstep(f), 8.0f * (1.0f - f));
+            // One after the other: two lines over each other cannot be read.
+            draw_status(list, model, said_before_, 1.0f - tween::smoothstep(f * 2.5f), 0.0f);
+            draw_status(list, model, said_, tween::smoothstep(f * 2.0f - 1.0f), 0.0f);
         }
         else
+            draw_status(list, model, said_, 1.0f, 0.0f);
+        // The error, in words: what happened and what to do.
+        if (failed)
         {
-            draw_stage(list, model, step_, 1.0f, 0.0f);
+            const std::vector<std::string> lines = context_.fonts.regular.font->wrap(model.message, 25, 1180);
+            for (std::size_t i = 0; i < std::min<std::size_t>(lines.size(), 2); ++i)
+                ui::text(list, context_.fonts.regular, lines[i], kCentreX, kStatusY + 42 + 34 * static_cast<float>(i), 25,
+                         kInk.with_alpha(0.78f), gfx::Align::center);
         }
-
-        const int percent = ready_ ? 100 : std::min(99, static_cast<int>(shown * 100.0f));
-        std::snprintf(text, sizeof(text), "%d%%", percent);
-        ui::text(list, fonts.mono, text, kRight + ui::shake(deny_.value, clock_, 8.0f, 10.0f), 908, 24,
-                 gfx::mix(kInk, tone, std::max(ready, deny_.value)), gfx::Align::right);
-
-        const Rect track{kMargin, kBarY, kRight - kMargin, kBarH};
-        const Rect fill{track.x, track.y, std::max(kBarH, track.w * shown), track.h};
-        list.rounded_rect(track, kBarH * 0.5f, kInk.with_alpha(0.16f));
-        list.glow(fill, kBarH * 0.5f, 14 + 22 * flash_.value,
-                  tone.with_alpha(0.22f + 0.5f * flash_.value));
-        list.gradient_rect_h(fill, kBarH * 0.5f, gfx::mix(tone, kDeep, 0.45f), tone);
-        if (!failed)
-        {
-            // A glint runs along the filled part, so the bar lives while a
-            // step takes its time.
-            const float glint = std::fmod(clock_, 1.8f) / 1.8f;
-            const float glint_x = fill.x - 200.0f + (fill.w + 200.0f) * glint;
-            list.push_clip(fill);
-            list.gradient_rect_h({glint_x, fill.y, 100, fill.h}, 0, Color::rgb(0xffffff, 0.0f),
-                                 Color::rgb(0xffffff, 0.65f));
-            list.gradient_rect_h({glint_x + 100, fill.y, 100, fill.h}, 0,
-                                 Color::rgb(0xffffff, 0.65f), Color::rgb(0xffffff, 0.0f));
-            list.pop_clip();
-        }
-        if (!ready_)
-            list.circle(fill.x + fill.w - 2, fill.y + fill.h * 0.5f, 6, gfx::mix(tone, kInk, 0.6f));
-        list.rounded_rect(track, kBarH * 0.5f, Color::rgb(0xffffff, 0.85f * flash_.value));
         list.pop_opacity();
-    }
-
-    void encode_qr(const std::string &link)
-    {
-        qr_link_ = link;
-        qr_.assign(qrcodegen_BUFFER_LEN_FOR_VERSION(kQrMaxVersion), 0);
-        std::vector<std::uint8_t> scratch(qr_.size());
-        if (link.empty() ||
-            !qrcodegen_encodeText(link.c_str(), scratch.data(), qr_.data(), qrcodegen_Ecc_MEDIUM,
-                                  qrcodegen_VERSION_MIN, kQrMaxVersion, qrcodegen_Mask_AUTO, true))
-            qr_.clear();
-    }
-
-    // Dark on white, centred in the square at x, y.
-    void draw_qr(gfx::DrawList &list, float x, float y) const
-    {
-        if (qr_.empty())
-            return;
-        const int size = qrcodegen_getSize(qr_.data());
-        const float module = std::floor(kQrSide / static_cast<float>(size + 2 * kQrQuiet));
-        const float side = module * static_cast<float>(size + 2 * kQrQuiet);
-        const float left = std::floor(x + (kQrSide - side) * 0.5f);
-        const float top = std::floor(y + (kQrSide - side) * 0.5f);
-        list.rounded_rect({left, top, side, side}, module, Color::rgb(0xffffff));
-        for (int row = 0; row < size; ++row)
-        {
-            for (int from = 0; from < size; ++from)
-            {
-                int to = from; // neighbours in a row as one bar: no seams
-                while (to < size && qrcodegen_getModule(qr_.data(), to, row))
-                    ++to;
-                if (to == from)
-                    continue;
-                list.rounded_rect({left + module * static_cast<float>(kQrQuiet + from),
-                                   top + module * static_cast<float>(kQrQuiet + row),
-                                   module * static_cast<float>(to - from), module},
-                                  0.0f, kNight);
-                from = to;
-            }
-        }
     }
 
     // Rings going out from a dot, then what is being waited for.
@@ -509,7 +559,7 @@ class Launch final : public Screen
 
     void draw_half(gfx::DrawList &list, const Rect &card, const char *title) const
     {
-        list.bordered_rect(card, 24, kInk.with_alpha(0.05f), 1.5f, kGreen.with_alpha(0.28f));
+        list.bordered_rect(card, 28, kInk.with_alpha(0.07f), 1.5f, kInk.with_alpha(0.12f));
         ui::text(list, context_.fonts.semibold, title, card.x + kPad, card.y + 58, 34, kInk);
     }
 
@@ -570,7 +620,7 @@ class Launch final : public Screen
             draw_waiting(list, x + 19, card.y + 130, "Getting your code");
             return;
         }
-        draw_qr(list, x, card.y + 90);
+        qr_.draw(list, x, card.y + 90, kQrSide);
         // Beside the QR code (or in its place, should it not fit one).
         const float tx = qr_.empty() ? x : x + kQrSide + 36;
         const float width = card.x + card.w - kPad * 0.5f - tx;
@@ -633,16 +683,21 @@ class Launch final : public Screen
     bool failed_ = false;
 
     int step_ = 0;
-    int previous_step_ = 0;
+    int said_ = 0, said_before_ = 0; // the steps whose words are shown
+    float said_age_ = 0.0f;
     float step_age_ = 0.0f;
     tween::Timer stage_fade_;
     tween::Spring bar_;
-    tween::Spring spinner_;
+    std::array<float, kRipples> ripples_{}; // their ages; kRippleSeconds: gone
+    tween::Spring lean_x_, lean_y_;         // the left stick
+    tween::Spring quiet_;                   // 0 when it failed: everything lies still
+    std::array<std::uint32_t, kOrbit> covers_{}; // Home's first ones...
+    std::array<float, kOrbit> orbit_{};          // ... and how far each has come in, 0..1
     tween::Spring pair_; // 1 while pairing: the steps replace the loader
     float pair_age_ = 0.0f;
-    std::string qr_link_;          // what qr_ encodes
-    std::vector<std::uint8_t> qr_; // empty: nothing to show
+    Qr qr_; // the link of the code to sign in with
     ui::Pulse flash_;
+    ui::Pulse tap_; // a button was pressed: the mark gives
     ui::Pulse deny_;
     bool ready_ = false;
     float ready_age_ = 0.0f;

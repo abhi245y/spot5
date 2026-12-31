@@ -41,6 +41,8 @@ class ShellSink : public AudioSink
 
     // The card's newest state (shell/README.md); sent when it differs from the last.
     void set_card(const std::string &json);
+    // Its second line, what comes next; "" for none. An older worker passes over it.
+    void set_queue(const std::string &json);
     bool take_command(std::string &command);
 
   private:
@@ -48,6 +50,7 @@ class ShellSink : public AudioSink
     void serve(int fd);
     void load_worker();
     bool send_frame(char type, const void *data, std::size_t length); // send_lock_ held
+    void set_line(char type, std::string &line, const std::string &json);
 
     int server_ = -1;
     std::thread thread_;
@@ -56,9 +59,9 @@ class ShellSink : public AudioSink
     std::atomic<bool> reload_{false};
     std::atomic<bool> may_load_{false};
 
-    std::mutex send_lock_; // whole frames only; also guards fd_ and card_
+    std::mutex send_lock_; // whole frames only; also guards fd_, card_ and queue_
     int fd_ = -1;
-    std::string card_;
+    std::string card_, queue_;
 
     std::mutex lock_;
     std::condition_variable room_;

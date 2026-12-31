@@ -16,8 +16,15 @@
 #include <cstdio>
 
 #include "../shell/src/link.hpp"
+#include "service/core_protocol.hpp"
+#include "service/log_share.hpp"
+#include "service/update_release.hpp"
 #include "platform/ps5/system.hpp"
 #include "service/elf_loader.hpp"
+
+// Four links, four ports.
+static_assert(shell_link::kPort != update::kPort && shell_link::kPort != logs::kPort &&
+              shell_link::kPort != core::kPort && update::kPort != logs::kPort && update::kPort != core::kPort);
 
 extern "C"
 {
@@ -195,6 +202,8 @@ void ShellSink::serve(int fd)
                     fd_ = fd;
                     if (!card_.empty())
                         send_frame('S', card_.data(), card_.size());
+                    if (!queue_.empty())
+                        send_frame('Q', queue_.data(), queue_.size());
                 }
                 std::scoped_lock guard(lock_);
                 connected_ = true;
@@ -276,11 +285,21 @@ void ShellSink::flush()
 
 void ShellSink::set_card(const std::string &json)
 {
+    set_line('S', card_, json);
+}
+
+void ShellSink::set_queue(const std::string &json)
+{
+    set_line('Q', queue_, json);
+}
+
+void ShellSink::set_line(char type, std::string &line, const std::string &json)
+{
     std::scoped_lock guard(send_lock_);
-    if (json == card_ || json.size() > shell_link::kMaxState)
+    if (json == line || json.size() > shell_link::kMaxState)
         return;
-    card_ = json;
-    send_frame('S', card_.data(), card_.size());
+    line = json;
+    send_frame(type, line.data(), line.size());
 }
 
 bool ShellSink::take_command(std::string &command)

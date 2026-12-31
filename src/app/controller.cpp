@@ -144,9 +144,13 @@ void Controller::apply(const screens::Settings &settings)
     service::Browser::allow_lyrics(settings.lyrics);
     std::scoped_lock guard(lock_);
     pending_settings_ = settings;
-    // The app must not take the old level back while this waits for a busy controller.
+    // The app must not take the old values back while this waits for a busy controller.
     if (status_.volume >= 0)
         status_.volume = settings.volume;
+    if (status_.quality >= 0)
+        status_.quality = settings.quality;
+    if (status_.repeat >= 0)
+        status_.repeat = settings.repeat;
 }
 
 void Controller::request(const screens::Request &request)
@@ -261,6 +265,7 @@ void Controller::handle_commands()
                 requests_.clear(); // asked for with that account
                 status_.username.clear();
                 status_.display_name.clear();
+                forget_profile();
                 status_.account_type.clear();
                 status_.lossless_capable = false;
                 status_.page = nullptr;
@@ -277,6 +282,7 @@ void Controller::handle_commands()
                 hui::sys::log("[APP] saved login forgotten");
             else
                 hui::sys::log("[APP] could not delete %s (nothing saved?)", paths::kCredentials.c_str());
+            keep_copies(); // the copy goes too
             service::CoreEngine::stop_running(); // it must not go on with that login
             pairing_.reset();
             code_.reset();
@@ -319,7 +325,13 @@ void Controller::handle_commands()
             }
             break;
         case Command::quit:
-            break; // the app quits itself
+        case Command::check_update:
+        case Command::download_update:
+        case Command::cancel_update:
+        case Command::install_update:
+        case Command::collect_logs:
+        case Command::stop_logs:
+            break; // the app does these itself
         }
     }
 }
@@ -415,6 +427,7 @@ void Controller::start_pairing()
         std::scoped_lock guard(lock_);
         status_.username.clear();
         status_.display_name.clear();
+        forget_profile();
         status_.sign_in = {};
     }
     profile_asked_ms_ = 0;
@@ -560,7 +573,10 @@ void Controller::start_session(std::shared_ptr<cspot::LoginBlob> login, std::uin
         std::scoped_lock guard(lock_);
         const std::string next_user = session_->engine().username();
         if (status_.username != next_user)
+        {
             status_.display_name.clear();
+            forget_profile();
+        }
         status_.username = next_user;
         status_.account_type = account;
         status_.lossless_capable = lossless;
@@ -572,6 +588,14 @@ void Controller::start_session(std::shared_ptr<cspot::LoginBlob> login, std::uin
             settings_.quality = clamped;
             session_->engine().set_quality(settings_.quality);
         }
+    }
+    if (profile_fetching_) // its answer went with the old session
+    {
+        profile_fetching_ = false;
+        profile_.loading = false;
+        profile_.failed = true;
+        profile_page_ms_ = 0; // asked for again at once
+        publish_profile();
     }
     session_since_ms_ = now_ms();
     home_asked_ms_ = 0; // a new session checks Home's age at once
@@ -593,6 +617,7 @@ void Controller::step_ready()
         {
             status_.username = name;
             status_.display_name.clear();
+            forget_profile();
             profile_asked_ms_ = 0;
             profile_tries_ = 0;
         }
@@ -670,6 +695,61 @@ void Controller::step_reconnecting()
     }
 }
 
+void Controller::adopt_profile(service::ProfileNews news)
+{
+    if (news.username != status().username)
+        return; // asked for with another account
+    screens::Profile &got = news.parts;
+    if (!got.image.empty())
+        profile_.image = std::move(got.image);
+    if (got.followers >= 0)
+        profile_.followers = got.followers;
+    if (got.following >= 0)
+        profile_.following = got.following;
+    if (got.playlists >= 0)
+        profile_.playlists = got.playlists;
+    if (news.page)
+    {
+        // A part that did not come keeps what it had.
+        if (news.view)
+        {
+            profile_.public_playlists = std::move(got.public_playlists);
+            profile_.recent = std::move(got.recent);
+        }
+        if (news.top & 1)
+            profile_.top_artists = std::move(got.top_artists);
+        if (news.top & 2)
+            profile_.top_songs = std::move(got.top_songs);
+        profile_.failed = !news.view || news.top != 3;
+        profile_.loading = false;
+        profile_fetching_ = false;
+    }
+    if (!got.name.empty())
+    {
+        std::scoped_lock guard(lock_);
+        status_.display_name = std::move(got.name);
+    }
+    publish_profile();
+}
+
+void Controller::publish_profile()
+{
+    const Status now = status();
+    auto page = std::make_shared<screens::Profile>(profile_);
+    page->name = now.display_name;
+    page->recent = service::library::recent_cards(now.home.get(), now.library.get(), profile_.recent);
+    std::scoped_lock guard(lock_);
+    status_.profile = std::move(page);
+}
+
+void Controller::forget_profile()
+{
+    status_.profile = nullptr;
+    profile_ = {};
+    profile_page_ms_ = 0;
+    profile_fetching_ = false;
+}
+
 void Controller::step_browser()
 {
     service::Browser &browser = session_->browser();
@@ -696,12 +776,8 @@ void Controller::step_browser()
 
     if (std::string notice = browser.take_notice(); !notice.empty())
         set_notice(notice);
-    if (std::optional<service::ProfileName> profile = browser.take_display_name())
-    {
-        std::scoped_lock guard(lock_);
-        if (profile->username == status_.username)
-            status_.display_name = std::move(profile->display_name);
-    }
+    for (service::ProfileNews &news : browser.take_profile())
+        adopt_profile(std::move(news));
     if (auto library = browser.take_library())
     {
         std::scoped_lock guard(lock_);
@@ -1012,6 +1088,24 @@ void Controller::handle_request(const screens::Request &request)
         set_recent_searches(std::move(recent));
         break;
     }
+    case Kind::profile:
+    {
+        const std::string user = status().username;
+        if (user.empty())
+            break;
+        // The page offers another try when nothing came.
+        const std::int64_t gap = profile_.top_songs.empty() && profile_.top_artists.empty() ? 15 * 1000 : kRetryGapMs;
+        if (!profile_fetching_ && (profile_page_ms_ == 0 || now_ms() - profile_page_ms_ > gap))
+        {
+            profile_fetching_ = true;
+            profile_page_ms_ = now_ms();
+            profile_.loading = true; // what came last time stays on the page
+            browser.profile_page(user);
+        }
+        if (status().profile)
+            publish_profile(); // and what was played since
+        break;
+    }
     case Kind::clear_searches:
         set_recent_searches({});
         break;
@@ -1056,7 +1150,10 @@ int Controller::row_now(int index, const std::string &uri)
 void Controller::set_recent_searches(std::vector<std::string> recent)
 {
     if (recent.empty())
+    {
         std::remove(paths::kSearches.c_str());
+        keep_copies();
+    }
     else if (!write_file(paths::kSearches, service::library::recents_to_json(recent)))
         hui::sys::log("[APP] note: could not save %s", paths::kSearches.c_str());
     std::scoped_lock guard(lock_);
@@ -1091,6 +1188,8 @@ void Controller::step_queue()
     queue_context_ = std::move(context);
     if (queue_from_.empty()) // kept: the page it was started from may be gone later
         queue_from_ = title_of(queue_context_);
+    if (!queue_from_.empty()) // the Control Center card names the list too
+        session_->engine().set_list_name(queue_context_, queue_from_);
     queue_index_ = index;
     queue_uris_ = std::move(uris);
     queue_dirty_ = false;
@@ -1268,6 +1367,8 @@ void Controller::publish_now_playing()
                       now.title.c_str());
     status_.now_playing = now;
     status_.volume = pending_settings_ ? pending_settings_->volume : session_->engine().volume();
+    status_.quality = pending_settings_ ? pending_settings_->quality : session_->engine().quality();
+    status_.repeat = pending_settings_ ? static_cast<int>(pending_settings_->repeat) : session_->engine().repeat();
     // A notice that stays is about playback having stopped.
     if (status_.notice_stays && !now.paused)
     {

@@ -328,10 +328,20 @@ uint64_t MercurySession::executeSubscription(RequestType method,
                                              const std::string& uri,
                                              ResponseCallback callback,
                                              ResponseCallback subscription,
-                                             DataParts& payload) {
+                                             DataParts& payload, bool wait) {
 
   // make sure we are not reconnecting or stopped
-  std::scoped_lock lock(connectingMutex);
+  std::unique_lock lock(connectingMutex, std::defer_lock);
+  // spot5: without `wait` nothing is sent while the connection is lost
+  if (wait) {
+    lock.lock();
+  } else {
+    while (!lock.try_lock()) {
+      if (!connected || !isRunning) return 0;
+      BELL_SLEEP_MS(5);
+    }
+    if (!connected) return 0;
+  }
   if (!isRunning) return 0;
 
   CSPOT_LOG(debug, "Executing Mercury Request, type %s",

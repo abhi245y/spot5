@@ -18,12 +18,14 @@
 #include <span>
 #include <string>
 #include <vector>
+#include <type_traits>
 
 #include "BellLogger.h"
 #include "nlohmann/json.hpp"
 #include "pplay/playplay_derive.h"
 #include "X509Bundle.h"
 #include "app/config.hpp"
+#include "build_id.h"
 #include "app/controller.hpp"
 #include "core/input.hpp"
 #include "core/save_file.hpp"
@@ -38,6 +40,7 @@
 #include "service/core_engine.hpp"
 #include "service/cover.hpp"
 #include "service/home.hpp"
+#include "service/updater.hpp"
 #include "third_party/stb/stb_image.h"
 #include "ui/fonts.hpp"
 
@@ -208,15 +211,18 @@ std::string local_address()
 #define SPT_STRING2(x) #x
 #define SPT_STRING(x) SPT_STRING2(x)
 
+// "01.001.000" shows as "1.1.0", the release tag's version.
+std::string app_version()
+{
+    auto param = nlohmann::json::parse(read_file("/app0/sce_sys/param.json"), nullptr, false);
+    return param.is_discarded() ? std::string()
+                                : update::version_of_content(param.value("contentVersion", std::string()));
+}
+
 screens::About about_facts()
 {
     screens::About about;
-    auto param = nlohmann::json::parse(read_file("/app0/sce_sys/param.json"), nullptr, false);
-    // "01.001.000" shows as "1.1.0", the release tag's version.
-    int major = 0, minor = 0, patch = 0;
-    if (!param.is_discarded() &&
-        std::sscanf(param.value("contentVersion", std::string()).c_str(), "%d.%d.%d", &major, &minor, &patch) == 3)
-        about.version = std::to_string(major) + "." + std::to_string(minor) + "." + std::to_string(patch);
+    about.version = app_version();
 #ifdef CSPOT_REV
     // Built in as branch_commit (the build's defines allow no other characters).
     about.engine = SPT_STRING(CSPOT_REV);
@@ -225,6 +231,22 @@ screens::About about_facts()
 #endif
     about.address = local_address();
     return about;
+}
+
+// What system.txt in the logs says about this Spot5.
+std::string log_facts(const screens::About &about, const screens::Settings &s, const screens::Model &model)
+{
+    const auto on = [](bool value) { return value ? "on" : "off"; };
+    char text[1024];
+    std::snprintf(text, sizeof text,
+                  "Spot5 %s, build %s, engine %s\nPlan: %s, lossless %s\nConnection state: %d\nQuality %d, volume %d, phone volume %s, "
+                  "background play %s, Control Center card %s\nLyrics %s, Canvas %s, reduced motion %s, resolution %d, "
+                  "updates %d, song note %s\nOpened %d times\n",
+                  about.version.c_str(), SPOT5_BUILD_ID, about.engine.c_str(),
+                  model.account_type.empty() ? "not signed in" : model.account_type.c_str(), on(model.lossless_capable),
+                  static_cast<int>(model.connection), s.quality, s.volume, on(s.phone_volume), on(s.background), on(s.card),
+                  on(s.lyrics), on(s.canvas), on(s.reduced_motion), s.resolution, s.updates, on(s.share), s.starts);
+    return text;
 }
 
 // What the screens show, from the controller's status.
@@ -248,6 +270,7 @@ screens::Model model_from(const Status &status)
     model.library_loading = status.library_loading;
     model.library_failed = status.library_failed;
     model.artist = status.artist;
+    model.profile = status.profile;
     model.queue = status.queue;
     model.lyrics = status.lyrics;
     model.canvas = status.canvas;
@@ -493,13 +516,23 @@ class CardArt
 void App::run()
 {
     sys::log("[APP] start");
+    if (service::Updater::must_close())
+    {
+        sys::log("[APP] an update is being put in: closing");
+        sys::quit();
+    }
     bell::setDefaultLogger();
 
     const std::string detected_name = console_system_name();
     const std::string default_device = detected_name.empty() ? "PS5" : detected_name;
     // The display opens at the saved resolution, falling back to 1080p
     // (everything is drawn at the physical size, so 4K is natively sharp).
+    restore_copies(); // an app store replaced the folder
     screens::Settings settings = load_settings(paths::kSettings, default_device);
+    // Before anything that can stop the app: an update cut half way is finished from here.
+    static service::Updater updater;
+    updater.set(settings.updates);
+    updater.start(app_version());
     static constexpr int kModes[3][2] = {{1920, 1080}, {2560, 1440}, {3840, 2160}};
     const int *mode = kModes[std::clamp(settings.resolution, 0, 2)];
     ps5::Display display;
@@ -617,7 +650,8 @@ void App::run()
         stbi_image_free(px);
     }
     const screens::About about = about_facts();
-    std::int64_t save_at = 0; // when to write settings.json; 0: nothing pending
+    settings.starts = std::min(settings.starts + 1, 99);
+    std::int64_t save_at = sys::monotonic_us(); // when to write settings.json; 0: nothing pending
     screens::Shell shell(context);
     PadSample samples[64];
     std::int64_t last = sys::monotonic_us();
@@ -650,6 +684,10 @@ void App::run()
         screens::Model model = model_from(controller.status());
         model.device_name = settings.device_name;
         model.about = about;
+        model.update = updater.status();
+        model.logs = updater.logs();
+        if (model.connection == screens::Connection::ready || model.connection == screens::Connection::pairing)
+            updater.app_ready();
         if (model.has_track)
             covers.apply(model.track, [&card_art](const std::string &url) {
                 return url.empty() ? screens::Art{} : card_art.get(url);
@@ -685,8 +723,20 @@ void App::run()
         shell.update(model, input, dt, feedback, commands);
         for (screens::Command command : commands)
         {
-            if (command == screens::Command::quit)
+            // An update is put in by the core once the app is gone.
+            if (command == screens::Command::quit ||
+                (command == screens::Command::install_update && model.update.state == screens::Update::State::ready))
+            {
+                if (save_at != 0 || context.settings_changed)
+                    save_settings(settings);
                 quit(display);
+            }
+            if (command == screens::Command::check_update || command == screens::Command::download_update ||
+                command == screens::Command::cancel_update || command == screens::Command::stop_logs)
+                updater.send(command);
+            if (command == screens::Command::collect_logs)
+                updater.collect_logs(log_facts(about, settings, model), {model.username, model.display_name,
+                                                                         settings.device_name, default_device});
             if (command == screens::Command::clear_cache)
             {
                 card_art.clear();
@@ -700,18 +750,34 @@ void App::run()
         {
             context.settings_changed = false;
             controller.apply(settings);
+            updater.set(settings.updates);
             save_at = now + 750000;
         }
         // After the settings: a request can depend on them (lyrics).
         for (const screens::Request &request : context.requests)
             controller.request(request);
         context.requests.clear();
-        // Volume changed in the Control Center; not while it is being changed here.
-        if (const int volume = controller.status().volume; save_at == 0 && volume >= 0 && volume != settings.volume)
+        // Volume, quality and repeat changed in the Control Center; not while one is being
+        // changed here.
+        if (save_at == 0)
         {
-            settings.volume = volume;
-            controller.apply(settings);
-            save_at = now + 750000;
+            const auto &st = controller.status();
+            bool news = false;
+            const auto take = [&news](int from, auto &setting) {
+                if (from >= 0 && from != static_cast<int>(setting))
+                {
+                    setting = static_cast<std::remove_reference_t<decltype(setting)>>(from);
+                    news = true;
+                }
+            };
+            take(st.volume, settings.volume);
+            take(st.quality, settings.quality);
+            take(st.repeat, settings.repeat);
+            if (news)
+            {
+                controller.apply(settings);
+                save_at = now + 750000;
+            }
         }
         // spot5: a quality saved above what the plan allows is clamped in the
         // controller; mirror the clamp into the file so an unrelated save

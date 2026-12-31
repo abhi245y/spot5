@@ -66,7 +66,8 @@ struct Status
     bool lossless_capable = false; // true when Spotify's product info allows lossless
     screens::SignIn sign_in; // while Pairing
     NowPlaying now_playing;
-    int volume = -1; // changed in the Control Center (Background play); -1: unknown
+    // Changed in the Control Center (Background play); -1: unknown. quality 0..3, repeat 0 or 1.
+    int volume = -1, quality = -1, repeat = -1;
     std::shared_ptr<const screens::HomePage> home; // kept across reconnects
     std::shared_ptr<const screens::PlaylistPage> page;
     std::shared_ptr<const screens::Queue> queue;
@@ -77,6 +78,7 @@ struct Status
     bool library_failed = false; // the last try brought nothing
     std::shared_ptr<const screens::ArtistPage> artist;
     std::shared_ptr<const screens::SearchPage> search;
+    std::shared_ptr<const screens::Profile> profile; // null until something arrived
     std::vector<std::string> recent_searches;
     bool home_loading = false;
     int artwork_done = 0; // reported by the app while Step::artwork
@@ -137,6 +139,10 @@ class Controller
     void step_queue();
     void refresh_home(const char *why);
     void set_notice(const std::string &text, bool stays = false);
+    // The user's page (controller thread).
+    void adopt_profile(service::ProfileNews news);
+    void publish_profile();
+    void forget_profile(); // another account, or none; lock_ held
     // Says why tracks fail or there is no sound.
     void report_playback();
     // The busy pill: what is under way, and what ends it.
@@ -166,6 +172,9 @@ class Controller
     std::int64_t library_asked_ms_ = 0; // last library request, to keep calls rare
     std::int64_t profile_asked_ms_ = 0; // last display-name request
     int profile_tries_ = 0;             // capped per session so we never burst
+    screens::Profile profile_;          // what came so far for the user's page
+    std::int64_t profile_page_ms_ = 0;  // when the page's parts were last asked for
+    bool profile_fetching_ = false;     // ... and no answer yet
     std::string artist_uri_;            // the artist page asked for last
     std::string search_query_;          // the search asked for last
     // Recent searches, changed and saved (controller thread).

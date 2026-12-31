@@ -6,12 +6,17 @@
 #include <algorithm>
 #include <ctime>
 #include <exception>
+#include <map>
+#include <mutex>
+#include <random>
 
 #include "CSpotContext.h"
 #include "LoginBlob.h"
 #include "MercurySession.h"
 #include "SpircHandler.h"
 #include "TrackQueue.h"
+#include "TrackReference.h"
+#include "Utils.h"
 #include "platform/ps5/system.hpp"
 
 namespace service
@@ -61,7 +66,23 @@ AudioFormat audio_format_for(int quality)
     }
 }
 
+// The songs after the playing one in a new order: by chance, or as `list` had them.
+void reorder(std::vector<std::string> &songs, bool shuffle, const std::vector<std::string> &list)
+{
+    std::erase(songs, "");
+    if (!shuffle)
+        return restore_order(songs, list);
+    static std::minstd_rand random(static_cast<std::uint32_t>(hui::sys::monotonic_us()));
+    std::shuffle(songs.begin(), songs.end(), random);
+}
+
 } // namespace
+
+struct LocalEngine::Names
+{
+    std::mutex lock; // answers come in pump(), but a lost connection fails them elsewhere
+    std::map<std::string, SongName> known;
+};
 
 std::unique_ptr<LocalEngine> LocalEngine::start(const EngineConfig &config,
                                                 std::shared_ptr<cspot::LoginBlob> login,
@@ -163,6 +184,9 @@ void LocalEngine::pump(int wait_ms)
     state.load = tracks->loads(state.size, state.index);
     if (!loop_.knows(state)) // before anything is trimmed
     {
+        shuffle_ = false; // a phone's list, in its own order
+        if (handler_->contextUri() != rest_context_)
+            rest_.clear(); // what was to come belongs to the list before
         int index = 0;
         std::vector<std::string> uris = queue(index);
         std::erase(uris, "");
@@ -181,6 +205,8 @@ void LocalEngine::pump(int wait_ms)
     if (repeat_ && rest_.empty() && loop_.due(state))
     {
         rest_ = loop_.tracks();
+        if (shuffle_)
+            reorder(rest_, true, {});
         again_load_ = state.load;
         rest_context_ = handler_->contextUri();
         hui::sys::log("[APP] repeat: the list comes again");
@@ -205,6 +231,97 @@ void LocalEngine::pump(int wait_ms)
     handler_->appendToContext({rest_.begin(), end});
     rest_.erase(rest_.begin(), end);
     hui::sys::log("[APP] queued more tracks, %zu still to come", rest_.size());
+}
+
+// Only what follows the playing song moves, with cspot's own way to shorten and extend a list;
+// a song it decodes already stays where it is.
+void LocalEngine::set_shuffle(bool on)
+{
+    if (on == shuffle_)
+        return;
+    shuffle_ = on;
+    int index = -1;
+    const std::vector<std::string> before = queue(index);
+    if (index < 0)
+        return;
+    handler_->cutContext(static_cast<std::size_t>(index) + 1);
+    int same = 0;
+    const std::size_t kept = std::min(queue(same).size(), before.size());
+    // A repeat that is in the queue already stays behind what is left of the first time.
+    const std::size_t again = loop_.again();
+    const std::size_t split = again > kept && again < before.size() ? again : before.size();
+    std::vector<std::string> left(before.begin() + static_cast<std::ptrdiff_t>(kept),
+                                  before.begin() + static_cast<std::ptrdiff_t>(split));
+    std::vector<std::string> later(before.begin() + static_cast<std::ptrdiff_t>(split), before.end());
+    std::vector<std::string> &last = split < before.size() ? later : left;
+    last.insert(last.end(), rest_.begin(), rest_.end());
+    reorder(left, on, loop_.tracks());
+    reorder(later, on, loop_.tracks());
+    left.insert(left.end(), later.begin(), later.end());
+
+    const auto end = left.begin() + static_cast<std::ptrdiff_t>(std::min(left.size(), kQueueWindow));
+    if (end != left.begin())
+        handler_->appendToContext({left.begin(), end});
+    rest_.assign(end, left.end());
+    rest_context_ = handler_->contextUri();
+}
+
+LocalEngine::SongName LocalEngine::song_name(const std::string &uri)
+{
+    if (!names_)
+        names_ = std::make_shared<Names>();
+    {
+        std::scoped_lock lock(names_->lock);
+        if (const auto found = names_->known.find(uri); found != names_->known.end())
+            return found->second;
+        if (!ctx_->session->isConnected()) // a request would wait here until it is
+            return {};
+        if (names_->known.size() > 200)
+            names_->known.clear();
+        names_->known[uri] = {};
+    }
+    cspot::TrackReference track;
+    track.uri = uri;
+    track.decodeURI();
+    const bool episode = track.type == cspot::TrackReference::Type::EPISODE;
+    // What cspot asks for each song it loads.
+    cspot::MercurySession::DataParts none;
+    const std::uint64_t asked = ctx_->session->executeSubscription(
+        cspot::MercurySession::RequestType::GET,
+        std::string("hm://metadata/3/") + (episode ? "episode/" : "track/") + bytesToHexString(track.gid),
+        [weak = std::weak_ptr<Names>(names_), uri, episode](cspot::MercurySession::Response &answer) {
+            const auto names = weak.lock();
+            if (!names)
+                return;
+            std::scoped_lock lock(names->lock);
+            if (answer.fail) // the connection went: ask again later
+                names->known.erase(uri);
+            if (answer.fail || answer.parts.empty() || answer.parts[0].empty())
+                return;
+            cspot::TrackInfo info;
+            if (episode)
+            {
+                Episode data = Episode_init_zero;
+                pbDecode(data, Episode_fields, answer.parts[0]);
+                info.loadPbEpisode(&data, {});
+                pb_release(Episode_fields, &data);
+            }
+            else
+            {
+                Track data = Track_init_zero;
+                pbDecode(data, Track_fields, answer.parts[0]);
+                info.loadPbTrack(&data, {});
+                pb_release(Track_fields, &data);
+            }
+            names->known[uri] = {info.name, info.artist};
+        },
+        nullptr, none, false);
+    if (asked == 0) // the connection went just now: nothing was sent
+    {
+        std::scoped_lock lock(names_->lock);
+        names_->known.erase(uri);
+    }
+    return {};
 }
 
 void LocalEngine::set_quality(int quality)
@@ -271,6 +388,7 @@ bool LocalEngine::play(const PlayList &list, std::size_t start)
     rest_.assign(end, list.tracks.end());
     rest_context_ = list.context_uri;
     again_load_ = 0;
+    shuffle_ = false;
     const bool loaded = handler_->loadContext(list.context_uri, {begin, end},
                                               static_cast<std::uint32_t>(std::min<std::size_t>(start, 20)), list.shuffle);
     ListLoop::Queue state;
