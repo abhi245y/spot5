@@ -55,6 +55,7 @@
 #include "Utils.h"
 #include "X509Bundle.h"
 #include "ConstantParameters.h"
+#include "dr_flac.h"  // spot5: the lossless proof decodes with it
 #include "pb_decode.h"
 #include "protobuf/storage_resolve.pb.h"
 
@@ -176,6 +177,7 @@ int main(int argc, char** argv) {
   bool adMode = false;
   bool audioFilesMode = false;
   bool flacProof = false;
+  bool losslessProof = false;
   int formatOverride = -1;
   std::string outPath;
   std::vector<std::string> positional;
@@ -192,6 +194,9 @@ int main(int argc, char** argv) {
       audioFilesMode = true;
     } else if (std::string(argv[i]) == "--flac-proof") {
       flacProof = true;
+    } else if (std::string(argv[i]) == "--lossless-proof") {
+      losslessProof = true;
+      audioFilesMode = true;
     } else if (std::string(argv[i]) == "--out" && i + 1 < argc) {
       outPath = argv[++i];
     } else if (std::string(argv[i]) == "--format" && i + 1 < argc) {
@@ -528,13 +533,14 @@ int main(int argc, char** argv) {
           }
           if (type == 0 && len >= 18) {  // STREAMINFO
             // min/max blocksize (2+2), min/max framesize (3+3), then the
-            // 20+3+5-bit rate/channels/depth field.
+            // 20+3+5-bit rate/channels/depth field. RFC 9639 stores the
+            // channel and bit counts minus one.
             const uint8_t* si = blocks + pos + 4;
             const unsigned rate = (static_cast<unsigned>(si[10]) << 12) |
                                  (static_cast<unsigned>(si[11]) << 4) |
                                  (si[12] >> 4);
             const int channels = ((si[12] >> 1) & 7) + 1;
-            const int depth = ((si[12] & 1) << 4) | (si[13] >> 4);
+            const int depth = (((si[12] & 1) << 4) | (si[13] >> 4)) + 1;
             std::printf("== flac-proof: STREAMINFO rate=%u Hz channels=%d "
                         "depth=%d bit, blocks so far=%d ==\n",
                         rate, channels, depth, blockCount);
@@ -578,6 +584,164 @@ int main(int argc, char** argv) {
                       outPath.c_str());
         }
         return 0;
+      }
+
+      // --lossless-proof: decode the first seconds of the FLAC through the
+      // real path - offers -> license -> storage-resolve -> CDNAudioFile +
+      // cipher -> dr_flac - and report what came out. The audio half of the
+      // proof; --flac-proof is the layout half.
+      if (losslessProof) {
+        const cspot::AudioFilesFetcher::Offer* flacOffer = nullptr;
+        for (const auto& offer : res.offers) {
+          if (offer.format != 22 && offer.format != 16)
+            continue;
+          if (!flacOffer || offer.format > flacOffer->format)
+            flacOffer = &offer;
+        }
+        if (!flacOffer || flacOffer->fileId.size() != 20) {
+          std::printf("== lossless-proof: no FLAC offer ==\n");
+          return 3;
+        }
+        cspot::PlayPlayKeyFetcher pplayFetcher(ctx);
+        auto cipher = pplayFetcher.fetchCipher(
+            flacOffer->fileId, keys.getAccessKey(), keys.getClientToken(),
+            []() { return true; });
+        if (!cipher) {
+          std::printf("== lossless-proof: license refused ==\n");
+          return 3;
+        }
+        std::vector<std::string> cdnUrls;
+        {
+          bell::HTTPClient::Headers sh = {
+              {"Authorization", "Bearer " + keys.getAccessKey()},
+              {"User-Agent", cspot::userAgent},
+              {"App-Platform", "Linux"},
+              {"Spotify-App-Version", std::to_string(cspot::appVersionCode)}};
+          const std::string ct = keys.getClientToken();
+          if (!ct.empty())
+            sh.push_back({"Client-Token", ct});
+          auto sr = bell::HTTPClient::get(
+              "https://spclient.wg.spotify.com/storage-resolve/v2/files/"
+              "audio/interactive/" +
+                  std::to_string(flacOffer->format) + "/" +
+                  bytesToHexString(flacOffer->fileId),
+              sh);
+          if (sr->statusCode() == 200) {
+            std::vector<uint8_t> body = sr->bytes();
+            StorageResolveResponse response = StorageResolveResponse_init_zero;
+            struct ResponseGuard {
+              StorageResolveResponse& msg;
+              ~ResponseGuard() { pb_release(StorageResolveResponse_fields, &msg); }
+            } responseGuard{response};
+            pb_istream_t stream =
+                pb_istream_from_buffer(body.data(), body.size());
+            if (pb_decode(&stream, StorageResolveResponse_fields, &response) &&
+                response.result == StorageResolveResponse_Result_CDN) {
+              for (pb_size_t i = 0; i < response.cdnurl_count &&
+                                     cdnUrls.size() < 8;
+                   i++) {
+                if (response.cdnurl[i] != nullptr &&
+                    cspot::AdFetch::isSafeHttpsUrl(response.cdnurl[i]))
+                  cdnUrls.emplace_back(response.cdnurl[i]);
+              }
+            }
+          }
+        }
+        if (cdnUrls.empty()) {
+          std::printf("== lossless-proof: no cdn urls ==\n");
+          return 3;
+        }
+
+        cspot::CDNAudioFile audio(cdnUrls, {}, std::move(cipher));
+        audio.openStream();
+
+        // dr_flac over the CDN stream, the way TrackPlayer runs it.
+        struct StreamCtx {
+          cspot::CDNAudioFile* audio = nullptr;
+        };
+        StreamCtx streamCtx{&audio};
+        auto onRead = [](void* userData, void* pBufferOut,
+                        size_t bytesToRead) -> size_t {
+          auto* c = static_cast<StreamCtx*>(userData);
+          size_t total = 0;
+          while (total < bytesToRead) {
+            const size_t n = c->audio->readBytes(
+                static_cast<uint8_t*>(pBufferOut) + total, bytesToRead - total);
+            if (n == 0)
+              break;
+            total += n;
+          }
+          return total;
+        };
+        auto onSeek = [](void* userData, int offset,
+                        drflac_seek_origin origin) -> drflac_bool32 {
+          auto* c = static_cast<StreamCtx*>(userData);
+          cspot::CDNAudioFile* a = c->audio;
+          if (a->failed())
+            return DRFLAC_FALSE;
+          const int64_t size = static_cast<int64_t>(a->getSize());
+          int64_t target = 0;
+          switch (origin) {
+            case DRFLAC_SEEK_SET:
+              target = offset;
+              break;
+            case DRFLAC_SEEK_CUR:
+              target = static_cast<int64_t>(a->getPosition()) + offset;
+              break;
+            case DRFLAC_SEEK_END:
+              target = size + offset;
+              break;
+            default:
+              return DRFLAC_FALSE;
+          }
+          if (target < 0 || target > size)
+            return DRFLAC_FALSE;
+          a->seek(static_cast<size_t>(target));
+          return DRFLAC_TRUE;
+        };
+        auto onTell = [](void* userData, drflac_int64* cursor) -> drflac_bool32 {
+          auto* c = static_cast<StreamCtx*>(userData);
+          *cursor = static_cast<drflac_int64>(c->audio->getPosition());
+          return DRFLAC_TRUE;
+        };
+        drflac* flac =
+            drflac_open(onRead, onSeek, onTell, &streamCtx, nullptr);
+        if (flac == nullptr) {
+          std::printf("== lossless-proof: dr_flac could not open the stream ==\n");
+          return 3;
+        }
+        std::printf(
+            "== lossless-proof: %u Hz, %u ch, %d bit, %llu frames ==\n",
+            flac->sampleRate, flac->channels, flac->bitsPerSample,
+            static_cast<unsigned long long>(flac->totalPCMFrameCount));
+        bool ok = flac->sampleRate == 44100 && flac->channels == 2;
+
+        // Decode ~10 seconds and watch the samples.
+        const drflac_uint64 wantFrames = 44100ULL * 10;
+        std::vector<drflac_int16> pcm(4096 * 2);
+        drflac_uint64 frames = 0;
+        long peak = 0;
+        while (frames < wantFrames) {
+          const drflac_uint64 got =
+              drflac_read_pcm_frames_s16(flac, 4096, pcm.data());
+          if (got == 0)
+            break;
+          for (drflac_uint64 i = 0; i < got * 2; i++) {
+            const long v =
+                pcm[i] < 0 ? -static_cast<long>(pcm[i]) : pcm[i];
+            if (v > peak)
+              peak = v;
+          }
+          frames += got;
+        }
+        std::printf("== lossless-proof: decoded %llu frames (%.1f s), "
+                    "peak %ld ==\n",
+                    static_cast<unsigned long long>(frames),
+                    static_cast<double>(frames) / 44100.0, peak);
+        drflac_close(flac);
+        ok = ok && frames >= wantFrames * 9 / 10 && peak > 0;
+        std::printf("== lossless-proof: %s ==\n", ok ? "PASS" : "FAIL");
+        return ok ? 0 : 3;
       }
       return 0;
     }

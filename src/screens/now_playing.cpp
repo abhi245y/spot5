@@ -118,6 +118,7 @@ struct Shown
     std::string title, artist, album;
     style::AlbumPalette palette;
     std::uint32_t art = 0; // the real cover once loaded
+    bool lossless = false; // playing a FLAC stream (the cover's chip)
 };
 
 class NowPlaying final : public Screen
@@ -161,7 +162,7 @@ class NowPlaying final : public Screen
             current_ = {model.track.title, model.track.artist, model.track.album,
                         model.track.has_palette ? model.track.palette
                                                 : style::album_palette(model.track.album),
-                        model.track.art};
+                        model.track.art, model.track.lossless};
             apply_palette(previous_.title.empty() && !swap_.running);
             // The cover may already be here (the track started while another
             // screen was showing): then it is simply visible.
@@ -787,6 +788,26 @@ class NowPlaying final : public Screen
                       r.w * 0.86f, size * 1.15f, kWhite.with_alpha(tint.a), 2);
     }
 
+    // spot5: the LOSSLESS chip on a lossless track's cover - part of the cover,
+    // so the track-change swap carries it like the art does.
+    void draw_lossless_chip(gfx::DrawList &list, const Rect &r) const
+    {
+        const ui::Fonts &fonts = context_.fonts;
+        const std::string label = ui::upper("lossless");
+        constexpr float kSize = 19.0f;
+        constexpr float kTracking = 2.2f;
+        const float textW = fonts.semibold.measure(label, kSize, kTracking);
+        constexpr float kPadX = 15.0f;
+        constexpr float kH = 36.0f;
+        const float w = textW + 2.0f * kPadX;
+        constexpr float kInset = 24.0f;
+        const Rect chip{r.x + r.w - w - kInset, r.y + kInset, w, kH};
+        list.bordered_rect(chip, kH * 0.5f, kNight.with_alpha(0.55f), 1.0f,
+                          kWhite.with_alpha(0.30f));
+        ui::text(list, fonts.semibold, label, chip.cx(), chip.cy() + 7.0f, kSize,
+                 kWhite.with_alpha(0.92f), gfx::Align::center, kTracking);
+    }
+
     void draw_cover(gfx::DrawList &list, const Rect &art, const Shown &track, float alpha,
                     float dx, float live) const
     {
@@ -803,11 +824,14 @@ class NowPlaying final : public Screen
         if (real > 0.01f)
             list.image(track.art, r, gfx::kFullUv, tint.with_alpha(real), kArtRadius);
         list.bordered_rect(r, kArtRadius, kClear, 2, kWhite.with_alpha(0.16f));
+        if (track.lossless)
+            draw_lossless_chip(list, r);
         list.pop_opacity();
     }
 
     // As high as the cover and upright: in the middle, or over the title's left edge beside a side view.
-    void draw_canvas(gfx::DrawList &list, const Rect &art, float alpha, float live) const
+    void draw_canvas(gfx::DrawList &list, const Rect &art, float alpha, float live,
+                     bool lossless) const
     {
         if (alpha <= 0.01f || !clip_.texture)
             return;
@@ -818,6 +842,10 @@ class NowPlaying final : public Screen
         list.shadow({r.x, r.y + 28, r.w, r.h}, kArtRadius, 50, Color::rgb(0x000000, 0.5f));
         list.image(clip_.texture, r, gfx::kFullUv, gfx::mix(Color::rgb(0xb9bcc8), kWhite, live), kArtRadius);
         list.bordered_rect(r, kArtRadius, kClear, 2, kWhite.with_alpha(0.16f));
+        // spot5: the chip stays on while the Canvas plays - the track it badges
+        // did not change.
+        if (lossless)
+            draw_lossless_chip(list, r);
         list.pop_opacity();
     }
 
@@ -845,7 +873,7 @@ class NowPlaying final : public Screen
         else
         {
             draw_cover(list, art, current_, 1.0f - canvas_in_.value, 0.0f, live);
-            draw_canvas(list, art, canvas_in_.value, live);
+            draw_canvas(list, art, canvas_in_.value, live, current_.lossless);
         }
         list.pop_transform();
         list.pop_opacity();
