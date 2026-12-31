@@ -119,8 +119,10 @@ void CDNAudioFile::openStream() {
       fileSize > footerPreferred ? (fileSize - footerPreferred) / 16 * 16 : 0;
 
   this->footer = std::vector<uint8_t>(fileSize - footerStartLocation);
-  if (!fetch(bell::HTTPClient::RangeHeader::last(footer.size()), footer.data(),
-             footer.size(), footer.size(), length)) {
+  // spot5: by position; one of Spotify's CDNs answers 501 to "the last bytes"
+  if (!fetch(bell::HTTPClient::RangeHeader::range(footerStartLocation,
+                                                  fileSize - 1),
+             footer.data(), footer.size(), footer.size(), length)) {
     throw std::runtime_error("No CDN address gave the end of the track");
   }
 
