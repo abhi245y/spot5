@@ -63,6 +63,7 @@ struct Status
     std::string username; // the signed-in account, once connected
     std::string display_name; // human-readable Spotify profile name, when fetched
     std::string account_type; // "premium", "free", or empty until Spotify reports it
+    bool lossless_capable = false; // true when Spotify's product info allows lossless
     screens::SignIn sign_in; // while Pairing
     NowPlaying now_playing;
     int volume = -1; // changed in the Control Center (Background play); -1: unknown

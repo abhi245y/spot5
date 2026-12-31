@@ -8,7 +8,7 @@ cxx=${CXX:-clang++-18}
 cspot=third_party/cspot/cspot
 bell=$cspot/bell
 h=.deps/src/harfbuzz-11.2.1/src # text only; `make deps` fetches it
-[ $# -gt 0 ] || set -- shell_link library search home palette resampler connect playback free_ads playplay_gate audio_files flac now_note list_loop lyrics mp4 text
+[ $# -gt 0 ] || set -- shell_link library search home palette resampler connect playback free_ads playplay_gate audio_files flac lossless now_note list_loop lyrics mp4 text
 jobs=()
 for name in "$@"; do
     sources=("tests/${name}_test.cpp")
@@ -59,6 +59,31 @@ for name in "$@"; do
         flags=(-Itests/stubs -isystem $bell/main/io/include -isystem $bell/main/utilities/include \
             -isystem $bell/external/nlohmann_json/include -isystem $bell/external/nanopb \
             -I$cspot/include -I$cspot/src -Ithird_party/cspot/generated)
+        ;;
+    lossless)
+        case $cxx in
+        *clang++*) cc=${CC:-${cxx/clang++/clang}} ;;
+        *) cc=${CC:-${cxx/g++/gcc}} ;;
+        esac
+        nanopb_flags=(-DPB_ENABLE_MALLOC -DPB_FIELD_32BIT -I$bell/external/nanopb -Ithird_party/cspot/generated)
+        "$cc" -O1 -w -fsanitize=address,undefined "${nanopb_flags[@]}" -c $bell/external/nanopb/pb_common.c -o build/tests/lossless_pb_common.o
+        "$cc" -O1 -w -fsanitize=address,undefined "${nanopb_flags[@]}" -c $bell/external/nanopb/pb_decode.c -o build/tests/lossless_pb_decode.o
+        "$cc" -O1 -w -fsanitize=address,undefined "${nanopb_flags[@]}" -c $bell/external/nanopb/pb_encode.c -o build/tests/lossless_pb_encode.o
+        "$cc" -O1 -w -fsanitize=address,undefined "${nanopb_flags[@]}" -c third_party/cspot/generated/protobuf/metadata.pb.c -o build/tests/lossless_metadata.pb.o
+        "$cc" -O1 -w -fsanitize=address,undefined "${nanopb_flags[@]}" -c third_party/cspot/generated/protobuf/storage_resolve.pb.c -o build/tests/lossless_storage_resolve.pb.o
+        sources+=($bell/main/utilities/BellLogger.cpp $bell/main/utilities/NanoPBHelper.cpp \
+            $bell/main/platform/linux/WrappedSemaphore.cpp \
+            $cspot/src/AudioFilesFetcher.cpp $cspot/src/CDNAudioFile.cpp \
+            $cspot/src/PlayPlayKeyFetcher.cpp $cspot/src/TrackQueue.cpp \
+            $cspot/src/Utils.cpp \
+            build/tests/lossless_pb_common.o build/tests/lossless_pb_decode.o \
+            build/tests/lossless_pb_encode.o build/tests/lossless_metadata.pb.o \
+            build/tests/lossless_storage_resolve.pb.o)
+        flags=(-DBELL_DISABLE_REGEX -DPB_ENABLE_MALLOC -DPB_FIELD_32BIT \
+            -Itests/stubs -isystem $bell/main/io/include -isystem $bell/main/utilities/include \
+            -isystem $bell/main/platform -isystem $bell/external/nlohmann_json/include \
+            -isystem $bell/external/nanopb -I$cspot/include -I$cspot/src \
+            -Ithird_party/cspot/generated)
         ;;
     flac)
         case $cxx in

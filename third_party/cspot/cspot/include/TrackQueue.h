@@ -10,6 +10,7 @@
 #include <thread>
 #include <vector>
 
+#include "AudioFilesFetcher.h"
 #include "BellTask.h"
 #include "EventPublisher.h"
 #include "PlaybackState.h"
@@ -39,6 +40,7 @@ namespace cspot {
 struct TrackInfo {
   std::string name, album, artist, imageUrl, trackId;
   uint32_t duration, number, discNumber;
+  AudioFormat fileFormat = AudioFormat_OGG_VORBIS_96;
 
   void loadPbTrack(Track* pbTrack, const std::vector<uint8_t>& gid);
   void loadPbEpisode(Episode* pbEpisode, const std::vector<uint8_t>& gid);
@@ -94,6 +96,19 @@ class QueuedTrack {
   bool playPlayTried = false;
   bool telemetrySent = false;  // spot5: guarded by TrackQueue::tracksMutex
 
+  struct AudioCandidate {
+    AudioFormat format = AudioFormat_OGG_VORBIS_96;
+    std::vector<uint8_t> fileId;
+  };
+
+  // spot5: lossless selection and per-track fallback chain
+  // (FLAC_FLAC_24BIT -> FLAC_FLAC -> legacy 320/160/96).
+  bool isLosslessPending() const { return losslessPending; }
+  std::string losslessTrackUri() const;
+  bool stepApplyLosslessOffers(const AudioFilesFetcher::Result& result);
+  bool stepFallbackFromFlac(bool refused);
+  bool stepFallbackToLegacy();
+
   // --- Steps ---
   void stepLoadMetadata(
       Track* pbTrack, Episode* pbEpisode, std::mutex& trackListMutex,
@@ -125,6 +140,20 @@ class QueuedTrack {
   AudioFormat fileFormat = AudioFormat_OGG_VORBIS_96;
   std::unique_ptr<pplay::Cipher> playPlayCipher;  // spot5: PlayPlay path
   std::vector<std::string> cdnUrls;  // spot5: all of them, to fall back on
+
+  // spot5: lossless selection and refusal memory (per track).
+  std::vector<AudioCandidate> legacyFiles;
+  std::vector<AudioCandidate> flacCandidates;
+  bool losslessPending = false;
+  bool refusedFlac24Bit = false;
+  bool refusedFlac16Bit = false;
+  bool loggedNoFlacOffers = false;
+  bool loggedLegacyFallback = false;
+
+  bool isFormatRefused(AudioFormat fmt) const;
+  void markFormatRefused(AudioFormat fmt);
+  bool selectLegacyCandidate();
+  bool selectNextCandidate();
 };
 
 class TrackQueue : public bell::Task {
@@ -204,6 +233,7 @@ class TrackQueue : public bell::Task {
   static const int MAX_TRACKS_PRELOAD = 3;
 
   std::shared_ptr<cspot::AccessKeyFetcher> accessKeyFetcher;
+  std::shared_ptr<cspot::AudioFilesFetcher> audioFilesFetcher;
   std::shared_ptr<cspot::PlayPlayKeyFetcher> playPlayKeyFetcher;
   std::shared_ptr<cspot::EventPublisher> eventPublisher;
   std::shared_ptr<PlaybackState> playbackState;

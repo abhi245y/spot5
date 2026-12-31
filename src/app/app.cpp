@@ -239,6 +239,7 @@ screens::Model model_from(const Status &status)
     model.username = status.username;
     model.display_name = status.display_name;
     model.account_type = status.account_type;
+    model.lossless_capable = status.lossless_capable;
     model.sign_in = status.sign_in;
     model.home = status.home;
     model.home_loading = status.home_loading;
@@ -266,6 +267,7 @@ screens::Model model_from(const Status &status)
     model.track.album = now.album;
     model.track.duration_ms = now.duration_ms;
     model.track.image_url = now.image_url;
+    model.track.lossless = now.lossless;
     model.paused = now.paused;
     model.position_ms = std::min(now.position_ms, now.duration_ms);
     return model;

@@ -235,9 +235,8 @@ int main(int argc, char** argv) {
     auto ctx = cspot::Context::createFromBlob(blob);
     ctx->config.clientId = clientId;
     if (formatOverride >= 0) {
-      // Quality probe: run the track at this OGG_VORBIS format (0=96,
-      // 1=160, 2=320) - what a free account's metadata offers and what
-      // storage-resolve accepts.
+      // Quality probe: run the track at this AudioFormat (0=96, 1=160, 2=320
+      // for the legacy OGG path; 16/22 for the lossless FLAC path).
       ctx->config.audioFormat = static_cast<AudioFormat>(formatOverride);
       std::printf("== audioFormat override: %d ==\n", formatOverride);
     }
@@ -1448,16 +1447,25 @@ int main(int argc, char** argv) {
     // TrackPlayer does; telemetryTask publishes it.
     queue.noteTrackStarted(track);
 
+    const bool expectFlac =
+        track->getFileFormat() == AudioFormat_FLAC_FLAC ||
+        track->getFileFormat() == AudioFormat_FLAC_FLAC_24BIT;
     std::vector<uint8_t> buf(4096);
     auto n = audio->readBytes(buf.data(), buf.size());
-    const bool ogg = n >= 4 && buf[0] == 'O' && buf[1] == 'g' &&
-                     buf[2] == 'g' && buf[3] == 'S';
-    std::printf("== read %zu of %zu bytes, OGG magic: %s, head: ", n,
-                audio->getSize(), ogg ? "yes" : "NO");
+    const bool magicOk =
+        expectFlac
+            ? (n >= 4 && buf[0] == 'f' && buf[1] == 'L' && buf[2] == 'a' &&
+               buf[3] == 'C')
+            : (n >= 4 && buf[0] == 'O' && buf[1] == 'g' && buf[2] == 'g' &&
+               buf[3] == 'S');
+    std::printf("== read %zu of %zu bytes, %s magic: %s (format %d), head: ", n,
+                audio->getSize(), expectFlac ? "FLAC" : "OGG",
+                magicOk ? "yes" : "NO",
+                static_cast<int>(track->getFileFormat()));
     for (int i = 0; i < 8 && i < (int)n; i++)
       std::printf("%02x", buf[i]);
     std::printf(" ==\n");
-    if (!ogg) {
+    if (!magicOk && !expectFlac) {
       // Where in the decrypted stream does "OggS" actually appear?
       std::vector<uint8_t> scan(8192);
       auto sn = audio->readBytes(scan.data(), scan.size());
@@ -1478,7 +1486,7 @@ int main(int argc, char** argv) {
     auto m = audio->readBytes(mid.data(), mid.size());
     std::printf("== mid-track read %zu bytes (sanity) ==\n", m);
 
-    return ogg ? 0 : 3;
+    return magicOk ? 0 : 3;
   } catch (const std::exception& e) {
     std::printf("== error: %s ==\n", e.what());
     return 4;

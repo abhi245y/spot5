@@ -110,6 +110,14 @@ class MercurySession : public bell::Task, public cspot::Session {
     return accountTypeXml;
   }
 
+  // spot5: true when PRODUCT_INFO reports a lossless-capable plan
+  // (<audio-quality> >= 2 or PLATINUM_MEMBER); false until it lands or
+  // otherwise. Guarded by the same mutex as getAccountType().
+  bool getLosslessCapable() {
+    std::scoped_lock lock(accountTypeMutex);
+    return losslessCapablePlan;
+  }
+
   void disconnect();
 
   // spot5: wait until runTask() holds isRunningMutex before returning, so
@@ -152,6 +160,7 @@ class MercurySession : public bell::Task, public cspot::Session {
   std::string countryCode = "";
   std::string accountTypeName;
   std::string accountTypeXml;
+  bool losslessCapablePlan = false;
   std::mutex accountTypeMutex;
 
   std::mutex isRunningMutex, connectingMutex;

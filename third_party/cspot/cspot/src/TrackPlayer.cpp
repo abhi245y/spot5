@@ -59,10 +59,6 @@ static long vorbisTellCb(TrackPlayer* self) {
   return self->_vorbisTell();
 }
 
-// spot5: AudioFormat wire values for lossless (not in the legacy nanopb enum).
-static constexpr int kAudioFormatFlac = 16;       // FLAC_FLAC
-static constexpr int kAudioFormatFlac24Bit = 22;  // FLAC_FLAC_24BIT
-
 static drflac_uint64 flacMsToFrame(uint64_t ms) {
   return (ms * 44100ULL) / 1000ULL;
 }
@@ -512,9 +508,9 @@ void TrackPlayer::runTask() {
 
       // spot5: FLAC_FLAC (16) and FLAC_FLAC_24BIT (22) decode through dr_flac;
       // everything else keeps the vorbis path unchanged.
-      const int fileFormat = static_cast<int>(track->getFileFormat());
-      const bool isFlac = (fileFormat == kAudioFormatFlac ||
-                           fileFormat == kAudioFormatFlac24Bit);
+      const AudioFormat fileFormat = track->getFileFormat();
+      const bool isFlac = (fileFormat == AudioFormat_FLAC_FLAC ||
+                           fileFormat == AudioFormat_FLAC_FLAC_24BIT);
       bool gaveUp = false;
 
       if (isFlac) {

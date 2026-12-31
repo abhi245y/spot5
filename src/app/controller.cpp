@@ -262,6 +262,7 @@ void Controller::handle_commands()
                 status_.username.clear();
                 status_.display_name.clear();
                 status_.account_type.clear();
+                status_.lossless_capable = false;
                 status_.page = nullptr;
                 status_.search = nullptr;
                 status_.home = nullptr;
@@ -361,6 +362,8 @@ void Controller::apply_settings()
     }
     if (!session_)
         return; // used by the next connect()
+    if (const std::string account = session_->engine().account_type(); !account.empty())
+        settings_.quality = clamp_quality(settings_.quality, session_->engine().lossless_capable());
     session_->engine().set_quality(settings_.quality);
     session_->engine().set_volume(settings_.volume, settings_.phone_volume);
     if (rezoned)
@@ -551,13 +554,24 @@ void Controller::start_session(std::shared_ptr<cspot::LoginBlob> login, std::uin
     retry_sound_ = false;
     // Logged in; the loader goes on with Home and its covers (step_browser).
     set_step(screens::Step::home);
+    const std::string account = session_->engine().account_type();
+    const bool lossless = session_->engine().lossless_capable();
     {
         std::scoped_lock guard(lock_);
         const std::string next_user = session_->engine().username();
         if (status_.username != next_user)
             status_.display_name.clear();
         status_.username = next_user;
-        status_.account_type = session_->engine().account_type();
+        status_.account_type = account;
+        status_.lossless_capable = lossless;
+    }
+    if (!account.empty())
+    {
+        if (const int clamped = clamp_quality(settings_.quality, lossless); clamped != settings_.quality)
+        {
+            settings_.quality = clamped;
+            session_->engine().set_quality(settings_.quality);
+        }
     }
     session_since_ms_ = now_ms();
     home_asked_ms_ = 0; // a new session checks Home's age at once
@@ -585,8 +599,17 @@ void Controller::step_ready()
     }
     if (const std::string account = session_->engine().account_type(); !account.empty())
     {
-        std::scoped_lock guard(lock_);
-        status_.account_type = account;
+        const bool lossless = session_->engine().lossless_capable();
+        {
+            std::scoped_lock guard(lock_);
+            status_.account_type = account;
+            status_.lossless_capable = lossless;
+        }
+        if (const int clamped = clamp_quality(settings_.quality, lossless); clamped != settings_.quality)
+        {
+            settings_.quality = clamped;
+            session_->engine().set_quality(settings_.quality);
+        }
     }
     step_browser();
     report_playback();

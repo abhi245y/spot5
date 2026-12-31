@@ -92,6 +92,8 @@ Player::Player(std::shared_ptr<cspot::SpircHandler> handler, std::shared_ptr<Aud
             now_playing_.album = info.album;
             now_playing_.image_url = info.imageUrl;
             now_playing_.duration_ms = info.duration;
+            now_playing_.lossless = info.fileFormat == AudioFormat_FLAC_FLAC ||
+                                    info.fileFormat == AudioFormat_FLAC_FLAC_24BIT;
             break;
         }
         default:

@@ -384,7 +384,7 @@ class Core
         else if (name == "previous")
             engine_->previous();
         else if (name == "quality")
-            engine_->set_quality(command.value("quality", 2));
+            engine_->set_quality(std::clamp(command.value("quality", 2), 0, 3));
         else if (name == "timezone")
             engine_->set_timezone(command.value("timezone", std::string()));
         else
@@ -425,7 +425,7 @@ class Core
         config.device_id = command.value("device_id", std::string());
         config.device_name = command.value("device_name", std::string("PS5"));
         config.timezone = command.value("timezone", std::string());
-        config.quality = command.value("quality", 2);
+        config.quality = std::clamp(command.value("quality", 2), 0, 3);
         config.volume = std::clamp(command.value("volume", 10), 0, 10);
         config.hold_ms = command.value("hold_ms", 0u);
         config.share = command.value("share", false);
@@ -539,6 +539,7 @@ class Core
             state["username"] = engine_->username();
             state["country"] = engine_->country();
             state["account"] = engine_->account_type();
+            state["lossless_capable"] = engine_->lossless_capable();
             state["phone_volume"] = engine_->phone_volume();
             state["connected"] = engine_->connected();
             state["index"] = index;
@@ -546,7 +547,7 @@ class Core
             state["context"] = engine_->queue_context();
             state["now"] = {{"track_id", now.track_id}, {"title", now.title},         {"artist", now.artist},
                             {"album", now.album},       {"image_url", now.image_url}, {"duration", now.duration_ms},
-                            {"paused", now.paused}};
+                            {"paused", now.paused},     {"lossless", now.lossless}};
         }
         if (app_.write()) // else Spot5 is suspended or slow: the newest state goes out later
         {

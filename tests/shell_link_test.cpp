@@ -166,6 +166,23 @@ void settings_of_a_wrong_type()
     assert(long_ascii.device_name.size() == 63 && !long_ascii.device_name_custom);
     const screens::Settings long_utf8 = app::load_settings(path, std::string(62, 'a') + "\xC3\xA4");
     assert(long_utf8.device_name.size() == 62 && !long_utf8.device_name_custom);
+
+    // Quality 0..3: stored Lossless (3) loads intact; out-of-range clamps to 0..3;
+    // account-gated clamp drops 3 to 2 on non-lossless plans.
+    assert(app::write_file(path, R"({"quality":3})"));
+    assert(app::load_settings(path).quality == 3);
+    assert(app::write_file(path, R"({"quality":7})"));
+    assert(app::load_settings(path).quality == 3);
+    assert(app::write_file(path, R"({"quality":-2})"));
+    assert(app::load_settings(path).quality == 0);
+    assert(app::clamp_quality(3, true) == 3);
+    assert(app::clamp_quality(3, false) == 2);
+    assert(app::clamp_quality(2, false) == 2);
+    assert(app::clamp_quality(1, false) == 1);
+    assert(app::clamp_quality(0, false) == 0);
+    assert(app::clamp_quality(-1, false) == 0);
+    assert(app::clamp_quality(9, true) == 3);
+    assert(app::clamp_quality(9, false) == 2);
 }
 
 } // namespace

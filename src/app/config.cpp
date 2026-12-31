@@ -105,13 +105,18 @@ screens::Settings load_settings(const std::string &path, const std::string &defa
     read("resolution", settings.resolution);
     read("timezone", settings.timezone);
     read("song_menu", settings.song_menu);
-    settings.quality = std::clamp(settings.quality, 0, 2);
+    settings.quality = std::clamp(settings.quality, 0, 3);
     settings.volume = std::clamp(settings.volume, 0, 10);
     settings.resolution = std::clamp(settings.resolution, 0, 2);
     if (settings.timezone.size() > 64)
         settings.timezone.clear(); // not a zone name: back to Automatic
     settings.song_menu = std::clamp(settings.song_menu, 0, 1);
     return settings;
+}
+
+int clamp_quality(int quality, bool lossless_capable)
+{
+    return std::clamp(quality, 0, lossless_capable ? 3 : 2);
 }
 
 bool save_settings(const screens::Settings &settings)

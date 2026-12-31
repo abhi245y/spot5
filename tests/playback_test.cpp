@@ -86,12 +86,39 @@ int main()
     assert(streak.add(false) && !streak.repeated());
 
     using cspot::accountType;
+    using cspot::losslessCapable;
     assert(accountType("<?xml version=\"1.0\"?><products><product><type>premium</type>"
                        "<catalogue>premium</catalogue></product></products>") == "premium");
     assert(accountType("<products><product><type>free</type></product></products>") == "free");
     assert(accountType("").empty() && accountType("<products></products>").empty());
     assert(accountType("<products><product><type>free").empty());
     assert(accountType("<products><product><type><x/></type></product></products>").empty());
+
+    // Plan gate: free (<audio-quality>0), premium (1), platinum (2 / PLATINUM_MEMBER), truncated.
+    assert(!losslessCapable("<?xml version=\"1.0\"?><products><product><type>premium</type>"
+                            "<audio-quality>0</audio-quality></product></products>"));
+    assert(!losslessCapable("<products><product><type>free</type>"
+                            "<audio-quality>0</audio-quality></product></products>"));
+    assert(!losslessCapable("<?xml version=\"1.0\"?><products><product><type>premium</type>"
+                            "<audio-quality>1</audio-quality>"
+                            "<multiuserplan-member-type>FAMILY_MEMBER</multiuserplan-member-type>"
+                            "</product></products>"));
+    assert(losslessCapable("<?xml version=\"1.0\"?><products><product><type>premium</type>"
+                           "<audio-quality>2</audio-quality></product></products>"));
+    assert(losslessCapable("<?xml version=\"1.0\"?><products><product><type>premium</type>"
+                           "<audio-quality>2</audio-quality>"
+                           "<multiuserplan-member-type>PLATINUM_MEMBER</multiuserplan-member-type>"
+                           "</product></products>"));
+    assert(losslessCapable("<?xml version=\"1.0\"?><products><product><type>premium</type>"
+                           "<audio-quality>1</audio-quality>"
+                           "<multiuserplan-member-type>PLATINUM_MEMBER</multiuserplan-member-type>"
+                           "</product></products>"));
+    assert(!losslessCapable(""));
+    assert(!losslessCapable("<products></products>"));
+    assert(!losslessCapable("<products><product><audio-quality>2"));
+    assert(!losslessCapable("<products><product><audio-quality>2</audio-quality>"));
+    assert(!losslessCapable("<products><product><multiuserplan-member-type>PLATINUM_MEMBER"));
+    assert(!losslessCapable("<products><product><audio-quality><x/></audio-quality></product></products>"));
 
     std::puts("playback: ok");
 }

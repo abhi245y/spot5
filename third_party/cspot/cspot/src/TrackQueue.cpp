@@ -92,6 +92,46 @@ static const char* text(const char* field) {
   return field ? field : "";
 }
 
+// spot5: true for the lossless wire formats.
+static bool isFlacFormat(AudioFormat fmt) {
+  return fmt == AudioFormat_FLAC_FLAC ||
+         fmt == AudioFormat_FLAC_FLAC_24BIT;
+}
+
+static const char* formatLogName(AudioFormat fmt) {
+  switch (fmt) {
+    case AudioFormat_FLAC_FLAC_24BIT:
+      return "FLAC_FLAC_24BIT";
+    case AudioFormat_FLAC_FLAC:
+      return "FLAC_FLAC";
+    case AudioFormat_OGG_VORBIS_320:
+      return "OGG_VORBIS_320";
+    case AudioFormat_OGG_VORBIS_160:
+      return "OGG_VORBIS_160";
+    case AudioFormat_OGG_VORBIS_96:
+      return "OGG_VORBIS_96";
+    default:
+      return "OTHER";
+  }
+}
+
+// spot5: 16-byte Spotify track GID -> 22-char base62 id.
+static std::string gidToBase62(std::vector<uint8_t> number) {
+  static constexpr char kDigits[] =
+      "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+  std::string out(22, '0');
+  for (int i = 21; i >= 0; --i) {
+    int remainder = 0;
+    for (uint8_t& byte : number) {
+      const int value = remainder * 256 + byte;
+      byte = static_cast<uint8_t>(value / 62);
+      remainder = value % 62;
+    }
+    out[static_cast<size_t>(i)] = kDigits[remainder];
+  }
+  return out;
+}
+
 // spot5: human-readable StorageResolveResponse.Result for debug logs
 static const char* storageResolveResultName(
     StorageResolveResponse_Result result) {
@@ -203,6 +243,144 @@ std::shared_ptr<cspot::CDNAudioFile> QueuedTrack::getAudioFile() {
                                                std::move(cipher));
 }
 
+std::string QueuedTrack::losslessTrackUri() const {
+  if (trackId.size() == 16 && (ref.uri.empty() || trackId != ref.gid)) {
+    return "spotify:track:" + gidToBase62(trackId);
+  }
+  return ref.uri;
+}
+
+bool QueuedTrack::isFormatRefused(AudioFormat fmt) const {
+  if (fmt == AudioFormat_FLAC_FLAC_24BIT) {
+    return refusedFlac24Bit;
+  }
+  if (fmt == AudioFormat_FLAC_FLAC) {
+    return refusedFlac16Bit;
+  }
+  return false;
+}
+
+void QueuedTrack::markFormatRefused(AudioFormat fmt) {
+  if (fmt == AudioFormat_FLAC_FLAC_24BIT) {
+    refusedFlac24Bit = true;
+  } else if (fmt == AudioFormat_FLAC_FLAC) {
+    refusedFlac16Bit = true;
+  }
+}
+
+bool QueuedTrack::selectLegacyCandidate() {
+  const std::string accountType = ctx->session->getAccountType();
+  static constexpr AudioFormat kPremiumOrder[] = {
+      AudioFormat_OGG_VORBIS_320, AudioFormat_OGG_VORBIS_160,
+      AudioFormat_OGG_VORBIS_96};
+  static constexpr AudioFormat kFreeOrder[] = {AudioFormat_OGG_VORBIS_160,
+                                               AudioFormat_OGG_VORBIS_96};
+  const AudioFormat* order =
+      accountType == "premium" ? kPremiumOrder : kFreeOrder;
+  const size_t orderCount = accountType == "premium" ? 3 : 2;
+
+  fileId.clear();
+  for (size_t i = 0; i < orderCount; ++i) {
+    for (const auto& candidate : legacyFiles) {
+      if (candidate.format == order[i] && !candidate.fileId.empty()) {
+        fileId = candidate.fileId;
+        fileFormat = candidate.format;
+        break;
+      }
+    }
+    if (!fileId.empty()) {
+      break;
+    }
+  }
+
+  if (fileId.empty()) {
+    CSPOT_LOG(info,
+              "File not available for playback (legacy fallback, %zu files)",
+              legacyFiles.size());
+    failReason = TrackFailure::Reason::UNAVAILABLE;
+    state = State::FAILED;
+    loadedSemaphore->give();
+    return false;
+  }
+
+  trackInfo.fileFormat = fileFormat;
+  identifier = bytesToHexString(fileId) + "#" + std::to_string(instanceSeq);
+  CSPOT_LOG(debug, "PlayPlay file id: %s", bytesToHexString(fileId).c_str());
+  return true;
+}
+
+bool QueuedTrack::selectNextCandidate() {
+  for (const auto& candidate : flacCandidates) {
+    if (!isFormatRefused(candidate.format) && !candidate.fileId.empty()) {
+      fileId = candidate.fileId;
+      fileFormat = candidate.format;
+      trackInfo.fileFormat = fileFormat;
+      identifier =
+          bytesToHexString(fileId) + "#" + std::to_string(instanceSeq);
+      CSPOT_LOG(info, "lossless: selected %s for %s",
+                formatLogName(fileFormat), identifier.c_str());
+      return true;
+    }
+  }
+
+  if (flacCandidates.empty() && !loggedNoFlacOffers) {
+    loggedNoFlacOffers = true;
+    CSPOT_LOG(info, "lossless: no FLAC offers for %s, falling back to legacy",
+              losslessTrackUri().c_str());
+  } else if (!flacCandidates.empty() && !loggedLegacyFallback) {
+    loggedLegacyFallback = true;
+    CSPOT_LOG(info, "lossless: falling back to legacy for %s",
+              losslessTrackUri().c_str());
+  }
+  return selectLegacyCandidate();
+}
+
+bool QueuedTrack::stepApplyLosslessOffers(
+    const AudioFilesFetcher::Result& result) {
+  losslessPending = false;
+  flacCandidates.clear();
+
+  // spot5: pick FLAC_FLAC_24BIT when offered, else FLAC_FLAC.
+  for (AudioFormat wanted :
+       {AudioFormat_FLAC_FLAC_24BIT, AudioFormat_FLAC_FLAC}) {
+    for (const auto& offer : result.offers) {
+      if (offer.format == static_cast<int>(wanted) &&
+          offer.fileId.size() == 20) {
+        flacCandidates.push_back({wanted, offer.fileId});
+        break;
+      }
+    }
+  }
+
+  return selectNextCandidate();
+}
+
+bool QueuedTrack::stepFallbackFromFlac(bool refused) {
+  if (!isFlacFormat(fileFormat)) {
+    return false;
+  }
+  const AudioFormat failedFormat = fileFormat;
+  const bool firstTime = !isFormatRefused(failedFormat);
+  markFormatRefused(failedFormat);
+  if (firstTime) {
+    CSPOT_LOG(info, "lossless: %s license %s for %s, trying next candidate",
+              formatLogName(failedFormat),
+              refused ? "refused" : "unavailable", identifier.c_str());
+  }
+  playPlayTried = false;
+  return selectNextCandidate();
+}
+
+bool QueuedTrack::stepFallbackToLegacy() {
+  if (!isFlacFormat(fileFormat)) {
+    return false;
+  }
+  markFormatRefused(AudioFormat_FLAC_FLAC_24BIT);
+  markFormatRefused(AudioFormat_FLAC_FLAC);
+  playPlayTried = false;
+  return selectNextCandidate();
+}
+
 void QueuedTrack::stepParseMetadata(Track* pbTrack, Episode* pbEpisode) {
   int alternativeCount, filesCount = 0;
   bool canPlay = false;
@@ -266,13 +444,51 @@ void QueuedTrack::stepParseMetadata(Track* pbTrack, Episode* pbEpisode) {
     }
   }
 
+  // spot5: capture legacy files while pbTrack/pbEpisode is still alive (the
+  // scratch protobuf is overwritten by the next track's metadata reply).
+  legacyFiles.clear();
+  for (int x = 0; x < filesCount; x++) {
+    if (selectedFiles[x].file_id != nullptr &&
+        selectedFiles[x].file_id->size > 0) {
+      legacyFiles.push_back(
+          {selectedFiles[x].format,
+           pbArrayToVector(selectedFiles[x].file_id)});
+    }
+  }
+
+  // spot5: when configured for lossless (FLAC_FLAC / FLAC_FLAC_24BIT), defer
+  // file selection to KEY_REQUIRED where AudioFilesFetcher runs with the
+  // access key. The free-account 160-cap must not touch FLAC formats - they
+  // have their own per-file fallback chain.
+  AudioFormat wantedFormat = ctx->config.audioFormat;
+  if (isFlacFormat(wantedFormat)) {
+    if (ref.type == TrackReference::Type::TRACK) {
+      if (trackId.empty()) {
+        CSPOT_LOG(info,
+                  "File not available for playback (country %s, %d files)",
+                  countryCode, filesCount);
+        failReason = TrackFailure::Reason::UNAVAILABLE;
+        state = State::FAILED;
+        loadedSemaphore->give();
+        return;
+      }
+      losslessPending = true;
+      state = State::KEY_REQUIRED;
+      return;
+    }
+    if (!selectLegacyCandidate()) {
+      return;
+    }
+    state = State::KEY_REQUIRED;
+    return;
+  }
+
   // spot5: free accounts cap at 160 kbps. The license service refuses the
   // 320 file for them (not entitled) and the official free client caps at
   // 160 too - asking for 320 would fail the track and latch playPlayRetired
   // for the whole session. Only request 320 once PRODUCT_INFO has explicitly
   // confirmed "premium"; an unknown (empty) type before PRODUCT_INFO lands
   // defaults to 160 so a free account cannot trip 403 at startup.
-  AudioFormat wantedFormat = ctx->config.audioFormat;
   {
     const std::string accountType = ctx->session->getAccountType();
     if (accountType != "premium" &&
@@ -312,6 +528,7 @@ void QueuedTrack::stepParseMetadata(Track* pbTrack, Episode* pbEpisode) {
     return;
   }
 
+  trackInfo.fileFormat = fileFormat;
   // Assign track identifier, unique per queue entry, not just per file
   identifier = bytesToHexString(fileId) + "#" + std::to_string(instanceSeq);
   CSPOT_LOG(debug, "PlayPlay file id: %s",
@@ -522,6 +739,7 @@ TrackQueue::TrackQueue(std::shared_ptr<cspot::Context> ctx,
   accessKeyFetcher = ctx->accessKeys
                          ? ctx->accessKeys
                          : std::make_shared<cspot::AccessKeyFetcher>(ctx);
+  audioFilesFetcher = std::make_shared<cspot::AudioFilesFetcher>(ctx);
   playPlayKeyFetcher = std::make_shared<cspot::PlayPlayKeyFetcher>(ctx);
   // spot5: the context's publisher when there is one - the track-start and
   // preroll events then share one session_id and sequence stream.
@@ -741,6 +959,29 @@ void TrackQueue::processTrack(std::shared_ptr<QueuedTrack> track) {
                               processSemaphore);
       break;
     case QueuedTrack::State::KEY_REQUIRED: {
+      if (track->isLosslessPending()) {
+        if (accessKey.empty()) {
+          // spot5: wait for login5 to supply an access key before fetching
+          // extended-metadata offers (same wait pattern as stepLoadCDNUrl).
+          break;
+        }
+        const std::string uri = track->losslessTrackUri();
+        const auto offers = audioFilesFetcher->fetch(
+            uri, accessKey, accessKeyFetcher->getClientToken(),
+            [this]() { return isRunning.load(); });
+        if (!isRunning.load()) {
+          break;
+        }
+        bool readyForKey = false;
+        {
+          std::scoped_lock lock(tracksMutex);
+          readyForKey = track->stepApplyLosslessOffers(offers);
+        }
+        if (!readyForKey) {
+          break;
+        }
+      }
+
       // spot5: PlayPlay is the default audio-key path for all accounts; the
       // legacy Access Point key exchange refuses accounts after the eSDK v1
       // cut-off (error 0 1). SPOT5_NO_PLAYPLAY skips PlayPlay and routes to
@@ -771,6 +1012,26 @@ void TrackQueue::processTrack(std::shared_ptr<QueuedTrack> track) {
           processSemaphore->give();
           break;
         }
+        if (!isRunning.load()) {
+          break;
+        }
+        if (isFlacFormat(track->getFileFormat())) {
+          // spot5: FLAC license refusal (403) is per file, not a retired
+          // session token - never latch playPlayRetired. Fall back through
+          // 24BIT -> FLAC -> legacy 320/160/96 on this track.
+          const bool refused =
+              playPlayKeyFetcher->lastOutcome() ==
+              PlayPlayKeyFetcher::Outcome::Refused;
+          bool hasNext = false;
+          {
+            std::scoped_lock lock(tracksMutex);
+            hasNext = track->stepFallbackFromFlac(refused);
+          }
+          if (hasNext) {
+            processSemaphore->give();
+          }
+          break;
+        }
         if (playPlayKeyFetcher->lastOutcome() ==
             PlayPlayKeyFetcher::Outcome::Refused) {
           // spot5: the endpoint refused this session's token (403) - latch
@@ -780,6 +1041,19 @@ void TrackQueue::processTrack(std::shared_ptr<QueuedTrack> track) {
                     "PlayPlay refused the key: latching for the session, the "
                     "audio key path carries what it can");
         }
+      }
+      if (isFlacFormat(track->getFileFormat())) {
+        // spot5: PlayPlay is disabled or retired; drop to legacy selection so
+        // the AP key path can carry the track.
+        bool hasNext = false;
+        {
+          std::scoped_lock lock(tracksMutex);
+          hasNext = track->stepFallbackToLegacy();
+        }
+        if (hasNext) {
+          processSemaphore->give();
+        }
+        break;
       }
       // spot5: the legacy AP audio key stays reachable when (a) !canPlayPlay
       // (broken install without pplay resources, or SPOT5_NO_PLAYPLAY set),

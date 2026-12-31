@@ -1,5 +1,6 @@
-// spot5: the account type out of the access point's product info (packet 0x50),
-// an XML such as <products><product><type>premium</type>...
+// spot5: the account type and plan capabilities out of the access point's
+// product info (packet 0x50), an XML such as
+// <products><product><type>premium</type>...
 // (librespot core/src/session.rs reads the same).
 #pragma once
 
@@ -22,5 +23,48 @@ inline std::string accountType(std::string_view xml) {
   if (value.find_first_not_of("abcdefghijklmnopqrstuvwxyz_-") != value.npos)
     return {};
   return std::string(value);
+}
+
+// true when the product info indicates a lossless-capable plan
+// (<audio-quality> is 2 or more, or
+// <multiuserplan-member-type>PLATINUM_MEMBER</multiuserplan-member-type> is
+// present); false when neither or when the XML is missing/truncated.
+inline bool losslessCapable(std::string_view xml) {
+  const auto product = xml.find("<product>");
+  if (product == xml.npos)
+    return false;
+  const auto productEnd = xml.find("</product>", product);
+  if (productEnd == xml.npos)
+    return false;
+  const std::string_view scope = xml.substr(product, productEnd - product);
+
+  auto readTag = [&](std::string_view open,
+                     std::string_view close) -> std::string_view {
+    const auto start = scope.find(open);
+    if (start == scope.npos)
+      return {};
+    const auto from = start + open.size();
+    const auto end = scope.find(close, from);
+    if (end == scope.npos)
+      return {};
+    return scope.substr(from, end - from);
+  };
+
+  const std::string_view quality =
+      readTag("<audio-quality>", "</audio-quality>");
+  if (!quality.empty() &&
+      quality.find_first_not_of("0123456789") == quality.npos) {
+    int level = 0;
+    for (char c : quality) {
+      if (level < 100)
+        level = level * 10 + (c - '0');
+    }
+    if (level >= 2)
+      return true;
+  }
+
+  const std::string_view memberType =
+      readTag("<multiuserplan-member-type>", "</multiuserplan-member-type>");
+  return memberType == "PLATINUM_MEMBER";
 }
 }  // namespace cspot

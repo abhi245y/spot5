@@ -27,7 +27,9 @@ typedef enum _AudioFormat {
     AudioFormat_MP3_96 = 6, 
     AudioFormat_MP3_160_ENC = 7, 
     AudioFormat_AAC_24 = 8, 
-    AudioFormat_AAC_48 = 9 
+    AudioFormat_AAC_48 = 9, 
+    AudioFormat_FLAC_FLAC = 16, 
+    AudioFormat_FLAC_FLAC_24BIT = 22 
 } AudioFormat;
 
 /* Struct definitions */
@@ -107,8 +109,8 @@ typedef struct _Track {
 #define _ImageSize_ARRAYSIZE ((ImageSize)(ImageSize_IMAGE_XLARGE+1))
 
 #define _AudioFormat_MIN AudioFormat_OGG_VORBIS_96
-#define _AudioFormat_MAX AudioFormat_AAC_48
-#define _AudioFormat_ARRAYSIZE ((AudioFormat)(AudioFormat_AAC_48+1))
+#define _AudioFormat_MAX AudioFormat_FLAC_FLAC_24BIT
+#define _AudioFormat_ARRAYSIZE ((AudioFormat)(AudioFormat_FLAC_FLAC_24BIT+1))
 
 
 #ifdef __cplusplus

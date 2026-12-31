@@ -15,7 +15,7 @@
 #include "Logger.h"             // for CSPOT_LOG
 #include "NanoPBHelper.h"       // for pbPutString, pbDecode, pbEncode
 #include "PlainConnection.h"    // for PlainConnection
-#include "ProductInfo.h"        // for accountType
+#include "ProductInfo.h"        // for accountType, losslessCapable
 #include "ShannonConnection.h"  // for ShannonConnection
 #include "TimeProvider.h"       // for TimeProvider
 #include "Utils.h"              // for extract, pack, hton64
@@ -195,11 +195,12 @@ void MercurySession::handlePacket(int waitMs) {
       this->accountTypeXml.assign(
           reinterpret_cast<const char*>(packet.data.data()),
           packet.data.size());
-      this->accountTypeName = accountType(std::string_view(
-          reinterpret_cast<const char*>(packet.data.data()),
-          packet.data.size()));
-      CSPOT_LOG(info, "Account type: %s",
-                accountTypeName.empty() ? "unknown" : accountTypeName.c_str());
+      const std::string_view xmlView(this->accountTypeXml);
+      this->accountTypeName = accountType(xmlView);
+      this->losslessCapablePlan = losslessCapable(xmlView);
+      CSPOT_LOG(info, "Account type: %s (lossless=%s)",
+                accountTypeName.empty() ? "unknown" : accountTypeName.c_str(),
+                losslessCapablePlan ? "yes" : "no");
       break;
     }
     case RequestType::AUDIO_KEY_FAILURE_RESPONSE:

@@ -40,6 +40,7 @@ struct NowPlaying
     std::uint32_t duration_ms = 0;
     std::uint32_t position_ms = 0; // of the audio being heard, not decoded
     bool paused = true;
+    bool lossless = false; // FLAC_FLAC or FLAC_FLAC_24BIT
     bool operator==(const NowPlaying &) const = default;
 };
 

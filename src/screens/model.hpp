@@ -47,6 +47,7 @@ struct Track
     std::uint32_t duration_ms = 0;
     std::string image_url;
     std::uint32_t art = 0;       // cover texture (RGBA, top row first); 0 until loaded
+    bool lossless = false;       // playing a FLAC stream (badge drawn by L4)
     bool has_palette = false;    // palette below comes from the cover
     style::AlbumPalette palette; // valid when has_palette
 };
@@ -236,7 +237,7 @@ struct Request
 // Context::settings and raise Context::settings_changed.
 struct Settings
 {
-    int quality = 2;              // 0: 96, 1: 160, 2: 320 kbps
+    int quality = 2;              // 0: 96, 1: 160, 2: 320 kbps, 3: Lossless
     int volume = 10;              // 0..10, on top of the phone's volume
     bool phone_volume = true;     // the phone's volume buttons control this console
     bool background = true;       // the music goes on in games and with the app closed (service/core_engine.hpp)
@@ -280,6 +281,7 @@ struct Model
     std::string username; // the signed-in Spotify account
     std::string display_name; // human-readable Spotify profile name, when fetched
     std::string account_type; // "premium", "free", or empty until Spotify reports it
+    bool lossless_capable = false; // true when Spotify's product info allows lossless
     SignIn sign_in;
     About about;
 
