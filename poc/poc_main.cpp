@@ -123,6 +123,144 @@ static std::pair<bool, std::string> mercuryGet(cspot::MercurySession& session,
   return {done && !state->failed, state->collected};
 }
 
+namespace probe {
+
+// A minimal protobuf wire reader: enough to walk the extended-metadata
+// reply without generating nanopb code for it.
+struct Wire {
+  const uint8_t* p;
+  size_t n;
+  size_t pos = 0;
+
+  Wire(const void* data, size_t size)
+      : p(static_cast<const uint8_t*>(data)), n(size) {}
+  Wire(const std::vector<uint8_t>& v) : p(v.data()), n(v.size()) {}
+
+  bool varint(uint64_t& out) {
+    uint64_t value = 0;
+    for (int shift = 0; pos < n && shift < 64; shift += 7) {
+      const uint8_t b = p[pos++];
+      value |= static_cast<uint64_t>(b & 0x7f) << shift;
+      if (!(b & 0x80)) {
+        out = value;
+        return true;
+      }
+    }
+    return false;
+  }
+
+  bool tag(uint32_t& field, uint32_t& type) {
+    uint64_t t = 0;
+    if (!varint(t))
+      return false;
+    field = static_cast<uint32_t>(t >> 3);
+    type = static_cast<uint32_t>(t & 7);
+    return true;
+  }
+
+  bool lengthDelimited(std::string_view& out) {
+    uint64_t len = 0;
+    if (!varint(len) || pos + len > n)
+      return false;
+    out = std::string_view(reinterpret_cast<const char*>(p + pos),
+                          static_cast<size_t>(len));
+    pos += static_cast<size_t>(len);
+    return true;
+  }
+
+  bool fixed32(uint32_t& out) {
+    if (pos + 4 > n)
+      return false;
+    out = static_cast<uint32_t>(p[pos]) |
+          (static_cast<uint32_t>(p[pos + 1]) << 8) |
+          (static_cast<uint32_t>(p[pos + 2]) << 16) |
+          (static_cast<uint32_t>(p[pos + 3]) << 24);
+    pos += 4;
+    return true;
+  }
+
+  bool fixedFloat(float& out) {
+    uint32_t bits = 0;
+    if (!fixed32(bits))
+      return false;
+    float f;
+    memcpy(&f, &bits, 4);
+    out = f;
+    return true;
+  }
+
+  // Skip one value of the given wire type (the tag was already read).
+  bool skip(uint32_t type) {
+    uint64_t v;
+    std::string_view s;
+    uint32_t f32;
+    switch (type) {
+      case 0:
+        return varint(v);
+      case 1:
+        if (pos + 8 > n)
+          return false;
+        pos += 8;
+        return true;
+      case 2:
+        return lengthDelimited(s);
+      case 5:
+        return fixed32(f32);
+      default:
+        return false;
+    }
+  }
+};
+
+inline const char* formatName(int format) {
+  switch (format) {
+    case 0:
+      return "OGG_VORBIS_96";
+    case 1:
+      return "OGG_VORBIS_160";
+    case 2:
+      return "OGG_VORBIS_320";
+    case 3:
+      return "MP3_256";
+    case 4:
+      return "MP3_320";
+    case 5:
+      return "MP3_160";
+    case 6:
+      return "MP3_96";
+    case 7:
+      return "MP3_160_ENC";
+    case 8:
+      return "AAC_24";
+    case 9:
+      return "AAC_48";
+    case 16:
+      return "FLAC_FLAC (lossless)";
+    case 18:
+      return "XHE_AAC_24";
+    case 19:
+      return "XHE_AAC_16";
+    case 20:
+      return "XHE_AAC_12";
+    case 22:
+      return "FLAC_FLAC_24BIT (lossless)";
+    default:
+      return "?";
+  }
+}
+
+inline std::string hexOf(const std::string_view v) {
+  std::string hex;
+  for (char c : v) {
+    char pair[3];
+    std::snprintf(pair, sizeof(pair), "%02x", static_cast<unsigned char>(c));
+    hex += pair;
+  }
+  return hex;
+}
+
+}  // namespace probe
+
 int main(int argc, char** argv) {
   std::setvbuf(stdout, nullptr, _IONBF, 0);
   bell::setDefaultLogger();
@@ -131,6 +269,7 @@ int main(int argc, char** argv) {
   bool dumpContext = false;
   bool probe = false;
   bool adMode = false;
+  bool audioFilesMode = false;
   int formatOverride = -1;
   std::string outPath;
   std::vector<std::string> positional;
@@ -143,6 +282,8 @@ int main(int argc, char** argv) {
       probe = true;
     } else if (std::string(argv[i]) == "--ad") {
       adMode = true;
+    } else if (std::string(argv[i]) == "--audio-files") {
+      audioFilesMode = true;
     } else if (std::string(argv[i]) == "--out" && i + 1 < argc) {
       outPath = argv[++i];
     } else if (std::string(argv[i]) == "--format" && i + 1 < argc) {
@@ -206,6 +347,298 @@ int main(int argc, char** argv) {
     std::printf("== auth OK: %s ==\n", blob->username.c_str());
 
     ctx->session->startTask();
+
+    // The lossless probe (--audio-files): what audio offers does the backend
+    // list for this account through the extended-metadata service the desktop
+    // uses - and does the PlayPlay license the FLAC ones?
+    if (audioFilesMode) {
+      const std::string uri = positional.size() > 1
+                                 ? positional[1]
+                                 : "spotify:track:69kOkLUCkxIZYexIgSG8rq";
+
+      // The access point's raw product info: what plan fields ride in it?
+      for (int i = 0; i < 20; i++) {
+        const std::string xml = ctx->session->getProductInfoXml();
+        if (!xml.empty()) {
+          std::printf("== product info XML: %s ==\n", xml.c_str());
+          break;
+        }
+        ctx->session->handlePacket(300);
+      }
+
+      // The web API's view of the account.
+      {
+        cspot::AccessKeyFetcher meKeys(ctx);
+        std::string token;
+        for (int i = 0; i < 10; i++) {
+          token = meKeys.getAccessKey();
+          if (!token.empty())
+            break;
+          std::this_thread::sleep_for(std::chrono::seconds(2));
+        }
+        if (!token.empty()) {
+          auto me = bell::HTTPClient::get(
+              "https://api.spotify.com/v1/me",
+              bell::HTTPClient::Headers{
+                  {"Authorization", "Bearer " + token},
+                  {"User-Agent", cspot::userAgent}});
+          std::printf("== /v1/me -> HTTP %d: %.600s ==\n",
+                      me->statusCode(), std::string(me->body()).c_str());
+        }
+      }
+
+      cspot::AccessKeyFetcher keys(ctx);
+      std::string token, client;
+      for (int i = 0; i < 10; i++) {
+        token = keys.getAccessKey();
+        client = keys.getClientToken();
+        if (!token.empty() && !client.empty())
+          break;
+        std::this_thread::sleep_for(std::chrono::seconds(2));
+      }
+      if (token.empty()) {
+        std::printf("== no access key ==\n");
+        return 1;
+      }
+
+      // BatchedEntityRequest { entity_request = 2 [ EntityRequest {
+      //   entity_uri = 1, query = 2 [ ExtensionQuery { extension_kind = 1 } ] } ] }
+      auto lp = [](int field, const std::string& payload) {
+        std::string out;
+        out.push_back(static_cast<char>((field << 3) | 2));
+        uint64_t len = payload.size();
+        do {
+          uint8_t b = len & 0x7f;
+          len >>= 7;
+          out.push_back(static_cast<char>(b | (len ? 0x80 : 0)));
+        } while (len);
+        out += payload;
+        return out;
+      };
+      const std::string query;  // ExtensionQuery { extension_kind = 5 }
+      std::string extQuery;
+      extQuery.push_back(static_cast<char>((1 << 3) | 0));  // field 1 varint
+      extQuery.push_back(5);                               // AUDIO_FILES
+      std::string entity = lp(1, uri);                     // entity_uri
+      entity += lp(2, extQuery);                           // query
+      const std::string body = lp(2, entity);              // entity_request
+
+      bell::HTTPClient::Headers headers = {
+          {"Authorization", "Bearer " + token},
+          {"Content-Type", "application/x-protobuf"},
+          {"Accept", "application/x-protobuf"},
+          {"User-Agent", cspot::userAgent},
+          {"App-Platform", "Linux"},
+          {"Spotify-App-Version", std::to_string(cspot::appVersionCode)},
+          {"Client-Token", client}};
+      auto response = bell::HTTPClient::post(
+          "https://spclient.wg.spotify.com/extended-metadata/v0/extended-metadata",
+          headers, std::vector<uint8_t>(body.begin(), body.end()));
+      std::printf("== extended-metadata -> HTTP %d, %zu bytes ==\n",
+                  response->statusCode(), response->body().size());
+      if (response->statusCode() != 200) {
+        std::printf("== body head: %.300s ==\n",
+                    std::string(response->body()).c_str());
+        return 2;
+      }
+
+      struct Offer {
+        int format = -1;
+        std::string fileId;
+        long long bitrate = -1;
+      };
+      std::vector<Offer> offers;
+      std::vector<std::pair<float, float>> normParams;  // loudness, true peak
+
+      auto walkNormalization = [](probe::Wire& w) {
+        float loud = 0, peak = 0;
+        uint32_t f, t;
+        while (w.tag(f, t)) {
+          if (f == 1 && t == 5) {
+            w.fixedFloat(loud);
+          } else if (f == 2 && t == 5) {
+            w.fixedFloat(peak);
+          } else {
+            w.skip(t);
+          }
+        }
+        return std::pair<float, float>(loud, peak);
+      };
+
+      auto walkAudioFiles = [&](probe::Wire& w) {
+        uint32_t f, t;
+        while (w.tag(f, t)) {
+          if (f == 1 && t == 2) {  // ExtendedAudioFile
+            std::string_view eaf;
+            w.lengthDelimited(eaf);
+            probe::Wire ew(eaf.data(), eaf.size());
+            Offer offer;
+            uint32_t ef, et;
+            while (ew.tag(ef, et)) {
+              if (ef == 1 && et == 2) {  // AudioFile
+                std::string_view af;
+                ew.lengthDelimited(af);
+                probe::Wire aw(af.data(), af.size());
+                uint32_t afF, afT;
+                while (aw.tag(afF, afT)) {
+                  uint64_t v;
+                  if (afF == 1 && afT == 2) {  // file_id
+                    std::string_view id;
+                    aw.lengthDelimited(id);
+                    offer.fileId = probe::hexOf(id);
+                  } else if (afF == 2 && afT == 0) {  // format
+                    aw.varint(v);
+                    offer.format = static_cast<int>(v);
+                  } else {
+                    aw.skip(afT);
+                  }
+                }
+              } else if (ef == 4 && et == 0) {  // average_bitrate
+                uint64_t v;
+                ew.varint(v);
+                offer.bitrate = static_cast<long long>(v);
+              } else {
+                ew.skip(et);
+              }
+            }
+            offers.push_back(offer);
+          } else if (f == 2 && t == 2) {  // default_file_normalization_params
+            std::string_view np;
+            w.lengthDelimited(np);
+            probe::Wire nw(np.data(), np.size());
+            normParams.push_back(walkNormalization(nw));
+          } else if (f == 3 && t == 2) {  // default_album_normalization_params
+            std::string_view np;
+            w.lengthDelimited(np);
+            probe::Wire nw(np.data(), np.size());
+            normParams.push_back(walkNormalization(nw));
+          } else {
+            w.skip(t);
+          }
+        }
+      };
+
+      auto walkEntityData = [&](probe::Wire& w) {
+        std::string uriSeen, typeUrl;
+        std::string_view anyValue;
+        int statusCode = -1;
+        uint32_t f, t;
+        while (w.tag(f, t)) {
+          if (f == 1 && t == 2) {  // EntityExtensionDataHeader
+            std::string_view h;
+            w.lengthDelimited(h);
+            probe::Wire hw(h.data(), h.size());
+            uint32_t hf, ht;
+            while (hw.tag(hf, ht)) {
+              if (hf == 1 && ht == 0) {  // status_code
+                uint64_t v;
+                hw.varint(v);
+                statusCode = static_cast<int>(v);
+              } else {
+                hw.skip(ht);
+              }
+            }
+          } else if (f == 2 && t == 2) {  // entity_uri
+            std::string_view u;
+            w.lengthDelimited(u);
+            uriSeen = std::string(u);
+          } else if (f == 3 && t == 2) {  // google.protobuf.Any
+            std::string_view a;
+            w.lengthDelimited(a);
+            probe::Wire aw(a.data(), a.size());
+            uint32_t af, at;
+            while (aw.tag(af, at)) {
+              if (af == 1 && at == 2) {  // type_url
+                std::string_view tu;
+                aw.lengthDelimited(tu);
+                typeUrl = std::string(tu);
+              } else if (af == 2 && at == 2) {  // value
+                aw.lengthDelimited(anyValue);
+              } else {
+                aw.skip(at);
+              }
+            }
+          } else {
+            w.skip(t);
+          }
+        }
+        std::printf("== entity %s: status %d, %s ==\n", uriSeen.c_str(),
+                    statusCode, typeUrl.c_str());
+        if (!anyValue.empty()) {
+          probe::Wire vw(anyValue.data(), anyValue.size());
+          walkAudioFiles(vw);
+        }
+      };
+
+      const std::vector<uint8_t> respBody = response->bytes();
+      probe::Wire w(respBody);
+      uint32_t f, t;
+      while (w.tag(f, t)) {
+        if (f == 2 && t == 2) {  // EntityExtensionDataArray
+          std::string_view arr;
+          w.lengthDelimited(arr);
+          probe::Wire aw(arr.data(), arr.size());
+          int kind = -1;
+          uint32_t af, at;
+          while (aw.tag(af, at)) {
+            if (af == 1 && at == 2) {  // header
+              aw.skip(at);
+            } else if (af == 2 && at == 0) {  // extension_kind
+              uint64_t v;
+              aw.varint(v);
+              kind = static_cast<int>(v);
+            } else if (af == 3 && at == 2) {  // EntityExtensionData
+              std::string_view ed;
+              aw.lengthDelimited(ed);
+              probe::Wire ew(ed.data(), ed.size());
+              walkEntityData(ew);
+            } else {
+              aw.skip(at);
+            }
+          }
+          std::printf("-- extension kind %d ==\n", kind);
+        } else {
+          w.skip(t);
+        }
+      }
+
+      // The offers, best first, and the license test for the FLAC ones.
+      std::sort(offers.begin(), offers.end(), [](const Offer& a,
+                                                 const Offer& b) {
+        return a.format < b.format;
+      });
+      for (const auto& offer : offers) {
+        std::printf("== offer: %-28s id=%s avg_bitrate=%lld ==\n",
+                    probe::formatName(offer.format), offer.fileId.c_str(),
+                    offer.bitrate);
+      }
+      for (const auto& np : normParams) {
+        std::printf("== normalization: loudness=%.2f dB, true_peak=%.2f dB ==\n",
+                    np.first, np.second);
+      }
+
+      for (const auto& offer : offers) {
+        if (offer.format != 16 && offer.format != 22)
+          continue;
+        std::vector<uint8_t> fileId;
+        for (size_t i = 0; i + 1 < offer.fileId.size(); i += 2)
+          fileId.push_back(static_cast<uint8_t>(
+              std::stoul(offer.fileId.substr(i, 2), nullptr, 16)));
+        if (fileId.size() != 20)
+          continue;
+        cspot::PlayPlayKeyFetcher pplayFetcher(ctx);
+        auto cipher = pplayFetcher.fetchCipher(
+            fileId, keys.getAccessKey(), keys.getClientToken(),
+            []() { return true; });
+        std::printf("== license %s (%s): %s (outcome %d) ==\n",
+                    offer.fileId.substr(0, 8).c_str(),
+                    probe::formatName(offer.format), cipher ? "granted" : "REFUSED",
+                    (int)pplayFetcher.lastOutcome());
+        if (!cipher)
+          break;  // one refusal answers the entitlement question
+      }
+      return 0;
+    }
 
     // The preroll proof (--ad): fetch an ad through AdFetch, print the
     // AdSpec + decisions, verify the ogg through the real audio path, fire

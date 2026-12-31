@@ -191,6 +191,10 @@ void MercurySession::handlePacket(int waitMs) {
     }
     case RequestType::PRODUCT_INFO: {
       std::scoped_lock lock(accountTypeMutex);
+      // spot5: keep the raw XML; the plan probes read fields beyond <type>.
+      this->accountTypeXml.assign(
+          reinterpret_cast<const char*>(packet.data.data()),
+          packet.data.size());
       this->accountTypeName = accountType(std::string_view(
           reinterpret_cast<const char*>(packet.data.data()),
           packet.data.size()));

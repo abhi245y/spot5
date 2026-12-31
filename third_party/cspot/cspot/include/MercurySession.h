@@ -102,6 +102,14 @@ class MercurySession : public bell::Task, public cspot::Session {
     return accountTypeName;
   }
 
+  // spot5: the raw product-info XML the access point sent (packet 0x50),
+  // for probes and plan detection beyond the <type> alone. Empty until it
+  // lands; same mutex as getAccountType().
+  std::string getProductInfoXml() {
+    std::scoped_lock lock(accountTypeMutex);
+    return accountTypeXml;
+  }
+
   void disconnect();
 
   // spot5: wait until runTask() holds isRunningMutex before returning, so
@@ -143,6 +151,7 @@ class MercurySession : public bell::Task, public cspot::Session {
   unsigned long long lastPingTimestamp = -1;
   std::string countryCode = "";
   std::string accountTypeName;
+  std::string accountTypeXml;
   std::mutex accountTypeMutex;
 
   std::mutex isRunningMutex, connectingMutex;
