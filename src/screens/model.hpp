@@ -173,6 +173,45 @@ struct ArtistPage
     std::string error;
 };
 
+// The signed-in user's own page (service/browser: fetch_profile). Every part is
+// optional: the page shows what Spotify answered and leaves the rest out.
+struct Profile
+{
+    std::string name;
+    std::string image; // the profile picture; empty: draw the initial
+    int followers = -1; // -1: not known
+    int following = -1;
+    int playlists = -1;            // public ones
+    std::vector<Card> recent;      // played lately: albums, playlists, artists
+    std::vector<Card> top_artists; // this month
+    std::vector<TrackRow> top_songs; // this month
+    std::vector<Card> public_playlists;
+    bool loading = true; // the parts beyond name and picture are on their way
+    bool failed = false; // they did not come
+};
+
+// A newer build of the app itself (service/updater).
+struct Update
+{
+    enum class State : std::uint8_t
+    {
+        idle,        // not looked yet
+        checking,
+        current,     // this is the newest
+        available,   // `version` can be downloaded
+        downloading, // done_mb of total_mb
+        verifying,   // checking the signature and unpacking
+        ready,       // unpacked: goes in when the app closes
+        failed,      // `message` says why
+    };
+    State state = State::idle;
+    std::string version;            // "1.3.0"
+    std::vector<std::string> notes; // what is new, a line each
+    int done_mb = 0;
+    int total_mb = 0;
+    std::string message;
+};
+
 // What one search found (pathfinder searchDesktop), or why it did not.
 struct SearchPage
 {
@@ -222,6 +261,7 @@ struct Request
         search,   // search for `query`; the answer is Model::search
         remember_search, // `query` was used: keep it in Model::recent_searches
         clear_searches,  // forget the recent searches
+        profile,         // the user page opened: fetch Model::profile's parts (the app limits how often)
     };
     Kind kind = Kind::play;
     PlayRequest play;
@@ -252,6 +292,11 @@ struct Settings
     int resolution = 2;           // 0: 1080p, 1: 1440p, 2: 4K (the display opens at it on launch)
     std::string timezone;         // IANA name for Home; empty: Automatic (the console's offset)
     int song_menu = 0;            // the Options menu on a song: 0 side panel, 1 pop-up at the row
+    int updates = 1;              // new versions of Spot5: 0 never look, 1 look and ask, 2 download on its own
+    // Kept with the settings, not shown among them ("Reset all settings" leaves them).
+    int starts = 0;               // times the app was opened, up to 99
+    bool star_asked = false;      // the "star Spot5 on GitHub" note was shown once
+    std::string update_skipped;   // the version the user said "Not now" to
 };
 
 // Facts for Control Room's About page.
@@ -291,6 +336,8 @@ struct Model
     bool library_loading = false;
     bool library_failed = false; // the last try brought nothing
     std::shared_ptr<const ArtistPage> artist; // the artist last opened
+    std::shared_ptr<const Profile> profile;   // null until the picture or the page has arrived
+    Update update;
     std::shared_ptr<const Queue> queue;       // null when nothing is queued
     std::shared_ptr<const Lyrics> lyrics;     // the ones asked for last
     std::shared_ptr<const Canvas> canvas;     // likewise
@@ -322,6 +369,10 @@ enum class Command : std::uint8_t
     refresh_home, // fetch Home again (R3); the app limits how often
     clear_cache,  // delete saved covers and Home (Control Room > About), then fetch again
     refresh_library, // fetch Your Library again (R3 on Library)
+    check_update,    // look for a newer version now
+    download_update, // get Model::update's version
+    cancel_update,   // stop the download, or drop the one that is ready
+    install_update,  // close the app and put the new version in
 };
 
 } // namespace screens

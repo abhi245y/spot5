@@ -319,7 +319,11 @@ void Controller::handle_commands()
             }
             break;
         case Command::quit:
-            break; // the app quits itself
+        case Command::check_update:
+        case Command::download_update:
+        case Command::cancel_update:
+        case Command::install_update:
+            break; // the app does these itself
         }
     }
 }
@@ -1012,6 +1016,8 @@ void Controller::handle_request(const screens::Request &request)
         set_recent_searches(std::move(recent));
         break;
     }
+    case Kind::profile:
+        break;
     case Kind::clear_searches:
         set_recent_searches({});
         break;

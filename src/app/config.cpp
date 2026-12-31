@@ -111,6 +111,14 @@ screens::Settings load_settings(const std::string &path, const std::string &defa
     if (settings.timezone.size() > 64)
         settings.timezone.clear(); // not a zone name: back to Automatic
     settings.song_menu = std::clamp(settings.song_menu, 0, 1);
+    read("updates", settings.updates);
+    read("starts", settings.starts);
+    read("star_asked", settings.star_asked);
+    read("update_skipped", settings.update_skipped);
+    settings.updates = std::clamp(settings.updates, 0, 2);
+    settings.starts = std::clamp(settings.starts, 0, 99);
+    if (settings.update_skipped.size() > 32)
+        settings.update_skipped.clear();
     return settings;
 }
 
@@ -135,7 +143,11 @@ bool save_settings(const screens::Settings &settings)
                                  {"reduced_motion", settings.reduced_motion},
                                  {"resolution", settings.resolution},
                                  {"timezone", settings.timezone},
-                                 {"song_menu", settings.song_menu}};
+                                 {"song_menu", settings.song_menu},
+                                 {"updates", settings.updates},
+                                 {"starts", settings.starts},
+                                 {"star_asked", settings.star_asked},
+                                 {"update_skipped", settings.update_skipped}};
     const std::string temporary = paths::kSettings + ".tmp";
     return write_file(temporary, json.dump(2)) &&
            std::rename(temporary.c_str(), paths::kSettings.c_str()) == 0;

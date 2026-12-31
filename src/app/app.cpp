@@ -617,7 +617,8 @@ void App::run()
         stbi_image_free(px);
     }
     const screens::About about = about_facts();
-    std::int64_t save_at = 0; // when to write settings.json; 0: nothing pending
+    settings.starts = std::min(settings.starts + 1, 99);
+    std::int64_t save_at = sys::monotonic_us(); // when to write settings.json; 0: nothing pending
     screens::Shell shell(context);
     PadSample samples[64];
     std::int64_t last = sys::monotonic_us();

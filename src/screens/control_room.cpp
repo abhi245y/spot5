@@ -906,10 +906,15 @@ class ControlRoom final : public Screen
                 mark_changed("Cache cleared");
                 break;
             case Ask::reset:
-                context_.settings = Settings{};
-                context_.settings.device_name = context_.default_device_name;
+            {
+                Settings fresh;
+                fresh.device_name = context_.default_device_name;
+                fresh.starts = context_.settings.starts;
+                fresh.star_asked = context_.settings.star_asked;
+                context_.settings = fresh;
                 mark_changed("Defaults restored");
                 break;
+            }
             case Ask::quit:
                 commands.push_back(Command::quit);
                 break;
