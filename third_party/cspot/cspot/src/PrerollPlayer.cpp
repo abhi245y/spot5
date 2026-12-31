@@ -141,6 +141,10 @@ int64_t PrerollPlayer::consume(const std::string& contextUri,
       CSPOT_LOG(info, "preroll: no license key for the ad file");
       return 0;
     }
+    // spot5: cancelled during the key fetch - do not resolve or consume.
+    if (alive && !alive()) {
+      return 0;
+    }
     std::vector<std::string> cdnUrls;
     {
       bell::HTTPClient::Headers sh = {
@@ -204,6 +208,12 @@ int64_t PrerollPlayer::consume(const std::string& contextUri,
         }
       }
     };
+
+    // spot5: cancelled after openStream but before the ad started - no
+    // started/muted pixels and no 0-ms EndAd for an ad never consumed.
+    if (alive && !alive()) {
+      return 0;
+    }
 
     fire(ad.trackingEvents.started);
     fire(ad.trackingEvents.muted);

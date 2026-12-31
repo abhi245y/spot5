@@ -79,6 +79,10 @@ TrackPlayer::~TrackPlayer() {
   isRunning = false;
   resetState();
   std::scoped_lock lock(runningMutex);
+  // spot5: runTask has exited (runningMutex is free), so this cancels a
+  // still-running background preroll - it aborts at its next alive check
+  // instead of emitting traffic after teardown.
+  cancelPreroll();
 }
 
 void TrackPlayer::start() {
@@ -98,6 +102,9 @@ void TrackPlayer::stop() {
   isRunning = false;
   resetState();
   std::scoped_lock lock(runningMutex);
+  // spot5: after runningMutex, so runTask (and any preroll it spawned) has
+  // exited - this cancels that thread, not a future one.
+  cancelPreroll();
 }
 
 void TrackPlayer::resetState(bool paused) {
@@ -107,10 +114,11 @@ void TrackPlayer::resetState(bool paused) {
   this->startPaused = paused;
   // spot5: a seek not done yet was meant for what played until now
   this->pendingSeekPositionMs = 0;
-  // spot5: a background preroll belongs to the session being reset - cancel it
-  // (sticky token; the ad thread aborts at its next alive check). ~TrackPlayer
-  // and stop() both route through here.
-  cancelPreroll();
+  // NOTE: no cancelPreroll() here on purpose. resetState() is also how
+  // Next/Prev/Seek/loadContext reset the player, and cancelling here would
+  // kill the background preroll on every one of them - including the preroll
+  // loadContext had just requested, and a "skippable":false ad on a mere
+  // Next. Teardown (stop/~TrackPlayer) and a new preroll's spawn cancel it.
 
   std::scoped_lock lock(dataOutMutex);
 
@@ -256,34 +264,42 @@ void TrackPlayer::runTask() {
     // the music starts immediately instead of waiting the ad out. requestPreroll()
     // marked a fresh playback session; premium goes straight to the music. The
     // ad's own clock (pixels, EndAd) runs to its end off the player thread; a
-    // reset or stop aborts it through the alive callback. The flag is consumed
-    // when the preroll is requested - a fresh session's requestPreroll() marks
-    // it again, so an aborted background preroll never steals the next one's.
+    // stop or a fresh preroll cancels it through the token. The flag is
+    // consumed only when the thread actually spawns, so a stop or reset
+    // landing mid-load leaves it set for the fresh session's gate.
     if (prerollPending.load()) {
       const std::string accountType = ctx->session->getAccountType();
       if (accountType.empty() || accountType == "premium") {
         prerollPending = false;
       } else {
-        prerollPending = false;
         std::shared_ptr<PrerollPlayer> preroll = prerollPlayer_;
         const std::string contextUri = track->ref.context;
         const std::string trackUri = track->ref.uri;
-        // Cancel any previous preroll thread and hand this one a fresh token;
-        // the thread reads the token, never `this`, so a later reset/stop or
-        // the player's destruction cancels it without a use-after-free.
         std::shared_ptr<std::atomic<bool>> cancel;
         {
           std::scoped_lock lock(prerollCancelMutex);
-          if (prerollCancel_) {
-            prerollCancel_->store(true);
+          // spot5: a stop or reset landed while this track was loading - do
+          // not spawn a thread teardown would only cancel. prerollPending
+          // stays set; the fresh session's gate re-requests.
+          if (isRunning.load() && !pendingReset.load()) {
+            // Cancel any previous preroll thread and hand this one a fresh
+            // token; the thread reads the token, never `this`, so a later
+            // reset/stop or the player's destruction cancels it without a
+            // use-after-free.
+            if (prerollCancel_) {
+              prerollCancel_->store(true);
+            }
+            cancel = std::make_shared<std::atomic<bool>>(false);
+            prerollCancel_ = cancel;
           }
-          cancel = std::make_shared<std::atomic<bool>>(false);
-          prerollCancel_ = cancel;
         }
-        std::thread([preroll, cancel, contextUri, trackUri]() {
-          preroll->consume(contextUri, trackUri,
-                          [cancel]() { return !cancel->load(); });
-        }).detach();
+        if (cancel) {
+          prerollPending = false;  // consumed only when the thread spawns
+          std::thread([preroll, cancel, contextUri, trackUri]() {
+            preroll->consume(contextUri, trackUri,
+                            [cancel]() { return !cancel->load(); });
+          }).detach();
+        }
       }
     }
 
