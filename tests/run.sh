@@ -8,7 +8,7 @@ cxx=${CXX:-clang++-18}
 cspot=third_party/cspot/cspot
 bell=$cspot/bell
 h=.deps/src/harfbuzz-11.2.1/src # text only; `make deps` fetches it
-[ $# -gt 0 ] || set -- shell_link library search home palette resampler connect playback free_ads playplay_gate now_note list_loop lyrics mp4 text
+[ $# -gt 0 ] || set -- shell_link library search home palette resampler connect playback free_ads playplay_gate audio_files now_note list_loop lyrics mp4 text
 jobs=()
 for name in "$@"; do
     sources=("tests/${name}_test.cpp")
@@ -50,6 +50,12 @@ for name in "$@"; do
         ;;
     playplay_gate)
         sources+=($bell/main/utilities/BellLogger.cpp $cspot/src/PlayPlayKeyFetcher.cpp)
+        flags=(-Itests/stubs -isystem $bell/main/io/include -isystem $bell/main/utilities/include \
+            -isystem $bell/external/nlohmann_json/include -isystem $bell/external/nanopb \
+            -I$cspot/include -I$cspot/src -Ithird_party/cspot/generated)
+        ;;
+    audio_files)
+        sources+=($bell/main/utilities/BellLogger.cpp $cspot/src/AudioFilesFetcher.cpp)
         flags=(-Itests/stubs -isystem $bell/main/io/include -isystem $bell/main/utilities/include \
             -isystem $bell/external/nlohmann_json/include -isystem $bell/external/nanopb \
             -I$cspot/include -I$cspot/src -Ithird_party/cspot/generated)

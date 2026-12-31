@@ -136,7 +136,8 @@ bell_sources=(
     "$bell/main/io/BellHTTPServer.cpp"
     "$bell/external/civetweb/CivetServer.cpp"
 )
-for name in AccessKeyFetcher AdFetch ApResolve AuthChallenges EventPublisher \
+for name in AccessKeyFetcher AdFetch ApResolve AudioFilesFetcher \
+    AuthChallenges EventPublisher \
     LoginBlob MercurySession PlainConnection Session ShannonConnection \
     Shannon TimeProvider Utils TrackQueue TrackReference CDNAudioFile \
     PlaybackState PrerollPlayer SpircHandler TrackPlayer PlayPlayKeyFetcher \

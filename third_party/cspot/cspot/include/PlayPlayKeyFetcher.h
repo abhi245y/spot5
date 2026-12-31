@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>     // for uint8_t, uint64_t
 #include <functional>  // for function
 #include <memory>      // for unique_ptr
 #include <string>

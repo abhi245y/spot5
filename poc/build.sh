@@ -91,7 +91,8 @@ bell_sources=(
     "$bell/main/utilities/NanoPBExtensions.cpp"
     "$bell/main/platform/linux/WrappedSemaphore.cpp"
 )
-for name in AccessKeyFetcher AdFetch ApResolve AuthChallenges EventPublisher \
+for name in AccessKeyFetcher AdFetch ApResolve AudioFilesFetcher \
+    AuthChallenges EventPublisher \
     LoginBlob MercurySession PlainConnection Session ShannonConnection \
     Shannon TimeProvider Utils TrackQueue TrackReference CDNAudioFile \
     PlaybackState PrerollPlayer PlayPlayKeyFetcher pplay/pcode_runtime \
