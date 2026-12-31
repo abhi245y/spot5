@@ -16,8 +16,15 @@
 #include <cstdio>
 
 #include "../shell/src/link.hpp"
+#include "service/core_protocol.hpp"
+#include "service/log_share.hpp"
+#include "service/update_release.hpp"
 #include "platform/ps5/system.hpp"
 #include "service/elf_loader.hpp"
+
+// Four links, four ports.
+static_assert(shell_link::kPort != update::kPort && shell_link::kPort != logs::kPort &&
+              shell_link::kPort != core::kPort && update::kPort != logs::kPort && update::kPort != core::kPort);
 
 extern "C"
 {

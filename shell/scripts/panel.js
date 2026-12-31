@@ -150,7 +150,7 @@
     if (!d || !Array.isArray(d.songs)) return null;
     return {
       from: str(d.from),
-      songs: d.songs.filter(function (s) { return Array.isArray(s) && str(s[0]); }).slice(0, 5)
+      songs: d.songs.filter(function (s) { return Array.isArray(s) && str(s[0]); }).slice(0, 4)
         .map(function (s) { return { id: s[0], title: str(s[1]), artist: str(s[2]) }; })
     };
   }
@@ -430,13 +430,13 @@
   function queuePane() {
     var queue = model.queue, ids = rightIds(), rows = [];
     var left = toward({ leftCandidate: "spot5-play" });
-    var inset = { height: 60, marginHorizontal: 20, paddingHorizontal: 12, justifyContent: "center" };
+    var inset = { height: 78, marginHorizontal: 20, paddingHorizontal: 12, justifyContent: "center" };
     if (queue) {
       rows.push(V({ key: "from", height: 36, marginHorizontal: 32, justifyContent: "center" },
         T(queue.from ? "Up next \u00b7 " + queue.from : "Up next", 24, { color: DIM })));
       queue.songs.forEach(function (song, i, songs) {
         rows.push(tap("song" + i, "Play " + (song.title || "next song"), inset, mix(left, { onPress: function () { jump(songs, i); } }),
-          T(song.title || "\u2026", 24), T(song.artist, 21, { color: DIM })));
+          T(song.title || "\u2026", 24), T(song.artist, 21, { color: DIM, marginTop: 2 })));
       });
       if (!queue.songs.length) rows.push(V(mix({ key: "none" }, inset), T("No more songs queued", 24, { color: DIM })));
     }

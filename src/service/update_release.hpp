@@ -23,8 +23,8 @@ constexpr const char *kManifest = "update.txt";
 constexpr const char *kSignature = "update.sig";
 // The core's update commands: a port of their own, so asking does not take over the
 // link that carries the music. One command, one reply, close (core::frame).
-constexpr int kPort = 7867;
-// In the app folder while an update waits to go in: the app then wakes the core.
+// 7864 to 7868 are Spot5's other links (shell/README.md, log_share.hpp).
+constexpr int kPort = 7869;
 // In the app folder while an update waits or is being put in; its first character says which.
 constexpr const char *kPendingMark = "update-pending";
 constexpr char kMarkStaged = '1', kMarkSwapping = '2'; // 2: old and new files side by side

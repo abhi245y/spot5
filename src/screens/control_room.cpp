@@ -655,6 +655,21 @@ class ControlRoom final : public Screen
             return !premium_ ? kQualityFree : !lossless_capable_ ? kQualityPremium : row.help;
         if (row.field == Field::check_update && model && model->update.state == Update::State::failed && !model->update.message.empty())
             return model->update.message;
+        if (row.field == Field::check_update && model)
+            switch (model->update.state)
+            {
+            case Update::State::available:
+                return "See what's new and choose Download to get the update. Spot5 checks the developer's signature "
+                       "before installing it.";
+            case Update::State::downloading:
+                return "Asks if you want to stop the download. You can keep listening and using Spot5 while the update "
+                       "downloads.";
+            case Update::State::ready:
+                return "The update is ready to install. Installing it closes Spot5 for a moment, and your PS5 tells you "
+                       "when to open it again.";
+            default:
+                break;
+            }
         return row.help;
     }
 

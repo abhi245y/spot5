@@ -50,6 +50,7 @@ constexpr float kTileW = (gfx::kVirtualWidth - 2.0f * kMargin - 3.0f * kTileGap)
 constexpr float kTileH = 84.0f;
 // Hero.
 constexpr float kHeroArt = 760.0f; // the square in the top right corner
+constexpr float kHeroUp = 125.0f; // of it above the screen: covers have badges in that corner, and so has the bar
 constexpr float kHeroTextWidth = 1120.0f;
 // Now-playing bar.
 
@@ -70,10 +71,21 @@ std::string plain_text(const std::string &value)
     return out;
 }
 
+enum class Picture
+{
+    none,
+    small,
+    large,
+    wide,
+};
+
 struct Hero
 {
     Card card;
     std::string shelf;
+    Picture picture = Picture::none, before = Picture::none; // now, and the one fading out
+    tween::Timer better{};
+    float age = 0.0f; // on screen
 };
 
 class Home final : public Screen
@@ -128,6 +140,18 @@ class Home final : public Screen
             hero_.start(context_.settings.reduced_motion ? 0.12f : 0.42f);
             focus_still_ = 0.0f;
         }
+        // A better picture that comes later fades over the first.
+        shown_.age += dt;
+        if (const Picture best = best_picture(shown_); best == Picture::large && shown_.picture == Picture::small)
+            shown_.picture = best; // the same picture in the same place
+        else if (best != shown_.picture)
+        {
+            shown_.before = shown_.picture;
+            shown_.picture = best;
+            shown_.better.start(0.32f);
+        }
+        shown_.better.update(dt);
+        previous_.better.update(dt);
         hero_.update(dt);
         focus_still_ += dt;
         apply_palette();
@@ -433,24 +457,11 @@ class Home final : public Screen
         const Card &card = hero.card;
         list.push_opacity(alpha);
         list.push_still();
-
-        // Landscape art when Spotify has it: a full-bleed banner behind the
-        // text (the square cover then steps aside).
-        const Art wide = art(card.wide);
-        if (wide.texture)
-            draw_banner(list, wide, slide);
-        else
-        {
-            // Else the cover itself, melting out of the corner; it drifts closer, barely.
-            const Art large = art(card.image_large);
-            const Art cover = large.texture ? large : art(card.image);
-            const float grow = context_.settings.reduced_motion ? 0.0f : 14.0f * ui::breathe(clock_, 16.0f);
-            if (cover.texture)
-                list.image_melt(cover.texture,
-                           {gfx::kVirtualWidth - kHeroArt - grow + slide * 1.4f, -grow * 0.5f, kHeroArt + grow, kHeroArt + grow},
-                           gfx::kFullUv, Color::rgb(0xffffff, 0.92f), 0.62f, 0.55f);
-            list.gradient_rect({0, 0, gfx::kVirtualWidth, 200}, 0, Color::rgb(0x000000, 0.38f), Color::rgb(0x000000, 0.0f));
-        }
+        const float t = hero.better.running ? hero.better.progress() : 1.0f;
+        draw_picture(list, card, hero.before, 1.0f - tween::smoothstep((t - 0.4f) / 0.6f), slide);
+        draw_picture(list, card, hero.picture, tween::smoothstep(t / 0.6f), slide);
+        // The bar's names and the user's picture stand on this, whatever the artwork has there.
+        list.gradient_rect({0, 0, gfx::kVirtualWidth, 230}, 0, Color::rgb(0x000000, 0.66f), Color::rgb(0x000000, 0.0f));
 
         list.pop_transform();
         list.pop_opacity();
@@ -461,6 +472,38 @@ class Home final : public Screen
         ui::text(list, fonts.regular, card.subtitle, x, 310, 28, kWhite.with_alpha(0.8f));
         ui::paragraph(list, fonts.regular, plain_text(card.description), x, 364, 26, kHeroTextWidth - 200,
                       38, kWhite.with_alpha(0.8f), 2);
+        list.pop_opacity();
+    }
+
+    Picture best_picture(const Hero &hero) const
+    {
+        const Card &card = hero.card;
+        const bool wide = art(card.wide).texture;
+        if (!wide && !card.wide.empty() && hero.age < 1.2f)
+            return Picture::none; // on its way: the cover first would be the same face in another place
+        return wide                            ? Picture::wide
+               : art(card.image_large).texture ? Picture::large
+               : art(card.image).texture       ? Picture::small
+                                               : Picture::none;
+    }
+
+    // Landscape art when Spotify has it: a full-bleed banner behind the text (the square cover then
+    // steps aside). Else the cover itself, melting out of the corner; it drifts closer, barely.
+    void draw_picture(gfx::DrawList &list, const Card &card, Picture which, float alpha, float slide) const
+    {
+        const Art cover = art(which == Picture::wide ? card.wide : which == Picture::large ? card.image_large : card.image);
+        if (which == Picture::none || !cover.texture || alpha <= 0.01f)
+            return;
+        list.push_opacity(alpha);
+        if (which == Picture::wide)
+            draw_banner(list, cover, slide);
+        else
+        {
+            const float grow = context_.settings.reduced_motion ? 0.0f : 14.0f * ui::breathe(clock_, 16.0f);
+            list.image_melt(cover.texture,
+                            {gfx::kVirtualWidth - kHeroArt - grow + slide * 1.4f, -kHeroUp - grow * 0.5f, kHeroArt + grow, kHeroArt + grow},
+                            gfx::kFullUv, Color::rgb(0xffffff, 0.92f), 0.62f, 0.55f);
+        }
         list.pop_opacity();
     }
 
@@ -488,7 +531,6 @@ class Home final : public Screen
         // no edge against the moving backdrop).
         list.image_gradient(wide.texture, r, uv, kWhite, kWhite.with_alpha(0.0f), 0.0f);
         const Color base = palette_[0].value();
-        list.gradient_rect({0, 0, gfx::kVirtualWidth, 220}, 0, Color::rgb(0x000000, 0.45f), Color::rgb(0x000000, 0.0f));
         // Down to the foot of the screen: an end at the banner's would show as a line.
         list.gradient_rect_h({0, 0, 1300, gfx::kVirtualHeight}, 0, base.with_alpha(0.85f), base.with_alpha(0.0f));
     }
@@ -499,11 +541,11 @@ class Home final : public Screen
         list.push_opacity(in);
         if (hero_.running)
         {
-            // The lights cross over; the old art and words are all but gone before the new ones come.
+            // The new art comes over the old one; the old words are all but gone before the new ones come.
             const float t = hero_.progress();
-            draw_hero_item(list, previous_, 1.0f - tween::smoothstep(t * 3.2f), 1.0f - tween::smoothstep(t * 5.0f), 0.0f);
+            draw_hero_item(list, previous_, 1.0f - tween::smoothstep((t - 0.2f) / 0.5f), 1.0f - tween::smoothstep(t * 5.0f), 0.0f);
             const float arrive = tween::clamp01((t - 0.18f) / 0.82f);
-            draw_hero_item(list, shown_, tween::smoothstep((t - 0.17f) / 0.42f), tween::smoothstep(arrive * 2.0f),
+            draw_hero_item(list, shown_, tween::smoothstep(t / 0.55f), tween::smoothstep(arrive * 2.0f),
                            26.0f * (1.0f - tween::quint_out(arrive)));
         }
         else

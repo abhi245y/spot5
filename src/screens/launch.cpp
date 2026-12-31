@@ -172,7 +172,7 @@ class Launch final : public Screen
         }
         // Its words stay long enough to be read: a quick step may get none.
         said_age_ += dt;
-        if (said_ != step_ && (said_age_ > 0.9f || failed || model.step == Step::done))
+        if (said_ != step_ && ((said_age_ > 0.9f && step_age_ > 0.35f) || failed || model.step == Step::done))
         {
             said_before_ = said_;
             said_ = step_;

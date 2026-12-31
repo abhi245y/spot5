@@ -129,6 +129,7 @@ class Shell
     bool notice_stays_ = false;
     void consider_notes(const Model &model, const InputFrame &input, float dt, ui::Feedback &feedback);
     Note note_;
+    float lost_ = 0.0f; // seconds since the connection went
     float still_ = 0.0f; // seconds since the last button
 };
 

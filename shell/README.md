@@ -19,7 +19,7 @@ Spot5 app (screens) ──127.0.0.1:7866──▶ core payload ──127.0.0.1:7
 
 ## Living beside Dcord and others
 
-- Own names for everything: ports 7864 to 7867, `/data/spot5`, `[spot5]` log lines, `__spot5` globals,
+- Own names for everything: ports 7864 to 7869, `/data/spot5`, `[spot5]` log lines, `__spot5` globals,
   process names `spot5-*.elf`. Spot5 never ends or restarts SceShellUI or another program's process.
 - Loading into SceShellUI takes turns through `/data/shellui-coord/pt.lock`, as Dcord does. Dcord's card
   loader comes 15 s after a home screen start and gives up when the lock stays busy for 5 s, so Spot5

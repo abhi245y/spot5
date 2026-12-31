@@ -99,8 +99,18 @@ class ProfilePage final : public Screen
             fact_ = 0;
             fact_age_ = 0.0f;
         }
+        if (!profile_ || model.username != user_)
+        {
+            user_ = model.username;
+            answered_ = false;
+            known_.snap(0.0f);
+        }
+        else if (!profile_->loading)
+            answered_ = true;
         if (count(row_) == 0)
             row_ = kActions;
+        if (row_ == kActions)
+            at_[kActions] = std::min(at_[kActions], count(kActions) - 1);
         for (int r = kSongs; r < kRows; ++r)
             at_[r] = std::clamp(at_[r], 0, std::max(0, count(r) - 1));
 
@@ -134,6 +144,8 @@ class ProfilePage final : public Screen
         music_.update(dt, 3.0f);
         more_.target = has_more() ? 1.0f : 0.0f;
         more_.update(dt, 6.0f);
+        known_.target = waits() ? 0.0f : 1.0f;
+        known_.update(dt, 6.0f);
         fact_age_ += dt;
         if (facts_.size() > 1 && fact_age_ > kFactSeconds)
         {
@@ -188,12 +200,19 @@ class ProfilePage final : public Screen
         return row == kArtists ? profile_->top_artists : row == kRecent ? profile_->recent : row == kPlaylists ? profile_->public_playlists : kNone;
     }
 
+    // The first answer from Spotify is not here yet. What the app knows by itself waits too, so that the page
+    // comes whole: no shelf pushes in above another, no button moves away under the focus.
+    bool waits() const { return !answered_; }
+
     int count(int row) const
     {
         if (row == kActions)
-            return has_songs() ? 2 : 1;
+            return has_play() ? 2 : 1;
+        if (waits())
+            return 0;
         return row == kSongs ? (profile_ ? static_cast<int>(profile_->top_songs.size()) : 0) : static_cast<int>(cards(row).size());
     }
+    bool has_play() const { return waits() || has_songs(); } // its place is kept until it is known
     bool has_songs() const { return profile_ && !profile_->top_songs.empty(); }
     bool has_more() const { return count(kSongs) + count(kArtists) + count(kRecent) + count(kPlaylists) > 0; }
 
@@ -221,9 +240,9 @@ class ProfilePage final : public Screen
     Rect action_rect(int index) const
     {
         const float play = 330.0f;
-        const bool first = index == 0 && has_songs();
+        const bool first = index == 0 && has_play();
         return first ? Rect{kTextX, kActionsY, play, kActionH}
-                     : Rect{kTextX + (has_songs() ? play + 20.0f : 0.0f), kActionsY, 190, kActionH};
+                     : Rect{kTextX + (has_play() ? play + 20.0f : 0.0f), kActionsY, 190, kActionH};
     }
 
     // On the page, before it scrolls.
@@ -280,7 +299,12 @@ class ProfilePage final : public Screen
     void choose(const Model &model, ui::Feedback &feedback)
     {
         press_.trigger();
-        if (row_ == kActions && has_songs() && at_[kActions] == 0)
+        if (row_ == kActions && at_[kActions] == 0 && waits())
+        {
+            feedback.play(audio::Cue::error, 1.0f, 0.0f, 0.6f);
+            nudge_.trigger();
+        }
+        else if (row_ == kActions && has_songs() && at_[kActions] == 0)
         {
             feedback.play(audio::Cue::select);
             play_songs(model, 0);
@@ -418,8 +442,9 @@ class ProfilePage final : public Screen
             ui::text(list, fonts.semibold, plan, x + 16, 337.5f, 21, kWhite);
             x += w + 22;
         }
-        if (profile_)
+        if (profile_ && known_.value > 0.01f)
         {
+            list.push_opacity(known_.value);
             const std::pair<int, const char *> numbers[] = {{profile_->followers, profile_->followers == 1 ? "follower" : "followers"},
                                                             {profile_->following, "following"},
                                                             {profile_->playlists, profile_->playlists == 1 ? "public playlist" : "public playlists"}};
@@ -430,6 +455,7 @@ class ProfilePage final : public Screen
                 x += ui::text(list, fonts.semibold, std::to_string(value), x, 338, 24, kWhite) + 9;
                 x += ui::text(list, fonts.regular, what, x, 338, 24, kWhite.with_alpha(0.68f)) + 28;
             }
+            list.pop_opacity();
         }
         list.pop_opacity();
 
@@ -452,12 +478,14 @@ class ProfilePage final : public Screen
     {
         const ui::Fonts &fonts = context_.fonts;
         list.push_opacity(in);
-        if (has_songs())
+        if (has_play())
         {
             const Rect play = action_rect(0);
+            list.push_opacity(0.4f + 0.6f * more_.value);
             list.rounded_rect(play, play.h * 0.5f, kGreen);
             list.triangle({play.x + 34, play.cy() - 11, 20, 22}, kNight, 0.0f, 1.5708f);
             ui::text(list, fonts.semibold, "Play your top songs", play.x + 70, play.cy() + 9, 25, kNight);
+            list.pop_opacity();
         }
         const Rect settings = action_rect(1);
         list.bordered_rect(settings, settings.h * 0.5f, kWhite.with_alpha(0.1f), 1.5f, kWhite.with_alpha(0.28f));
@@ -488,7 +516,7 @@ class ProfilePage final : public Screen
         if (!has_more())
         {
             const float in = tween::stagger(age_, 4, 0.07f, 0.6f);
-            if (!profile_ || profile_->loading)
+            if (waits() || profile_->loading)
             {
                 // The first shelf's shape, breathing, until it is here.
                 for (int i = 0; i < 6; ++i)
@@ -580,7 +608,7 @@ class ProfilePage final : public Screen
         list.push_opacity(tween::stagger(age_, 6, 0.08f, 0.5f));
         ui::Hint hints[5];
         int n = 0;
-        const bool plays = row_ == kSongs || (row_ == kActions && has_songs() && at_[kActions] == 0);
+        const bool plays = row_ == kSongs || (row_ == kActions && has_play() && at_[kActions] == 0);
         hints[n++] = {ui::Button::cross, plays ? "Play" : "Open"};
         if (row_ == kSongs && !context_.song_menu_open)
             hints[n++] = {ui::Button::options, "More"};
@@ -594,6 +622,8 @@ class ProfilePage final : public Screen
 
     Context &context_;
     std::shared_ptr<const Profile> profile_;
+    std::string user_;
+    bool answered_ = false; // the first whole answer for this user came
     bool ask_ = false; // the page opened: ask for what is new
     int row_ = kActions;
     std::array<int, kRows> at_{}; // the focus in each row
@@ -602,7 +632,7 @@ class ProfilePage final : public Screen
     Outline ring_;
     Lifts lifts_[kRows];
     ui::SpringColor light_[4];
-    tween::Spring music_, more_;
+    tween::Spring music_, more_, known_;
     ui::Pulse nudge_, press_;
     std::vector<std::string> facts_;
     std::size_t fact_ = 0;

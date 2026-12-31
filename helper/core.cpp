@@ -275,7 +275,7 @@ class Core
     void start_updates()
     {
         if (!update_.start())
-            hui::sys::log("[CORE] no updater: its port is taken");
+            hui::sys::log("[CORE] no updater (%d)", errno);
     }
 
     // Until asked to quit, or nobody needs it any more. An update under way comes first.
@@ -528,7 +528,7 @@ class Core
         return engine_->lossless_capable() ? 3 : account == "premium" ? 2 : 1;
     }
 
-    // The card's second line: the next five songs, and the list's name when it is known.
+    // The card's second line: the songs after it, and the list's name when it is known.
     service::UpNext up_next(const std::vector<std::string> &queue, int index, const NowPlaying &now)
     {
         service::UpNext next;

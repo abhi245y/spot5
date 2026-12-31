@@ -411,7 +411,9 @@ void Shell::update(const Model &model, const InputFrame &input, float dt, ui::Fe
     live_.target = model.has_track && !model.paused ? 1.0f : 0.0f;
     live_.update(dt, 2.0f);
     std::string status;
-    if (model.connection == Connection::reconnecting)
+    // Most drops are over within a second: not worth a word.
+    lost_ = model.connection == Connection::reconnecting ? lost_ + dt : 0.0f;
+    if (lost_ > 1.0f)
         status = "Reconnecting";
     else if (!model.busy.empty())
         status = model.busy;
@@ -444,6 +446,8 @@ void Shell::consider_notes(const Model &model, const InputFrame &input, float dt
     constexpr int kStarStarts = 3;
     const bool touched = input.pressed != 0 || input.nav != Direction::none;
     still_ = touched ? 0.0f : still_ + dt;
+    if (!is_tab(current_))
+        note_.dismiss(); // Now Playing has its controls there
     note_.update(dt, context_.settings.reduced_motion);
     if (note_.up() || menu_open_ || song_menu_.is_open() || transition_.running || !is_tab(current_) ||
         model.connection != Connection::ready || still_ < 2.0f)
@@ -550,7 +554,7 @@ void Shell::compose(gfx::Renderer &renderer, const Model &model)
     case Move::arrive:
     {
         // The launch screen dissolves as its lights turn into Home's; the mark goes on ahead.
-        const float out = 1.0f - tween::smoothstep(t * 2.6f);
+        const float out = 1.0f - tween::smoothstep(t * 3.4f);
         const float in = tween::smoothstep((t - 0.16f) / 0.46f);
         record(old, previous_, model, out, 0.0f, 0.0f, 1.0f + 0.05f * tween::cubic_in(t * 2.0f));
         record(now, current_, model, in, 0.0f, 0.0f, 1.0f); // its shelves rise by themselves
@@ -674,7 +678,7 @@ void Shell::draw_nav(gfx::DrawList &list, const Model &model) const
 // The now-playing bar: top right, or under a list's cover.
 gfx::Rect Shell::mini_rect() const
 {
-    const float d = dock_.value;
+    const float d = dock_.value < 0.5f ? 0.0f : 1.0f; // it fades over: no trip across the screen
     const gfx::Rect corner{1740 - 26 - 540, kNavCy - 32, 540, 64};
     const gfx::Rect docked{kPageCover.x, kPageCover.y + kPageCover.h + 40, kPageCover.w, 64};
     return {tween::lerp(corner.x, docked.x, d), tween::lerp(corner.y, docked.y, d), tween::lerp(corner.w, docked.w, d), 64};
@@ -690,7 +694,7 @@ void Shell::draw_overlays(gfx::DrawList &list, const Model &model)
     bar.x += 30.0f * (1.0f - mini_.value) * (1.0f - d);
     if (mini_.value > 0.01f && model.has_track)
     {
-        list.push_opacity(mini_.value);
+        list.push_opacity(tween::clamp01((mini_.value - 0.25f) / 0.75f) * tween::smoothstep(std::fabs(2.0f * d - 1.0f)));
         list.shadow({bar.x, bar.y + 10, bar.w, bar.h}, 18, 30, Color::rgb(0x000000, 0.5f));
         list.glass(glass_texture_, bar, 18, Color::rgb(0xffffff));
         list.rounded_rect(bar, 18, kNight.with_alpha(0.5f));
@@ -731,7 +735,9 @@ void Shell::draw_overlays(gfx::DrawList &list, const Model &model)
     {
         // Left of the now-playing bar, else left of the user's picture,
         // else in the corner.
-        const float right = mini_.value > 0.5f && d < 0.5f ? bar.x - 16 : is_tab(current_) ? 1748.0f : kRight;
+        // It makes way before the bar comes.
+        const float alone = is_tab(current_) ? 1748.0f : kRight;
+        const float right = d < 0.5f ? tween::lerp(alone, bar.x - 16, tween::smoothstep(mini_.value * 3.0f)) : alone;
         const float w = status_width_.value;
         const gfx::Rect pill{right - w + 24.0f * (1.0f - shown), 56, w, 52};
         list.push_opacity(shown);

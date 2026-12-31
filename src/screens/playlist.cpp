@@ -95,6 +95,7 @@ class Playlist final : public Screen
     {
         age_ = 0.0f;
         asked_.clear(); // the controller knows what is still on its way
+        last_.reset();
     }
 
     void update(const Model &model, const InputFrame &input, float dt, ui::Feedback &feedback,
@@ -103,7 +104,7 @@ class Playlist final : public Screen
         age_ += dt;
         clock_ += dt;
         const PlaylistPage *page = model.page.get();
-        if (!page)
+        if (!page || (last_ && page->card.uri.empty())) // left with Back: it only fades out
             return;
         if (page->card.uri != uri_)
         {
@@ -124,6 +125,8 @@ class Playlist final : public Screen
             asked_.clear();
             pill_.snap(focus_rect(*page));
         }
+        if (!uri_.empty())
+            last_ = model.page;
         const int rows = static_cast<int>(page->tracks.size());
         navigate(input, dt, feedback, rows);
         if (!page->error.empty())
@@ -213,7 +216,8 @@ class Playlist final : public Screen
     void draw(const Model &model, Frame &frame) const override
     {
         light_stage(frame.backdrop, palette_, context_.settings.reduced_motion ? 0.0f : clock_, 0.22f, 0.38f);
-        const PlaylistPage *page = model.page.get();
+        // Left with Back, the page keeps its songs while it fades out.
+        const PlaylistPage *page = last_ && model.page && model.page->card.uri.empty() ? last_.get() : model.page.get();
         if (!page)
             return;
         gfx::DrawList &list = frame.scene;
@@ -354,7 +358,10 @@ class Playlist final : public Screen
         const Color targets[4] = {gfx::mix(p.dark, Color::rgb(0x05060c), 0.45f), gfx::mix(p.dark, p.mid, 0.3f),
                                   p.mid, gfx::mix(p.mid, p.accent, 0.5f)};
         for (int i = 0; i < 4; ++i)
-            palette_[i].target(targets[i]);
+            if (age_ < 0.15f) // it comes in its own light, not the last page's
+                palette_[i].snap(targets[i]);
+            else
+                palette_[i].target(targets[i]);
     }
 
     Color accent() const
@@ -566,6 +573,7 @@ class Playlist final : public Screen
 
     Context &context_;
     std::string uri_; // the page shown (a new one resets the focus)
+    std::shared_ptr<const PlaylistPage> last_; // the page last shown
     std::map<std::string, Spot> left_; // where the focus was on pages left behind
     Zone zone_ = Zone::actions;
     int action_ = 0;

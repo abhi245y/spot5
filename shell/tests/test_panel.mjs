@@ -126,7 +126,7 @@ const playing = { v: 1, signed_in: true, track: "spotify:track:1", title: "\u591
   shuffle: false, repeat: false, quality: 2, max_quality: 3, playing: 2, sleep: 0, sleep_left: 0 };
 const songId = (n) => String(n).repeat(22);
 const upNext = { v: 1, from: "THE BOOK", songs: [1, 2, 3, 4, 5].map((n) => [songId(n), n === 1 ? "Gunj\u014d" : "Song " + n, "YOASOBI"]) };
-const whole = ["progress", "shuffle", "previous", "play", "next", "repeat", "volume", "song0", "song1", "song2", "song3", "song4", "quality", "sleep", "stop"];
+const whole = ["progress", "shuffle", "previous", "play", "next", "repeat", "volume", "song0", "song1", "song2", "song3", "quality", "sleep", "stop"];
 
 // 1. One panel, driven like a user would.
 {
@@ -194,7 +194,7 @@ const whole = ["progress", "shuffle", "previous", "play", "next", "repeat", "vol
   show(playing);
   let c = card();
   assert.ok(c.text.includes(playing.title) && c.text.includes("YOASOBI") && c.text.includes("THE BOOK"));
-  assert.ok(c.text.includes("Up next \u00b7 THE BOOK") && c.text.includes("Gunj\u014d") && c.text.includes("Song 5"));
+  assert.ok(c.text.includes("Up next \u00b7 THE BOOK") && c.text.includes("Gunj\u014d") && !c.text.includes("Song 5"));
   assert.ok(c.text.includes("3:35") && c.text.includes("320 kbps") && c.text.includes("\u2039  Off  \u203a"));
   assert.ok(c.images.includes(playing.cover));
   assert.deepEqual(Object.keys(c.tap), whole);
@@ -376,13 +376,13 @@ const whole = ["progress", "shuffle", "previous", "play", "next", "repeat", "vol
   side("quality", "onRightKeyDown");
   assert.deepEqual(w.commands, [], "nothing the account may not choose");
   assert.ok(card().text.includes("Lossless"), "the chip says what is heard");
-  assert.equal(card().tap.quality.focusCustomSettings.upCandidate, "spot5-song4");
+  assert.equal(card().tap.quality.focusCustomSettings.upCandidate, "spot5-song3");
   assert.equal(card().tap.repeat.focusCustomSettings.rightCandidate, "spot5-song0");
 
   // One song left, and a focused row that goes.
   show(playing);
-  card().tap.song4.onFocus();
-  w.focused = "spot5-song4";
+  card().tap.song3.onFocus();
+  w.focused = "spot5-song3";
   show(playing, { ...upNext, from: "", songs: [] });
   settle();
   c = card();
