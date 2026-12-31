@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <fstream>
 #include <mutex>
+#include <set>
 #include <sstream>
 
 #include <sys/stat.h>
@@ -29,7 +30,7 @@ namespace
 {
 constexpr const char *kKept[] = {"/cspot-creds.json", "/settings.json", "/searches.json", "/config.json"};
 constexpr const char *kRestoring = "/restoring"; // among the copies: they are not all back yet
-bool g_not_back = false; // ... and the last try failed: the copies stay as they are
+std::set<std::string> g_not_back; // the ones whose last try failed: their copies stay as they are
 
 // Written beside and renamed over: a cut never leaves half a login.
 bool copy_over(const std::string &path, const std::string &contents)
@@ -60,11 +61,11 @@ void keep_copies(const std::string &from, const std::string &to)
 {
     static std::mutex lock; // the login is saved on another thread than the settings
     std::scoped_lock guard(lock);
-    if (g_not_back)
-        return;
     mkdir(to.c_str(), 0700);
     for (const std::string name : kKept)
     {
+        if (g_not_back.contains(name))
+            continue;
         const std::string now = read_file(from + name), kept = read_file(to + name);
         if (now.empty() && !kept.empty())
             std::remove((to + name).c_str());
@@ -79,16 +80,17 @@ void restore_copies(const std::string &from, const std::string &to)
     if (!fresh && read_file(from + kRestoring).empty())
         return;
     bool begun = false;
-    g_not_back = false;
+    g_not_back.clear();
     for (const std::string name : kKept)
         if (const std::string kept = read_file(from + name); !kept.empty() && read_file(to + name).empty())
         {
             begun = begun || copy_over(from + kRestoring, "1");
             const bool back = copy_over(to + name, kept);
-            g_not_back = g_not_back || !back;
+            if (!back)
+                g_not_back.insert(name);
             std::printf("[APP] %s %s\n", back ? "put back" : "could not put back", name.c_str() + 1);
         }
-    if (!g_not_back)
+    if (g_not_back.empty())
         std::remove((from + kRestoring).c_str());
 }
 

@@ -61,7 +61,7 @@ struct ProfileNews
     screens::Profile parts; // only what came; `recent` holds the profile's artists
     bool page = false;      // answers profile_page()
     bool view = false;      // ... with the profile's lists
-    bool top = false;       // ... with this month's artists and songs
+    int top = 0;            // ... with this month's artists (1) and songs (2)
 };
 
 class Browser

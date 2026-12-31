@@ -291,6 +291,9 @@ void settings_of_a_wrong_type()
         app::write_file(here + "/settings.json", "defaults");
         app::keep_copies(here, kept);
         assert(app::read_file(kept + "/settings.json") == "{}" && !app::read_file(kept + "/restoring").empty());
+        std::remove((here + "/cspot-creds.json").c_str()); // signed out meanwhile: that copy goes
+        app::keep_copies(here, kept);
+        assert(app::read_file(kept + "/cspot-creds.json").empty());
         assert(std::system(("rm -rf " + here + "/settings.json*").c_str()) == 0);
         app::restore_copies(kept, here);
         assert(app::read_file(here + "/settings.json") == "{}" && app::read_file(kept + "/restoring").empty());

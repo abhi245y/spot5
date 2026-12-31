@@ -57,9 +57,9 @@ std::string profile_image(const std::string &url);
 // user-profile-view/v3/profile/{user} -> name, picture, counts, public
 // playlists and (as `recent`) the artists played lately. False if not one.
 bool parse_profile(const std::string &reply, screens::Profile &out);
-// userTopContent, this month's artists and songs.
+// userTopContent, this month's artists (1) and songs (2): which of them came.
 std::string top_variables();
-bool parse_top_content(const std::string &reply, screens::Profile &out);
+int parse_top_content(const std::string &reply, screens::Profile &out);
 // What was played lately, from what the app has already: Home's shelf, else
 // Your Library's Recents order, else `fallback` (the profile's artists).
 std::vector<screens::Card> recent_cards(const screens::HomePage *home, const screens::Library *library,

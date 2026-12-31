@@ -417,6 +417,12 @@ void installing()
     // Opened in the last moment: nothing is touched, and it goes in the next time.
     assert(update::install(p) == update::kInUse && holds(kOld) && read(p.app + "/update-pending") == "1\n");
     assert(update::recover(p) == "1.3.0");
+    // Neither is a rollback while it is open, and whoever opens it from there sees that.
+    const std::string note = read(p.work + "/journal");
+    write(p.work + "/journal", "restoring" + note.substr(note.find(' ')));
+    assert(update::install(p) == update::kInUse && holds(kOld) && read(p.app + "/update-pending") == "2\n");
+    write(p.work + "/journal", note);
+    write(p.app + "/update-pending", "1\n");
     assert(!update::store_running(p));
     mkdir((p.sandbox + "/PPSA99000_000").c_str(), 0777);
     mkdir((p.sandbox + "/PPSA99000_000/app0").c_str(), 0777);

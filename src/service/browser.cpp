@@ -1181,7 +1181,7 @@ void Browser::fetch_profile_page(const std::string &username)
     if (view.status != 429) // told to slow down: nothing more now
     {
         const Reply top = graphql("userTopContent", library::kUserTopContent, library::top_variables());
-        news.top = top.status == 200 && library::parse_top_content(top.body, news.parts);
+        news.top = top.status == 200 ? library::parse_top_content(top.body, news.parts) : 0;
     }
     hui::sys::log("[HOME] profile page: %zu playlists, %zu artists played, %zu top artists, %zu top songs",
                   news.parts.public_playlists.size(), news.parts.recent.size(), news.parts.top_artists.size(),

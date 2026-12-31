@@ -354,13 +354,11 @@ std::string top_variables()
         .dump();
 }
 
-bool parse_top_content(const std::string &reply, screens::Profile &out)
+int parse_top_content(const std::string &reply, screens::Profile &out)
 {
     const json profile = field(field(field(parse_reply(reply), "data"), "me"), "profile");
     const json artists = field(field(profile, "topArtists"), "items");
     const json tracks = field(field(profile, "topTracks"), "items");
-    if (!artists.is_array() && !tracks.is_array())
-        return false;
     const auto artist_card = [](const json &data) {
         screens::Card card;
         card.uri = str(data, "uri");
@@ -408,7 +406,7 @@ bool parse_top_content(const std::string &reply, screens::Profile &out)
             row.image = profile_image(pick(field(album, "coverArt"), 300));
             out.top_songs.push_back(std::move(row));
         }
-    return true;
+    return (artists.is_array() ? 1 : 0) | (tracks.is_array() ? 2 : 0);
 }
 
 std::vector<screens::Card> recent_cards(const screens::HomePage *home, const screens::Library *library,

@@ -593,6 +593,8 @@ void Controller::start_session(std::shared_ptr<cspot::LoginBlob> login, std::uin
     {
         profile_fetching_ = false;
         profile_.loading = false;
+        profile_.failed = true;
+        profile_page_ms_ = 0; // asked for again at once
         publish_profile();
     }
     session_since_ms_ = now_ms();
@@ -714,11 +716,11 @@ void Controller::adopt_profile(service::ProfileNews news)
             profile_.public_playlists = std::move(got.public_playlists);
             profile_.recent = std::move(got.recent);
         }
-        if (!got.top_artists.empty())
+        if (news.top & 1)
             profile_.top_artists = std::move(got.top_artists);
-        if (!got.top_songs.empty())
+        if (news.top & 2)
             profile_.top_songs = std::move(got.top_songs);
-        profile_.failed = !news.view || !news.top;
+        profile_.failed = !news.view || news.top != 3;
         profile_.loading = false;
         profile_fetching_ = false;
     }

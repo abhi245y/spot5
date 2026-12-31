@@ -72,7 +72,7 @@ int main()
     }
     screens::Profile capped;
     assert(library::parse_profile(many + "]}", capped) && capped.public_playlists.size() == 10);
-    assert(library::parse_top_content(artists + "]}}}}}", capped) && capped.top_artists.size() == 10);
+    assert(library::parse_top_content(artists + "]}}}}}", capped) == 1 && capped.top_artists.size() == 10);
     assert(capped.top_songs.empty());
 
     // This month's top.

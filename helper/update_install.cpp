@@ -491,17 +491,17 @@ std::string install(const Places &places)
         remove_tree(places.work);
         return "Spot5 was changed by hand, so the update was dropped.";
     }
+    if (!write_mark(places, kMarkSwapping) && journal.state != Journal::State::restoring)
+        return kNotReplaced;
+    // Whoever opens Spot5 from here on sees the mark; whoever did just before is seen here.
+    if (app_running(places))
+    {
+        if (journal.state == Journal::State::staged)
+            write_mark(places, kMarkStaged);
+        return kInUse;
+    }
     if (journal.state != Journal::State::restoring)
     {
-        if (!write_mark(places, kMarkSwapping))
-            return kNotReplaced;
-        // Whoever opens Spot5 from here on sees the mark; whoever did just before is seen here.
-        if (app_running(places))
-        {
-            if (journal.state == Journal::State::staged)
-                write_mark(places, kMarkStaged);
-            return kInUse;
-        }
         if (!write_journal(places, "swapping", journal))
         {
             if (journal.state == Journal::State::staged)
