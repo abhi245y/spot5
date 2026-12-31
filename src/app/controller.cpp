@@ -144,9 +144,13 @@ void Controller::apply(const screens::Settings &settings)
     service::Browser::allow_lyrics(settings.lyrics);
     std::scoped_lock guard(lock_);
     pending_settings_ = settings;
-    // The app must not take the old level back while this waits for a busy controller.
+    // The app must not take the old values back while this waits for a busy controller.
     if (status_.volume >= 0)
         status_.volume = settings.volume;
+    if (status_.quality >= 0)
+        status_.quality = settings.quality;
+    if (status_.repeat >= 0)
+        status_.repeat = settings.repeat;
 }
 
 void Controller::request(const screens::Request &request)
@@ -1178,6 +1182,8 @@ void Controller::step_queue()
     queue_context_ = std::move(context);
     if (queue_from_.empty()) // kept: the page it was started from may be gone later
         queue_from_ = title_of(queue_context_);
+    if (!queue_from_.empty()) // the Control Center card names the list too
+        session_->engine().set_list_name(queue_context_, queue_from_);
     queue_index_ = index;
     queue_uris_ = std::move(uris);
     queue_dirty_ = false;
@@ -1355,6 +1361,8 @@ void Controller::publish_now_playing()
                       now.title.c_str());
     status_.now_playing = now;
     status_.volume = pending_settings_ ? pending_settings_->volume : session_->engine().volume();
+    status_.quality = pending_settings_ ? pending_settings_->quality : session_->engine().quality();
+    status_.repeat = pending_settings_ ? static_cast<int>(pending_settings_->repeat) : session_->engine().repeat();
     // A notice that stays is about playback having stopped.
     if (status_.notice_stays && !now.paused)
     {

@@ -14,6 +14,8 @@
 #include "link.hpp"
 #include "service/card_state.hpp"
 #include "service/core_protocol.hpp"
+#include "service/list_loop.hpp"
+#include "service/sleep_timer.hpp"
 
 namespace
 {
@@ -132,6 +134,110 @@ void card_lines()
     assert(!watch.changed(card, 900000000)); // paused: time stands still
 }
 
+// The menu's fields and its second line, with the longest names there can be.
+void card_menu_lines()
+{
+    service::CardState card;
+    card.signed_in = true;
+    card.title = card.artist = card.album = card.device = std::string(1000, '"');
+    card.track = "spotify:episode:" + std::string(22, 'z');
+    card.cover = "/user/data/spot5/shell/cover-18446744073709551615.jpg";
+    card.duration_ms = card.position_ms = 4294967295u;
+    card.shuffle = card.repeat = true;
+    card.quality = card.max_quality = card.playing = 3;
+    card.sleep = 60;
+    card.sleep_left = 3600;
+    assert(service::to_json(card).size() <= shell_link::kMaxState);
+    auto line = nlohmann::json::parse(service::to_json(card));
+    assert(line["v"] == 1 && line["shuffle"] == true && line["quality"] == 3 && line["sleep_left"] == 3600);
+    // An account not known yet: no quality to choose. Signed out: nothing of the menu.
+    card.max_quality = card.playing = -1;
+    line = nlohmann::json::parse(service::to_json(card));
+    assert(!line.contains("quality") && !line.contains("max_quality") && !line.contains("playing"));
+    card.signed_in = false;
+    line = nlohmann::json::parse(service::to_json(card));
+    assert(!line.contains("shuffle") && !line.contains("repeat") && !line.contains("sleep"));
+
+    service::UpNext next;
+    for (const char fill : {'"', '\x01', '\xff'})
+    {
+        next.from = std::string(1000, fill);
+        next.songs.assign(5, {std::string(22, 'a'), next.from, next.from});
+        const std::string text = service::to_json(next);
+        assert(text.size() <= shell_link::kMaxState);
+        assert(nlohmann::json::parse(text)["songs"].size() == 5);
+    }
+}
+
+void card_commands()
+{
+    service::CardCommand command;
+    const std::string id(22, 'A');
+    for (const char *good : {"play", "pause", "next", "previous", "quit", "seek 0", "seek 215000", "volume 0",
+                             "volume 10", "shuffle 0", "shuffle 1", "repeat 0", "repeat 1", "quality 0", "quality 3",
+                             "sleep -1", "sleep 0", "sleep 15", "sleep 30", "sleep 45", "sleep 60"})
+        assert(service::parse_card_command(good, command));
+    assert(service::parse_card_command("sleep -1", command) && command.name == "sleep" && command.value == -1);
+    assert(service::parse_card_command("jump " + id, command) && command.id == id);
+    assert(("jump " + id).size() <= 31);
+    for (const char *bad : {"", "stop", "play 1", "seek", "seek -1", "seek 1x", "volume 11", "volume -1", "shuffle 2",
+                            "repeat", "quality 4", "quality -1", "sleep 1", "sleep 75", "sleep -15", "jump",
+                            "jump short", "jump spotify:track:aaaaaaaa", "seek 99999999999999999999"})
+        assert(!service::parse_card_command(bad, command));
+}
+
+void sleep_timer()
+{
+    constexpr std::int64_t kSecond = 1000000;
+    service::SleepTimer timer;
+    timer.set(15, 0);
+    assert(timer.choice() == 15 && timer.left_s(0) == 900 && timer.left_s(1) == 900 && timer.left_s(kSecond) == 899);
+    assert(timer.step(0, "a", 0, 1000).gain == 1.0f);
+    auto step = timer.step(897 * kSecond, "a", 0, 1000); // three seconds left: fading
+    assert(!step.pause && step.gain > 0.2f && step.gain < 0.3f);
+    step = timer.step(900 * kSecond, "b", 0, 1000);
+    assert(step.pause && step.gain == 1.0f && timer.choice() == 0 && timer.left_s(900 * kSecond) == 0);
+    assert(!timer.step(901 * kSecond, "b", 0, 1000).pause); // once
+
+    timer.set(-1, 0); // end of song
+    assert(timer.left_s(0) == 0);
+    assert(timer.step(0, "a", 10000, 200000).gain == 1.0f);
+    assert(!timer.step(0, "b", 0, 200000).pause); // picked by hand long before the end: that one's end
+    assert(timer.step(0, "b", 196700, 200000).gain < 0.3f);
+    assert(timer.step(0, "b", 199800, 200000).pause && timer.choice() == 0);
+    // The next song came before the length said so.
+    timer.set(-1, 0);
+    timer.step(0, "a", 195000, 200000);
+    assert(timer.step(0, "b", 0, 100000).pause);
+    // Its clock starts over before its name changes.
+    timer.set(-1, 0);
+    timer.step(0, "a", 195000, 200000);
+    assert(timer.step(0, "a", 0, 200000).pause);
+    // Skipped from the card in the last seconds: not the end.
+    timer.set(-1, 0);
+    timer.step(0, "a", 195000, 200000);
+    timer.skipped();
+    assert(!timer.step(0, "b", 0, 100000).pause && timer.choice() == -1);
+    // Nothing loaded: waits.
+    assert(!timer.step(0, "", 0, 0).pause);
+    timer.set(0, 0);
+    assert(timer.step(0, "b", 99999, 100000).gain == 1.0f);
+}
+
+void shuffle_off()
+{
+    const std::vector<std::string> list{"a", "b", "c", "d"};
+    std::vector<std::string> left{"d", "new", "b", "c"};
+    service::restore_order(left, list);
+    assert((left == std::vector<std::string>{"b", "c", "d", "new"}));
+    left = {"d", "b", "d", "a"}; // with a repeat behind it: a further round
+    service::restore_order(left, list);
+    assert((left == std::vector<std::string>{"a", "b", "d", "d"}));
+    left = {"a", "x", "a"};
+    service::restore_order(left, {"a", "x", "a"});
+    assert((left == std::vector<std::string>{"a", "x", "a"}));
+}
+
 void settings_of_a_wrong_type()
 {
     const std::string path = "build/tests/settings.json";
@@ -193,6 +299,10 @@ int main()
     ring_keeps_every_frame();
     messages_split_and_join();
     card_lines();
+    card_menu_lines();
+    card_commands();
+    sleep_timer();
+    shuffle_off();
     settings_of_a_wrong_type();
     std::puts("shell_link_test: ok");
 }

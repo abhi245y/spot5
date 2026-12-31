@@ -48,6 +48,9 @@ class CoreEngine : public Engine
     std::vector<std::string> queue(int &index) const override;
     std::string queue_context() const override { return state_.context; }
     int volume() const override;
+    int quality() const override { return asked_quality_.over(state_.quality); }
+    int repeat() const override { return asked_repeat_.over(state_.repeat); }
+    void set_list_name(const std::string &context, const std::string &name) override;
 
     void set_quality(int quality) override;
     void set_volume(int level, bool follow_phone) override;
@@ -68,12 +71,27 @@ class CoreEngine : public Engine
         std::string stage, error, sound, username, country, catalogue, account;
         bool connected = false;
         bool lossless_capable = false;
-        int volume = -1;
+        int volume = -1, quality = -1, repeat = -1;
         int phone_volume = 65535;
         std::vector<std::string> queue;
         std::string context; // where the queue comes from
         int index = -1;
         NowPlaying now;
+    };
+
+    // What the user set and the core has not said yet: an older state must not bring the old
+    // value back.
+    struct Asked
+    {
+        int value = -1;
+        std::int64_t until_us = 0;
+        void ask(int wanted);
+        int over(int said) const;
+        void heard(int said)
+        {
+            if (said == value)
+                value = -1;
+        }
     };
 
     CoreEngine() = default;
@@ -86,8 +104,7 @@ class CoreEngine : public Engine
     int fd_ = -1;
     std::string in_, build_, credentials_;
     State state_;
-    int asked_volume_ = -1; // set by the user, and the core has not said so yet
-    std::int64_t asked_until_us_ = 0;
+    Asked asked_volume_, asked_quality_, asked_repeat_;
     std::optional<cspot::TrackFailure> failure_;
     std::int64_t position_at_us_ = 0; // when state_.now.position_ms was true
     int next_id_ = 1, reply_id_ = 0;

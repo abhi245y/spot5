@@ -18,6 +18,7 @@
 #include <span>
 #include <string>
 #include <vector>
+#include <type_traits>
 
 #include "BellLogger.h"
 #include "nlohmann/json.hpp"
@@ -727,12 +728,27 @@ void App::run()
         for (const screens::Request &request : context.requests)
             controller.request(request);
         context.requests.clear();
-        // Volume changed in the Control Center; not while it is being changed here.
-        if (const int volume = controller.status().volume; save_at == 0 && volume >= 0 && volume != settings.volume)
+        // Volume, quality and repeat changed in the Control Center; not while one is being
+        // changed here.
+        if (save_at == 0)
         {
-            settings.volume = volume;
-            controller.apply(settings);
-            save_at = now + 750000;
+            const auto &st = controller.status();
+            bool news = false;
+            const auto take = [&news](int from, auto &setting) {
+                if (from >= 0 && from != static_cast<int>(setting))
+                {
+                    setting = static_cast<std::remove_reference_t<decltype(setting)>>(from);
+                    news = true;
+                }
+            };
+            take(st.volume, settings.volume);
+            take(st.quality, settings.quality);
+            take(st.repeat, settings.repeat);
+            if (news)
+            {
+                controller.apply(settings);
+                save_at = now + 750000;
+            }
         }
         // spot5: a quality saved above what the plan allows is clamped in the
         // controller; mirror the clamp into the file so an unrelated save

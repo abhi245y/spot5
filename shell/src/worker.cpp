@@ -259,6 +259,8 @@ struct MailLock {
 };
 char g_state[shell_link::kMaxState]; // the newest 'S' frame; nothing while no core is connected
 std::size_t g_state_size = 0;
+char g_queue[shell_link::kMaxState]; // the newest 'Q' frame, likewise
+std::size_t g_queue_size = 0;
 char g_commands[8][32]; // for the core; a ninth waiting one is dropped
 unsigned g_command_count = 0;
 
@@ -275,18 +277,30 @@ void answer_pull() {
     }
     void* executor = g_cc_executor ? sym<fn_gc_target>(GcTarget)(g_cc_executor) : nullptr;
     if (!executor) return;
-    static char line[sizeof g_state];
-    std::size_t n;
+    static char line[sizeof g_state], queue[sizeof g_queue];
+    std::size_t n, m;
     {
         MailLock lock;
-        n = g_off.load() ? 0 : g_state_size; // off without a reload: a menu that is still there goes idle
+        const bool off = g_off.load(); // off without a reload: a menu that is still there goes idle
+        n = off ? 0 : g_state_size;
+        m = off ? 0 : g_queue_size;
         std::memcpy(line, g_state, n);
+        std::memcpy(queue, g_queue, m);
     }
     // EvalScript cuts scripts with multi-byte characters short, so send bytes as \xNN.
-    static char js[sizeof line * 4 + 64];
-    std::size_t at = std::size_t(std::snprintf(js, sizeof js, "__spot5Feed(\""));
-    for (std::size_t i = 0; i < n; i++) at += std::size_t(std::snprintf(js + at, sizeof js - at, "\\x%02x", static_cast<unsigned char>(line[i])));
-    std::snprintf(js + at, sizeof js - at, "\")");
+    static char js[(sizeof line + sizeof queue) * 4 + 64];
+    std::size_t at = 0;
+    const auto add = [&](const char* text) {
+        at += std::size_t(std::snprintf(js + at, sizeof js - at, "%s", text));
+    };
+    const auto bytes = [&](const char* from, std::size_t count) {
+        for (std::size_t i = 0; i < count; i++) at += std::size_t(std::snprintf(js + at, sizeof js - at, "\\x%02x", static_cast<unsigned char>(from[i])));
+    };
+    add("__spot5Feed(\"");
+    bytes(line, n);
+    add("\",\"");
+    bytes(queue, m);
+    add("\")");
     eval_script(executor, "feed", js, "spot5://feed.js", true);
 }
 
@@ -515,6 +529,10 @@ void on_frame(char type, const std::uint8_t* data, std::size_t length) {
         MailLock lock;
         g_state_size = length <= sizeof g_state ? length : 0;
         std::memcpy(g_state, data, g_state_size);
+    } else if (type == 'Q') {
+        MailLock lock;
+        g_queue_size = length <= sizeof g_queue ? length : 0;
+        std::memcpy(g_queue, data, g_queue_size);
     }
 }
 
@@ -659,6 +677,7 @@ extern "C" void* elf_main(void*) {
         g_error_told = false;
         MailLock lock;
         g_state_size = 0;
+        g_queue_size = 0;
         g_command_count = 0;
     }
     return nullptr;

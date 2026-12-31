@@ -40,6 +40,7 @@
 #include "service/card_state.hpp"
 #include "service/core_protocol.hpp"
 #include "service/engine.hpp"
+#include "service/sleep_timer.hpp"
 #include "shell_sink.hpp"
 #include "update_task.hpp"
 
@@ -327,11 +328,22 @@ class Core
             while (sink_->take_command(text))
             {
                 asked = true;
-                run_card_command(text);
+                try
+                {
+                    run_card_command(text);
+                }
+                catch (const std::exception &e)
+                {
+                    hui::sys::log("[CORE] card command failed: %s", e.what());
+                }
             }
 
             if (engine_)
+            {
                 engine_->pump(20);
+                if (sleep_.choice() != 0)
+                    run_sleep_timer();
+            }
             else
                 usleep(20 * 1000);
 
@@ -377,8 +389,9 @@ class Core
         }
         if (name == "repeat")
         {
+            repeat_ = command.value("on", false);
             if (engine_)
-                engine_->set_repeat(command.value("on", false));
+                engine_->set_repeat(repeat_);
             return true;
         }
         if (name == "volume")
@@ -410,38 +423,122 @@ class Core
         else if (name == "previous")
             engine_->previous();
         else if (name == "quality")
-            engine_->set_quality(std::clamp(command.value("quality", 2), 0, 3));
+            engine_->set_quality(quality_ = std::clamp(command.value("quality", 2), 0, 3));
         else if (name == "timezone")
             engine_->set_timezone(command.value("timezone", std::string()));
+        else if (name == "list") // what the app calls the list that plays
+        {
+            list_context_ = command.value("context", std::string());
+            list_name_ = command.value("name", std::string());
+        }
         else
             return false;
         return true;
     }
 
     // What the Control Center card asks for (shell/README.md).
-    void run_card_command(const std::string &command)
+    void run_card_command(const std::string &text)
     {
-        hui::sys::log("[CORE] card: %s", command.c_str());
-        const std::size_t space = command.find(' ');
-        const std::string name = command.substr(0, space);
-        const int value = space == std::string::npos ? 0 : std::atoi(command.c_str() + space);
+        hui::sys::log("[CORE] card: %s", text.c_str());
+        service::CardCommand command;
+        if (!service::parse_card_command(text, command))
+            return;
+        const std::string &name = command.name;
+        const int value = command.value;
         if (name == "quit")
             quit_ = true;
         if (!engine_)
             return;
         if (name == "play" || name == "pause")
             engine_->set_paused(name == "pause");
-        else if (name == "next")
-            engine_->next();
-        else if (name == "previous")
-            engine_->previous();
+        else if (name == "next" || name == "previous")
+        {
+            sleep_.skipped();
+            name == "next" ? engine_->next() : engine_->previous();
+        }
+        else if (name == "jump")
+            jump_to(command.id);
         else if (name == "seek")
-            engine_->seek(static_cast<std::uint32_t>(std::max(0, value)));
+        {
+            sleep_.skipped(); // back to the start is not the end of the song
+            engine_->seek(static_cast<std::uint32_t>(value));
+        }
         else if (name == "volume")
         {
-            volume_ = std::clamp(value, 0, 10);
+            volume_ = value;
             engine_->set_volume(volume_, phone_volume_);
         }
+        else if (name == "shuffle")
+            engine_->set_shuffle(value != 0);
+        else if (name == "repeat")
+            engine_->set_repeat(repeat_ = value != 0);
+        else if (name == "quality")
+        {
+            if (const int most = max_quality(); most >= 0)
+                engine_->set_quality(quality_ = std::min(value, most));
+        }
+        else if (name == "sleep")
+        {
+            sleep_.set(value, hui::sys::monotonic_us());
+            engine_->set_fade(1.0f);
+        }
+    }
+
+    // The first time the song comes after the playing one; by id, as the queue may have moved.
+    void jump_to(const std::string &id)
+    {
+        int index = -1;
+        const std::vector<std::string> queue = engine_->queue(index);
+        for (std::size_t at = static_cast<std::size_t>(index + 1); at < queue.size(); ++at)
+            if (queue[at].ends_with(":" + id))
+            {
+                sleep_.skipped();
+                engine_->jump(static_cast<int>(at));
+                return;
+            }
+    }
+
+    void run_sleep_timer()
+    {
+        const NowPlaying now = engine_->now_playing();
+        const auto step = sleep_.step(hui::sys::monotonic_us(), now.track_id, now.position_ms, now.duration_ms);
+        if (step.pause)
+        {
+            hui::sys::log("[CORE] sleep timer: paused");
+            engine_->set_paused(true); // before the level comes back
+        }
+        engine_->set_fade(step.gain);
+    }
+
+    // The best quality the account may choose, as Control Room has it; -1: not known yet.
+    int max_quality() const
+    {
+        const std::string account = engine_->account_type();
+        if (account.empty())
+            return -1;
+        return engine_->lossless_capable() ? 3 : account == "premium" ? 2 : 1;
+    }
+
+    // The card's second line: the next five songs, and the list's name when it is known.
+    service::UpNext up_next(const std::vector<std::string> &queue, int index, const NowPlaying &now)
+    {
+        service::UpNext next;
+        const std::string context = engine_->queue_context();
+        if (context.find(":album:") != std::string::npos)
+            next.from = now.album;
+        else if (context == list_context_)
+            next.from = list_name_;
+        if (index < 0)
+            return next;
+        for (std::size_t at = static_cast<std::size_t>(index) + 1; at < queue.size() && next.songs.size() < 5; ++at)
+        {
+            const std::string &uri = queue[at];
+            if (uri.empty())
+                continue;
+            const auto name = engine_->song_name(uri);
+            next.songs.push_back({uri.substr(uri.find_last_of(':') + 1), name.title, name.artist});
+        }
+        return next;
     }
 
     bool login(const json &command)
@@ -472,14 +569,13 @@ class Core
             config.device_name == device_name_ && config.client_id == client_id_)
         {
             hui::sys::log("[CORE] already signed in: going on");
-            engine_->set_quality(config.quality);
             engine_->set_share(config.share);
-            engine_->set_repeat(config.repeat);
             // A zone changed while the core ran: the license requests would
             // keep sending the old one until this point.
             if (!config.timezone.empty())
                 engine_->set_timezone(config.timezone);
-            // volume_ stays: the card may have changed it, and the app takes it from the state.
+            // Volume, quality and repeat stay: the card may have changed them, and the app takes
+            // them from the state.
             engine_->set_volume(volume_, phone_volume_);
             if (config.hold_ms > 0)
                 engine_->hold_first_play(config.hold_ms);
@@ -489,6 +585,8 @@ class Core
             return true;
         }
         volume_ = config.volume;
+        quality_ = config.quality;
+        repeat_ = config.repeat;
         engine_.reset();
         error_.clear();
         std::string error;
@@ -517,8 +615,9 @@ class Core
 
     // The loader and the worker look for this file; without it there is no card. False: it could
     // not be made or taken away.
-    static bool show_card(bool on)
+    bool show_card(bool on)
     {
+        card_on_ = on;
         const std::string name = std::string(kShellDir) + "/card-on";
         if (!on)
             return unlink(name.c_str()) == 0 || errno == ENOENT;
@@ -558,10 +657,15 @@ class Core
         published_us_ = time;
 
         json state = {{"stage", stage_}, {"error", error_}, {"sound", name_of(sink_->state())}, {"volume", volume_}};
+        std::string queue_line;
         if (engine_)
         {
             int index = -1;
             std::vector<std::string> queue = engine_->queue(index);
+            if (card_on_)
+                queue_line = service::to_json(up_next(queue, index, now));
+            state["quality"] = quality_;
+            state["repeat"] = repeat_;
             state["username"] = engine_->username();
             state["country"] = engine_->country();
             state["catalogue"] = engine_->catalogue();
@@ -619,6 +723,17 @@ class Core
         card.paused = now.paused;
         card.volume = volume_;
         card.device = device_name_;
+        if (engine_)
+        {
+            card.shuffle = engine_->shuffle();
+            card.repeat = repeat_;
+            card.max_quality = max_quality();
+            card.quality = std::min(quality_, card.max_quality);
+            card.playing = now.format;
+            card.sleep = sleep_.choice();
+            card.sleep_left = sleep_.left_s(time);
+        }
+        sink_->set_queue(queue_line); // sent when it differs
         if (card_.changed(card, time))
             sink_->set_card(service::to_json(card));
     }
@@ -632,8 +747,11 @@ class Core
     update::Task update_;
     bool quit_ = false, replace_ = false;
     std::string stage_ = "idle", error_, device_name_, client_id_;
-    int volume_ = 10;
+    int volume_ = 10, quality_ = 2;
+    bool repeat_ = false, card_on_ = false;
     bool phone_volume_ = true;
+    service::SleepTimer sleep_;
+    std::string list_context_, list_name_;
     std::string last_state_;
     std::optional<cspot::TrackFailure> failure_; // for the app
     std::int64_t published_us_ = 0, position_sent_us_ = 0;

@@ -18,7 +18,7 @@ const assets = new Set(fs.readdirSync(path.join(here, "../assets")));
 
 // One Control Center JavaScript runtime.
 function world() {
-  const w = { now: 1_000_000, timers: [], intervals: [], logs: [], commands: [], feed: "", focused: null, renders: 0 };
+  const w = { now: 1_000_000, timers: [], intervals: [], logs: [], commands: [], feed: "", queue: "", focused: null, renders: 0 };
   let hooks = null, at = 0, pending = [];
   const roots = new Map(); // the dock and the popup live apart
   const createElement = (type, props, ...children) => ({ type, props: { ...(props || {}), children } });
@@ -47,7 +47,7 @@ function world() {
     Date: FakeDate, Math, Object, Array, String, Number, JSON, WeakMap, HermesInternal: {},
     console: { log: (m) => {
       w.logs.push(m);
-      if (m === "[spot5] pull") sandbox.__spot5Feed(w.feed);
+      if (m === "[spot5] pull") sandbox.__spot5Feed(w.feed, w.queue);
       if (m.startsWith("[spot5] do ")) w.commands.push(m.slice(11));
     } },
     setTimeout: (f, ms) => w.timers.push({ f, ms }),
@@ -122,7 +122,11 @@ const idsOf = (list) => list.map((c) => c.id).join();
 // Text on the wire: every byte of the UTF-8 as one character, as \xNN escapes give it.
 const wire = (state) => Buffer.from(JSON.stringify(state), "utf8").toString("latin1");
 const playing = { v: 1, signed_in: true, track: "spotify:track:1", title: "\u591c\u306b\u99c6\u3051\u308b \ud83c\udfb6", artist: "YOASOBI", album: "THE BOOK",
-  cover: "/user/data/spot5/shell/cover-0123.jpg", duration: 215000, position: 61000, paused: false, volume: 8, next: { title: "Gunj\u014d", artist: "YOASOBI" }, device: "PS5" };
+  cover: "/user/data/spot5/shell/cover-0123.jpg", duration: 215000, position: 61000, paused: false, volume: 8, device: "PS5",
+  shuffle: false, repeat: false, quality: 2, max_quality: 3, playing: 2, sleep: 0, sleep_left: 0 };
+const songId = (n) => String(n).repeat(22);
+const upNext = { v: 1, from: "THE BOOK", songs: [1, 2, 3, 4, 5].map((n) => [songId(n), n === 1 ? "Gunj\u014d" : "Song " + n, "YOASOBI"]) };
+const whole = ["progress", "shuffle", "previous", "play", "next", "repeat", "volume", "song0", "song1", "song2", "song3", "song4", "quality", "sleep", "stop"];
 
 // 1. One panel, driven like a user would.
 {
@@ -160,10 +164,19 @@ const playing = { v: 1, signed_in: true, track: "spotify:track:1", title: "\u591
     assert.equal(api.ui.broken, false);
     assert.ok(Object.keys(found.tap).length, "something is always focusable");
     const { menuWidth, menuHeight } = dock();
+    // Every way the card sends the D-pad leads to something that is there.
+    for (const [id, props] of Object.entries(found.tap))
+      for (const [way, to] of Object.entries(props.focusCustomSettings || {}))
+        if (way.endsWith("Candidate")) assert.ok(found.tap[to.replace("spot5-", "")], `${id}.${way} -> ${to}`);
     assert.ok(menuWidth >= 652 && menuWidth <= 1536 && menuHeight >= 216 && menuHeight <= 810, "Sony's popup limits");
     return found;
   }
-  const show = (state) => { w.now += 1000; w.feed = typeof state === "string" ? state : wire(state); api.pull(); };
+  const show = (state, next = upNext) => {
+    w.now += 1000;
+    w.feed = typeof state === "string" ? state : wire(state);
+    w.queue = typeof next === "string" ? next : wire(next);
+    api.pull();
+  };
   const press = (id) => card().tap[id].onPress();
   const side = (id, key) => assert.equal(card().tap[id][key]({}), false, "the key is used up");
   const settle = () => { card(); w.runTimers(0); w.runTimers(260); };
@@ -181,11 +194,12 @@ const playing = { v: 1, signed_in: true, track: "spotify:track:1", title: "\u591
   show(playing);
   let c = card();
   assert.ok(c.text.includes(playing.title) && c.text.includes("YOASOBI") && c.text.includes("THE BOOK"));
-  assert.ok(c.text.includes("Next: Gunj\u014d \u00b7 YOASOBI") && c.text.includes("3:35"));
+  assert.ok(c.text.includes("Up next \u00b7 THE BOOK") && c.text.includes("Gunj\u014d") && c.text.includes("Song 5"));
+  assert.ok(c.text.includes("3:35") && c.text.includes("320 kbps") && c.text.includes("\u2039  Off  \u203a"));
   assert.ok(c.images.includes(playing.cover));
-  assert.deepEqual(Object.keys(c.tap), ["progress", "previous", "play", "next", "volume", "stop"]);
+  assert.deepEqual(Object.keys(c.tap), whole);
   assert.equal(dock().icon.uri, "/user/data/spot5/shell/dock.png");
-  assert.equal(dock().menuHeight, 569);
+  assert.deepEqual([dock().menuWidth, dock().menuHeight], [1240, 580]);
   settle();
   assert.equal(w.focused, "spot5-play", "play/pause has the focus");
 
@@ -197,7 +211,7 @@ const playing = { v: 1, signed_in: true, track: "spotify:track:1", title: "\u591
   }
   // Odd but readable values do not break the card.
   show({ v: 1, signed_in: true, track: "t", title: 7, duration: "x", volume: 99, next: {} });
-  assert.deepEqual([api.model().title, api.model().duration, api.model().volume, api.model().next, api.position()], ["", 0, 10, null, 0]);
+  assert.deepEqual([api.model().title, api.model().duration, api.model().volume, api.position()], ["", 0, 10, 0]);
   card();
 
   // Elapsed time is counted on between states, stops while paused and never passes the end.
@@ -256,7 +270,7 @@ const playing = { v: 1, signed_in: true, track: "spotify:track:1", title: "\u591
   assert.equal(api.model().volume, 10);
   side("volume", "onLeftKeyDown");
   press("volume");
-  assert.deepEqual(w.commands, ["next", "previous", "volume 9", "volume 10", "volume 9"]);
+  assert.deepEqual(w.commands, ["next", "previous", "volume 9", "volume 10", "volume 9", "volume 0"], "Cross on the volume mutes");
   assert.equal(card().tap.volume.focusCustomSettings.upCandidate, "spot5-play");
 
   // Seeking: one command, 400 ms after the last press.
@@ -329,6 +343,69 @@ const playing = { v: 1, signed_in: true, track: "spotify:track:1", title: "\u591
   assert.equal(api.kind(), "track");
   show("");
   assert.equal(api.kind(), "off", '"" means no core');
+
+  // The new buttons and rows: shown at once, sent once, kept in bounds.
+  show(playing);
+  w.commands.length = 0;
+  press("shuffle");
+  press("repeat");
+  c = card();
+  assert.ok(c.images.some((u) => u.endsWith("/shuffle-on.png")) && c.images.some((u) => u.endsWith("/repeat-on.png")));
+  press("shuffle");
+  press("volume"); // mute
+  assert.equal(api.model().volume, 0);
+  assert.ok(card().images.some((u) => u.endsWith("/muted.png")));
+  press("volume");
+  assert.equal(api.model().volume, 8, "back to the level it had");
+  press("song1");
+  side("quality", "onRightKeyDown");
+  side("quality", "onRightKeyDown"); // lossless is the last
+  assert.ok(card().text.includes("\u2039  Lossless  \u203a"));
+  side("sleep", "onLeftKeyDown"); // off is the first
+  side("sleep", "onRightKeyDown");
+  assert.ok(card().text.includes("\u2039  15 min, 15:00 left  \u203a"));
+  for (let i = 0; i < 9; i++) side("sleep", "onRightKeyDown");
+  assert.ok(card().text.includes("\u2039  End of song  \u203a"));
+  assert.deepEqual(w.commands, ["shuffle 1", "repeat 1", "shuffle 0", "volume 0", "volume 8", "jump " + songId(2),
+    "quality 3", "sleep 15", "sleep 30", "sleep 45", "sleep 60", "sleep -1"]);
+  assert.ok(w.commands.every((command) => command.length <= 31));
+  show({ ...playing, sleep: 30, sleep_left: 754 });
+  assert.ok(card().text.includes("\u2039  30 min, 12:34 left  \u203a"));
+  show({ ...playing, max_quality: 1, quality: 1, playing: 3 });
+  w.commands.length = 0;
+  side("quality", "onRightKeyDown");
+  assert.deepEqual(w.commands, [], "nothing the account may not choose");
+  assert.ok(card().text.includes("Lossless"), "the chip says what is heard");
+  assert.equal(card().tap.quality.focusCustomSettings.upCandidate, "spot5-song4");
+  assert.equal(card().tap.repeat.focusCustomSettings.rightCandidate, "spot5-song0");
+
+  // One song left, and a focused row that goes.
+  show(playing);
+  card().tap.song4.onFocus();
+  w.focused = "spot5-song4";
+  show(playing, { ...upNext, from: "", songs: [] });
+  settle();
+  c = card();
+  assert.ok(c.text.includes("Up next") && c.text.includes("Nothing else in the queue"));
+  assert.equal(w.focused, "spot5-play", "the focus does not stay on a row that went");
+  assert.equal(c.tap.quality.focusCustomSettings.upCandidate, "spot5-play");
+  // A title that is not there yet, and a broken second line.
+  show(playing, { ...upNext, songs: [[songId(1), "", ""], "junk", [7]] });
+  assert.ok(card().text.includes("\u2026") && card().tap.song0 && !card().tap.song1);
+  show({ ...playing, paused: true }, "{");
+  assert.equal(api.model().queue, null);
+  card();
+
+  // An older core says nothing of the new parts: they are left out. An older worker passes one line.
+  const { shuffle, repeat, quality, max_quality, playing: heard, sleep, sleep_left, ...old } = playing;
+  show(old, "");
+  c = card();
+  assert.deepEqual(Object.keys(c.tap), ["progress", "previous", "play", "next", "volume", "stop"]);
+  assert.ok(!c.text.includes("Up next") && !c.text.includes("320 kbps"));
+  w.now += 1000;
+  w.sandbox.__spot5Feed(wire(playing));
+  assert.equal(api.model().queue, null);
+  assert.ok(card().tap.sleep);
 
   // Sony's own list, if the custom view cannot draw.
   show(playing);
@@ -475,4 +552,4 @@ if (dcord) {
   assert.equal(w.run("Function.prototype.call === nativeCall"), true);
 }
 
-console.log("PASS: capture, feed, the five states, presses, seek, entry order, Customize" + (dcord ? ", and beside Dcord in both orders" : ""));
+console.log("PASS: capture, feed, the five states, presses, seek, the menu and its old cores, entry order, Customize" + (dcord ? ", and beside Dcord in both orders" : ""));

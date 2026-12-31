@@ -98,9 +98,12 @@
 
   // ---- State: the worker answers "pull" with __spot5Feed(text) before console.log returns ----
   // position is where the track was at the time `at`; it is counted on from there.
-  var OFF = { running: false, signedIn: false, track: "", title: "", artist: "", album: "", cover: "", duration: 0, position: 0, at: 0, paused: false, volume: 0, next: null };
+  // null: the core does not say it, and the part that would show it is left out.
+  var OFF = { running: false, signedIn: false, track: "", title: "", artist: "", album: "", cover: "", duration: 0, position: 0, at: 0, paused: false, volume: 0,
+    shuffle: null, repeat: null, quality: null, maxQuality: null, playing: null, sleep: null, sleepLeft: 0, queue: null };
   var model = OFF;
-  var line = "", lineAt = 0; // the last state taken, and when it first came
+  var line = "", lineAt = 0, queueLine = ""; // the last lines taken, and when the state first came
+  var unmuted = 0; // the level to go back to
   var dirty = false; // a press changed the model: take the next state even if it is the same
   var sent = 0; // when the last command left
   var seeking = null; // { to, timer }: Left and Right are still being pressed
@@ -139,11 +142,24 @@
   }
   function str(v) { return typeof v === "string" ? v : ""; }
   function num(v, max) { return typeof v === "number" && v > 0 ? Math.min(v, max) : 0; }
+  function flag(v) { return typeof v === "boolean" ? v : null; }
+  function whole(v, low, high) { return typeof v === "number" && v >= low && v <= high ? Math.round(v) : null; }
+  // The second line: what comes next. null: an older core, or nothing readable.
+  function queueOf(text) {
+    var d = text ? read(text) : null;
+    if (!d || !Array.isArray(d.songs)) return null;
+    return {
+      from: str(d.from),
+      songs: d.songs.filter(function (s) { return Array.isArray(s) && str(s[0]); }).slice(0, 5)
+        .map(function (s) { return { id: s[0], title: str(s[1]), artist: str(s[2]) }; })
+    };
+  }
 
-  g.__spot5Feed = function (text) {
+  g.__spot5Feed = function (text, more) {
     var now = Date.now();
     if (now >= sent && now - sent < 600) return; // may be from before the command
-    if (text === line && !dirty) return;
+    more = str(more); // an older worker passes the state alone
+    if (text === line && more === queueLine && !dirty) return;
     var d = null;
     if (text !== "") { // "": no core is connected
       d = read(text);
@@ -154,12 +170,15 @@
       }
     }
     if (text !== line) { line = text; lineAt = now; }
+    queueLine = more;
     dirty = false;
     var next = !d ? OFF : {
       running: true, signedIn: d.signed_in === true, track: str(d.track), title: str(d.title), artist: str(d.artist),
       album: str(d.album), cover: str(d.cover), duration: num(d.duration, 1e9), position: num(d.position, 1e9), at: lineAt,
       paused: d.paused === true, volume: Math.round(num(d.volume, 10)),
-      next: d.next && str(d.next.title) ? { title: d.next.title, artist: str(d.next.artist) } : null
+      shuffle: flag(d.shuffle), repeat: flag(d.repeat), quality: whole(d.quality, 0, 3), maxQuality: whole(d.max_quality, 0, 3),
+      playing: whole(d.playing, 0, 3), sleep: whole(d.sleep, -1, 60), sleepLeft: num(d.sleep_left, 3600),
+      queue: queueOf(more)
     };
     if (next.track !== model.track) dropSeek();
     model = next;
@@ -202,11 +221,33 @@
     }, 400) };
     emit();
   }
-  function turn(way) {
-    var v = Math.max(0, Math.min(10, model.volume + way));
+  function setVolume(v) {
     if (v === model.volume) return;
     change({ volume: v });
     send("volume " + v);
+    emit();
+  }
+  function turn(way) { setVolume(Math.max(0, Math.min(10, model.volume + way))); }
+  var QUALITIES = ["96 kbps", "160 kbps", "320 kbps", "Lossless"]; // as Control Room's
+  function turnQuality(way) {
+    var q = Math.max(0, Math.min(model.maxQuality, model.quality + way));
+    if (q === model.quality) return;
+    change({ quality: q });
+    send("quality " + q);
+    emit();
+  }
+  var SLEEP = [0, 15, 30, 45, 60, -1]; // minutes; -1: the end of the song
+  function turnSleep(way) {
+    var v = SLEEP[Math.max(0, Math.min(SLEEP.length - 1, SLEEP.indexOf(model.sleep) + way))];
+    if (v === model.sleep) return;
+    change({ sleep: v, sleepLeft: v > 0 ? v * 60 : 0 });
+    send("sleep " + v);
+    emit();
+  }
+  function jump(id) {
+    dropSeek();
+    change({ position: 0, paused: false });
+    send("jump " + id);
     emit();
   }
   function press(id) {
@@ -217,6 +258,14 @@
       dropSeek();
       change({ position: 0, paused: false });
       send(id);
+    } else if (id === "shuffle" || id === "repeat") {
+      var to = {};
+      to[id] = !model[id];
+      change(to);
+      send(id + " " + (to[id] ? 1 : 0));
+    } else if (id === "volume") { // mute and back
+      if (model.volume) unmuted = model.volume;
+      return setVolume(model.volume ? 0 : unmuted || 5);
     } else if (id === "stop") {
       dropSeek();
       model = OFF;
@@ -243,7 +292,8 @@
   }
 
   var WHITE = "#f8f9ff", DIM = "#b5bbc8", GREEN = "#1ed760", TRACK = "#ffffff29";
-  var W = 652, BAR = 588, VOLUME_BAR = 480;
+  // Two panes when something plays: the player, and beside it what comes next.
+  var W = 652, WIDE = 1240, HEIGHT = 580, BAR = 588, VOLUME_BAR = 480;
   var ROW = { flexDirection: "row", alignItems: "center" };
   var refs = {};
   var focused = null;
@@ -310,15 +360,14 @@
     }, extra)].concat(kids));
   }
 
-  // Left and Right change the row's value. Up or down to the buttons lands on play/pause.
-  function slideKeys(by, way) {
-    var focus = { canMoveLeft: false, canMoveRight: false };
-    focus[way + "Candidate"] = "spot5-play";
-    return {
-      focusCustomSettings: focus,
+  // Where the D-pad goes from here when Sony's own pick would be wrong.
+  function toward(focus) { return { focusCustomSettings: focus }; }
+  // Left and Right change the row's value, so up and down are the way out.
+  function slideKeys(by, focus) {
+    return mix(toward(mix({ canMoveLeft: false, canMoveRight: false }, focus)), {
       onLeftKeyDown: consume(function () { by(-1); }),
       onRightKeyDown: consume(function () { by(1); })
-    };
+    });
   }
 
   function time(ms) {
@@ -331,33 +380,84 @@
     return V({ width: width, height: 8, borderRadius: 4, backgroundColor: TRACK, overflow: "hidden" },
       V({ width: Math.round(width * part), height: 8, backgroundColor: color }));
   }
-  function button(id, label, icon, size, style) {
-    return tap(id, label, mix({ width: size, height: size, borderRadius: size / 2, marginHorizontal: 20, alignItems: "center", justifyContent: "center" }, style), null, P(icon, 40));
+  function button(id, label, icon, size, style, extra, under) {
+    return tap(id, label, mix({ width: size, height: size, borderRadius: size / 2, marginHorizontal: 14, alignItems: "center", justifyContent: "center" }, style), extra, P(icon, 40), under || null);
   }
-  function stopRow() {
+  // Shuffle and repeat: on is a green icon with a dot under it.
+  function toggle(id, label, extra) {
+    var on = model[id];
+    return button(id, label + (on ? " on" : " off"), id + (on ? "-on" : ""), 76, null, extra,
+      on ? V({ position: "absolute", bottom: 8, width: 6, height: 6, borderRadius: 3, backgroundColor: GREEN }) : null);
+  }
+  function stopRow(extra) {
     return [hr({ key: "line", marginTop: 8, marginHorizontal: 32 }),
-      tap("stop", "Stop Spot5", { height: 56, marginTop: 4, marginHorizontal: 20, alignItems: "center", justifyContent: "center" }, null, T("Stop Spot5", 24, { color: DIM }))];
+      tap("stop", "Stop Spot5", { height: 52, marginTop: 4, marginHorizontal: 20, alignItems: "center", justifyContent: "center" }, extra, T("Stop Spot5", 24, { color: DIM }))];
+  }
+
+  // What can take the focus in the right pane, from the top.
+  function rightIds() {
+    var ids = (model.queue ? model.queue.songs : []).map(function (s, i) { return "song" + i; });
+    if (model.quality !== null && model.maxQuality !== null) ids.push("quality");
+    if (model.sleep !== null) ids.push("sleep");
+    return ids.concat("stop");
+  }
+
+  function playerPane() {
+    var at = position(), long = model.duration;
+    var right = toward({ rightCandidate: "spot5-" + rightIds()[0] });
+    var chip = model.playing === null ? null : V({ alignSelf: "flex-start", marginTop: 12, paddingHorizontal: 12, paddingVertical: 2, borderRadius: 6, borderWidth: 1, borderColor: "#ffffff40" },
+      T(QUALITIES[model.playing], 21, { color: DIM }));
+    return V({ width: W },
+      V({ flexDirection: "row", height: 200, marginTop: 24, marginHorizontal: 32 },
+        h(RN.Image, { source: { uri: model.cover || ASSETS + "app.png" }, style: { width: 200, height: 200, borderRadius: 8 } }),
+        V({ flex: 1, marginLeft: 24, justifyContent: "center" },
+          T(model.title, 30), T(model.artist, 24, { color: DIM, marginTop: 8 }), T(model.album, 21, { color: DIM, marginTop: 8 }), chip)),
+      tap("progress", "Position " + time(at) + " of " + time(long), { height: 64, marginTop: 16, marginHorizontal: 20, paddingHorizontal: 12, justifyContent: "center" }, slideKeys(seek, { downCandidate: "spot5-play" }),
+        bar(BAR, long ? at / long : 0, model.paused ? DIM : GREEN),
+        V(mix(ROW, { justifyContent: "space-between", marginTop: 8 }), T(time(at), 21, { color: DIM }), T(time(long), 21, { color: DIM }))),
+      V(mix(ROW, { height: 88, marginTop: 8, justifyContent: "center" }),
+        model.shuffle === null ? null : toggle("shuffle", "Shuffle"),
+        button("previous", "Previous", "previous", 76),
+        button("play", model.paused ? "Play" : "Pause", model.paused ? "play" : "pause", 88, { backgroundColor: "#ffffff1f" }),
+        button("next", "Next", "next", 76, null, model.repeat === null ? right : null),
+        model.repeat === null ? null : toggle("repeat", "Repeat", right)),
+      tap("volume", model.volume ? "Volume " + model.volume : "Muted", mix(ROW, { height: 68, marginTop: 8, marginHorizontal: 20, paddingHorizontal: 12 }), slideKeys(turn, { upCandidate: "spot5-play" }),
+        P(model.volume ? "volume" : "muted", 32, { marginRight: 16 }), bar(VOLUME_BAR, model.volume / 10, WHITE), T(String(model.volume), 24, { width: 44, marginLeft: 16, textAlign: "right" })));
+  }
+
+  function queuePane() {
+    var queue = model.queue, ids = rightIds(), rows = [];
+    var left = toward({ leftCandidate: "spot5-play" });
+    var inset = { height: 60, marginHorizontal: 20, paddingHorizontal: 12, justifyContent: "center" };
+    if (queue) {
+      rows.push(V({ key: "from", height: 36, marginHorizontal: 32, justifyContent: "center" },
+        T(queue.from ? "Up next \u00b7 " + queue.from : "Up next", 24, { color: DIM })));
+      queue.songs.forEach(function (song, i) {
+        rows.push(tap("song" + i, "Play " + (song.title || "next song"), inset, mix(left, { onPress: function () { jump(song.id); } }),
+          T(song.title || "\u2026", 24), T(song.artist, 21, { color: DIM })));
+      });
+      if (!queue.songs.length) rows.push(V(mix({ key: "none" }, inset), T("Nothing else in the queue", 24, { color: DIM })));
+    }
+    var value = function (id, label, shown, by) {
+      var i = ids.indexOf(id);
+      return tap(id, label + " " + shown, mix(ROW, { height: 52, marginHorizontal: 20, paddingHorizontal: 12 }),
+        slideKeys(by, { upCandidate: "spot5-" + (i ? ids[i - 1] : "play"), downCandidate: "spot5-" + ids[i + 1] }),
+        T(label, 24, { flex: 1 }), T("\u2039  " + shown + "  \u203a", 24, { color: DIM }));
+    };
+    var sleeps = model.sleep > 0 ? model.sleep + " min, " + time(model.sleepLeft * 1000) + " left" : model.sleep ? "End of song" : "Off";
+    return V({ flex: 1, paddingTop: 16 }, rows,
+      V({ key: "gap", flex: 1 }),
+      hr({ key: "line", marginBottom: 4, marginHorizontal: 32 }),
+      ids.indexOf("quality") < 0 ? null : value("quality", "Audio quality", QUALITIES[model.quality], turnQuality),
+      ids.indexOf("sleep") < 0 ? null : value("sleep", "Sleep timer", sleeps, turnSleep),
+      stopRow(left), V({ height: 8 }));
   }
 
   function trackView() {
-    var at = position(), long = model.duration;
-    return [
-      V({ key: "what", flexDirection: "row", height: 160, marginTop: 28, marginHorizontal: 32 },
-        h(RN.Image, { source: { uri: model.cover || ASSETS + "app.png" }, style: { width: 160, height: 160, borderRadius: 8 } }),
-        V({ flex: 1, marginLeft: 24, justifyContent: "center" },
-          T(model.title, 30), T(model.artist, 24, { color: DIM, marginTop: 8 }), T(model.album, 21, { color: DIM, marginTop: 8 }))),
-      tap("progress", "Position " + time(at) + " of " + time(long), { height: 64, marginTop: 16, marginHorizontal: 20, paddingHorizontal: 12, justifyContent: "center" }, slideKeys(seek, "down"),
-        bar(BAR, long ? at / long : 0, model.paused ? DIM : GREEN),
-        V(mix(ROW, { justifyContent: "space-between", marginTop: 8 }), T(time(at), 21, { color: DIM }), T(time(long), 21, { color: DIM }))),
-      V(mix(ROW, { key: "buttons", height: 88, marginTop: 8, justifyContent: "center" }),
-        button("previous", "Previous", "previous", 76),
-        button("play", model.paused ? "Play" : "Pause", model.paused ? "play" : "pause", 88, { backgroundColor: "#ffffff1f" }),
-        button("next", "Next", "next", 76)),
-      tap("volume", "Volume " + model.volume, mix(ROW, { height: 68, marginTop: 8, marginHorizontal: 20, paddingHorizontal: 12 }), slideKeys(turn, "up"),
-        P("volume", 32, { marginRight: 16 }), bar(VOLUME_BAR, model.volume / 10, WHITE), T(String(model.volume), 24, { width: 44, marginLeft: 16, textAlign: "right" })),
-      model.next ? V({ key: "soon", height: 44, marginHorizontal: 32, justifyContent: "center" },
-        T("Next: " + model.next.title + (model.next.artist ? " \u00b7 " + model.next.artist : ""), 21, { color: DIM })) : null
-    ].concat(stopRow());
+    return [V({ key: "panes", flex: 1, flexDirection: "row" },
+      playerPane(),
+      V({ width: 1, marginVertical: 24, backgroundColor: "#ffffff1f" }),
+      queuePane())];
   }
 
   var SAYS = {
@@ -374,7 +474,8 @@
   function menuSize() {
     if (ui.broken) return {};
     var view = kind();
-    return { menuWidth: W, menuHeight: view === "track" ? (model.next ? 569 : 525) : view === "off" ? 216 : 263 };
+    if (view === "track") return { menuWidth: WIDE, menuHeight: HEIGHT };
+    return { menuWidth: W, menuHeight: view === "off" ? 216 : 263 };
   }
 
   // Focus the wanted item, or the first mounted one if it no longer exists.
@@ -393,7 +494,8 @@
   // All the card shows: it renders again when this changes.
   function cardSig() {
     return JSON.stringify([kind(), model.title, model.artist, model.album, model.cover, model.duration, model.paused,
-      model.volume, model.next, Math.floor(position() / 1000)]);
+      model.volume, model.shuffle, model.repeat, model.quality, model.maxQuality, model.playing, model.sleep, model.sleepLeft,
+      model.queue, Math.floor(position() / 1000)]);
   }
 
   function Spot5Card() {
@@ -413,6 +515,10 @@
       var b = setTimeout(function () { if (focused === null) focusItem(home()); }, 260);
       return function () { clearTimeout(a); clearTimeout(b); };
     }, [view]);
+    // A row under the focus can go (the queue got shorter).
+    React.useEffect(function () {
+      if (focused !== null && !refs[focused]) focusItem(home());
+    });
 
     var Layer = RN.FocusLayerPS || RN.View;
     var size = menuSize();
@@ -462,7 +568,7 @@
     return ui.broken ? h(ListFallback, {}) : h(Guard, {}, h(Spot5Card, {}));
   }
 
-  function dockSig() { return [kind(), model.paused, !!model.next, ui.broken].join(); }
+  function dockSig() { return [kind(), model.paused, ui.broken].join(); }
 
   function Spot5Control() {
     var tick = React.useState(0);

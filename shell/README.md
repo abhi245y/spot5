@@ -39,6 +39,7 @@ Frames: type u8, reserved u8 (0), payload length u16 little endian, payload (at 
 | core | `P` | sound, 48 kHz S16LE stereo |
 | core | `F` | flush: drop what has not been played (seek, skip, pause) |
 | core | `S` | the card's state, JSON (below), sent on every change |
+| core | `Q` | the card's second line: what comes next (below). A worker from before it passes over it |
 | worker | `K` | u32: frames played or dropped since the last `K`; the core keeps at most 100 ms on its way |
 | worker | `E` | u8: 1 = the sound port failed five times in a row (the app then plays by itself), 0 = it works again |
 | worker | `C` | a command from the card, plain text (below) |
@@ -50,21 +51,40 @@ UTF-8 JSON, at most 2000 bytes; long names are cut by the core at a character bo
 ```json
 {"v":1,"signed_in":true,"track":"spotify:track:id","title":"...","artist":"...","album":"...",
  "cover":"/user/data/spot5/shell/cover-0123.jpg","duration":215000,"position":61000,"paused":false,
- "volume":8,"device":"PS5"}
+ "volume":8,"device":"PS5","shuffle":false,"repeat":false,"quality":2,"max_quality":3,"playing":2,
+ "sleep":0,"sleep_left":0}
 ```
 
-- `track` is `""` when nothing is loaded. `cover` is `""` until the picture is on the disk. `next` (title and
-  artist) may be added one day; the card shows it when it is there.
+- `track` is `""` when nothing is loaded. `cover` is `""` until the picture is on the disk.
 - `position` is right when the line is sent; the card counts on from there while not paused.
 - `volume` is 0 to 10, Spot5's own level.
+- `quality` is the setting and `max_quality` the best the account may choose (0: 96, 1: 160, 2: 320 kbps,
+  3: Lossless); both are missing while the account is not known. `playing` is what is heard, the same way.
+- `sleep` is the sleep timer's choice (0: off, minutes, -1: end of song), `sleep_left` its seconds to go.
+- The card leaves out the part whose field is missing, so an older core keeps working.
+
+## Next songs (`Q`)
+
+A second line, so that names do not have to share the first one's 2000 bytes; it has the same limit.
+
+```json
+{"v":1,"from":"THE BOOK","songs":[["22-character-id","title","artist"]]}
+```
+
+At most five songs after the playing one. `from` is `""` when the list's name is not known (the app
+says it for lists it knows; an album names itself). A `title` is `""` until Spotify has said it.
 
 The script asks with `console.log("[spot5] pull")`; before that call returns, the worker calls
-`__spot5Feed(text)` with the newest state, or `""` when no core is connected.
+`__spot5Feed(state, next)` with the newest lines, or `""` when no core is connected.
 
 ## Commands (`C`)
 
-The script sends `console.log("[spot5] do <command>")`: `play`, `pause`, `next`, `previous`, `seek <ms>`,
-`volume <0-10>`, `quit` (stop the music and end the core).
+The script sends `console.log("[spot5] do <command>")`, at most 31 characters: `play`, `pause`, `next`,
+`previous`, `seek <ms>`, `volume <0-10>`, `shuffle <0|1>`, `repeat <0|1>`, `quality <0-3>`,
+`sleep <0|15|30|45|60|-1>`, `jump <id>`, `quit` (stop the music and end the core).
+
+Shuffle moves only the songs after the playing one (and not one that is decoded already); turned off,
+what is left goes back into the list's order. A new list starts unshuffled.
 
 ## Files
 

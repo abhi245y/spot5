@@ -94,6 +94,11 @@ Player::Player(std::shared_ptr<cspot::SpircHandler> handler, std::shared_ptr<Aud
             now_playing_.duration_ms = info.duration;
             now_playing_.lossless = info.fileFormat == AudioFormat_FLAC_FLAC ||
                                     info.fileFormat == AudioFormat_FLAC_FLAC_24BIT;
+            now_playing_.format = now_playing_.lossless                         ? 3
+                                  : info.fileFormat == AudioFormat_OGG_VORBIS_320 ? 2
+                                  : info.fileFormat == AudioFormat_OGG_VORBIS_160 ? 1
+                                  : info.fileFormat == AudioFormat_OGG_VORBIS_96  ? 0
+                                                                                  : -1;
             break;
         }
         default:
@@ -248,7 +253,7 @@ void Player::output_loop()
         // Software volume: the phone's (spirc, 0..65535) unless ignored,
         // times this console's own level.
         const float phone = follow_phone_ ? static_cast<float>(volume_) / 65535.0f : 1.0f;
-        const float gain = phone * local_gain_;
+        const float gain = phone * local_gain_ * fade_;
         if (gain < 0.9999f)
             for (auto &s : grain)
                 s = static_cast<int16_t>(static_cast<float>(s) * gain);

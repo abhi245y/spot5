@@ -110,6 +110,11 @@ class Engine
     virtual void set_volume(int level, bool follow_phone) = 0;
     // The level as it is now (the Control Center card can change it); -1: as last set.
     virtual int volume() const { return -1; }
+    // Likewise the quality (0..3) and repeat (0, 1), which the card changes too.
+    virtual int quality() const { return -1; }
+    virtual int repeat() const { return -1; }
+    // What the list that plays is called, for the card.
+    virtual void set_list_name(const std::string &, const std::string &) {}
     // The Control Center card, on or off.
     virtual void set_card(bool) {}
     // The note about the playing song for other homebrew (service/now_note.hpp), on or off.
@@ -162,6 +167,17 @@ class LocalEngine : public Engine
     void set_volume(int level, bool follow_phone) override;
     void set_share(bool on) override { note_.set_on(on); }
     void set_repeat(bool on) override { repeat_ = on; } // pump() does it
+    // For the card, which only the core has: shuffle (the songs after the playing one),
+    // the sleep timer's fade, and the names of queued songs.
+    void set_shuffle(bool on);
+    bool shuffle() const { return shuffle_; }
+    void set_fade(float gain) { player_->set_fade(gain); }
+    struct SongName
+    {
+        std::string title, artist;
+    };
+    // "" until Spotify has answered; asked once.
+    SongName song_name(const std::string &uri);
     // spot5: the queue reads ctx.config.timeZone when it fetches the next
     // key - the same runtime-write pattern as set_quality; the write lands
     // between key fetches, and a Settings change is rare. Out of line: the
@@ -187,6 +203,9 @@ class LocalEngine : public Engine
     std::string rest_context_;
     ListLoop loop_;
     bool repeat_ = false, repeating_ = false;
+    bool shuffle_ = false;
+    struct Names;
+    std::shared_ptr<Names> names_; // an answer may come after the engine has gone
     unsigned again_load_ = 0; // the queue that rest_ repeats; 0: rest_ is a list's first time
     std::int64_t hold_until_us_ = 0;
 };

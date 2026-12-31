@@ -41,6 +41,7 @@ struct NowPlaying
     std::uint32_t position_ms = 0; // of the audio being heard, not decoded
     bool paused = true;
     bool lossless = false; // FLAC_FLAC or FLAC_FLAC_24BIT
+    int format = -1;       // what is heard, as Settings::quality (0..3); -1: unknown
     bool operator==(const NowPlaying &) const = default;
 };
 
@@ -58,6 +59,8 @@ class Player
     // This console's own level (0..10, perceptual: -4 dB per step near the
     // top) on top of the phone's volume, or alone when follow_phone is off.
     void set_volume(int level, bool follow_phone);
+    // The sleep timer's fade: 0..1 on top of every level, and no level changes.
+    void set_fade(float gain) { fade_ = gain; }
 
     // While held, a "play" from Spotify keeps the output paused and is
     // remembered instead: right after a pairing login the phone moves its
@@ -99,6 +102,7 @@ class Player
     std::optional<cspot::TrackFailure> failure_;
     std::atomic<int> volume_{65535}; // spirc volume, 0..65535
     std::atomic<float> local_gain_{1.0f};
+    std::atomic<float> fade_{1.0f};
     std::atomic<bool> follow_phone_{true};
     NowPlaying now_playing_;
     // Position of what is heard: base + frames played since it was set.
