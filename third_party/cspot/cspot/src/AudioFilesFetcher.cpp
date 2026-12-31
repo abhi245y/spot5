@@ -15,8 +15,10 @@
 #include "BellUtils.h"
 #include "CSpotContext.h"
 #include "ConstantParameters.h"
+#include "Crypto.h"
 #include "HTTPClient.h"
 #include "Logger.h"
+#include "ProductInfo.h"
 #include "TimeProvider.h"
 
 using namespace cspot;
@@ -31,10 +33,15 @@ constexpr int kMaxRetryWaitMs = 8000;
 constexpr int kRetryBudgetMs = 10000;
 
 // BatchedEntityRequest -> EntityRequest -> ExtensionQuery field tags.
+constexpr uint8_t kTagHeader = 0x0a;
+constexpr uint8_t kTagCountry = 0x0a;
+constexpr uint8_t kTagCatalogue = 0x12;
+constexpr uint8_t kTagTaskId = 0x1a;
 constexpr uint8_t kTagEntityRequest = 0x12;  // field 2, length-delimited
 constexpr uint8_t kTagEntityUri = 0x0a;      // field 1, length-delimited
 constexpr uint8_t kTagQuery = 0x12;          // field 2, length-delimited
 constexpr uint8_t kTagExtensionKind = 0x08;  // field 1, varint
+constexpr uint8_t kTagEtag = 0x12;
 constexpr uint64_t kExtensionKindAudioFiles = 5;
 
 constexpr std::string_view kAudioFilesTypeSuffix =
@@ -151,20 +158,39 @@ void putLengthDelimited(std::vector<uint8_t>& out, uint8_t tag,
   out.insert(out.end(), data, data + len);
 }
 
+void putString(std::vector<uint8_t>& out, uint8_t tag, std::string_view value) {
+  if (!value.empty()) {
+    putLengthDelimited(out, tag, reinterpret_cast<const uint8_t*>(value.data()),
+                       value.size());
+  }
+}
+
 // builds a BatchedEntityRequest asking for extension_kind = AUDIO_FILES (5)
-// for a single track URI.
-std::vector<uint8_t> buildRequest(const std::string& trackUri) {
+// for a single track URI. omit country and catalogue until the AP sends them.
+std::vector<uint8_t> buildRequest(const Context* ctx, const std::string& trackUri,
+                                  const std::string& etag) {
+  std::vector<uint8_t> header;
+  if (ctx) {
+    putString(header, kTagCountry, ctx->config.countryCode);
+    if (ctx->session) {
+      putString(header, kTagCatalogue,
+                productCatalogue(ctx->session->getProductInfoXml()));
+    }
+  }
+  const auto taskId = Crypto().generateVectorWithRandomData(16);
+  putLengthDelimited(header, kTagTaskId, taskId.data(), taskId.size());
+
   std::vector<uint8_t> extQuery;
   extQuery.push_back(kTagExtensionKind);
   putVarint(extQuery, kExtensionKindAudioFiles);
+  putString(extQuery, kTagEtag, etag);
 
   std::vector<uint8_t> entity;
-  putLengthDelimited(entity, kTagEntityUri,
-                     reinterpret_cast<const uint8_t*>(trackUri.data()),
-                     trackUri.size());
+  putString(entity, kTagEntityUri, trackUri);
   putLengthDelimited(entity, kTagQuery, extQuery.data(), extQuery.size());
 
   std::vector<uint8_t> body;
+  putLengthDelimited(body, kTagHeader, header.data(), header.size());
   putLengthDelimited(body, kTagEntityRequest, entity.data(), entity.size());
   return body;
 }
@@ -380,15 +406,24 @@ bool parseAudioFilesPayload(std::string_view bytes,
   return true;
 }
 
+// spot5: the ttl belongs to the AUDIO_FILES array, the etag to the matching
+// track. keep both tied to the entity whose offers we decoded.
+struct ReplyHeader {
+  uint64_t statusCode = 0;
+  std::string_view etag;
+  std::chrono::seconds ttl{0};
+};
+
 bool parseEntityExtensionData(std::string_view bytes,
                               const std::string& trackUri,
                               AudioFilesFetcher::Result& out,
-                              bool& entityNotFound) {
+                              ReplyHeader& header) {
   Wire w(bytes);
   std::string_view uriSeen;
   std::string_view typeUrl;
   std::string_view anyValue;
-  int statusCode = 0;
+  std::string_view etag;
+  uint64_t statusCode = 200;
 
   while (!w.eof()) {
     uint32_t f = 0, t = 0;
@@ -401,9 +436,9 @@ bool parseEntityExtensionData(std::string_view bytes,
         uint32_t hf = 0, ht = 0;
         if (!hw.tag(hf, ht)) return false;
         if (hf == 1 && ht == 0) {  // status_code
-          uint64_t v = 0;
-          if (!hw.varint(v)) return false;
-          statusCode = static_cast<int>(v);
+          if (!hw.varint(statusCode)) return false;
+        } else if (hf == 2 && ht == 2) {  // etag
+          if (!hw.lengthDelimited(etag)) return false;
         } else {
           if (!hw.skip(ht)) return false;
         }
@@ -433,10 +468,8 @@ bool parseEntityExtensionData(std::string_view bytes,
   if (!trackUri.empty() && !uriSeen.empty() && uriSeen != trackUri) {
     return true;
   }
-  if (statusCode == 404 && anyValue.empty()) {
-    entityNotFound = true;
-    return true;
-  }
+  header.statusCode = statusCode;
+  header.etag = etag;
   if (anyValue.empty()) {
     return true;
   }
@@ -447,16 +480,30 @@ bool parseEntityExtensionData(std::string_view bytes,
 }
 
 bool parseEntityArray(std::string_view bytes, const std::string& trackUri,
-                      AudioFilesFetcher::Result& out, bool& entityNotFound) {
+                      AudioFilesFetcher::Result& out, ReplyHeader& header) {
   Wire w(bytes);
   uint64_t kind = 0;
   bool hasKind = false;
+  uint64_t ttl = 0;
   std::vector<std::string_view> entities;
 
   while (!w.eof()) {
     uint32_t f = 0, t = 0;
     if (!w.tag(f, t)) return false;
-    if (f == 2 && t == 0) {  // extension_kind
+    if (f == 1 && t == 2) {  // EntityExtensionDataArrayHeader
+      std::string_view hdr;
+      if (!w.lengthDelimited(hdr)) return false;
+      Wire hw(hdr);
+      while (!hw.eof()) {
+        uint32_t hf = 0, ht = 0;
+        if (!hw.tag(hf, ht)) return false;
+        if (hf == 2 && ht == 0) {  // cache_ttl_in_seconds (int64)
+          if (!hw.varint(ttl)) return false;
+        } else if (!hw.skip(ht)) {
+          return false;
+        }
+      }
+    } else if (f == 2 && t == 0) {  // extension_kind
       if (!w.varint(kind)) return false;
       hasKind = true;
     } else if (f == 3 && t == 2) {  // repeated EntityExtensionData
@@ -469,18 +516,21 @@ bool parseEntityArray(std::string_view bytes, const std::string& trackUri,
   }
 
   if (hasKind && kind == kExtensionKindAudioFiles) {
+    ReplyHeader arrayHeader;
+    if (ttl <= INT64_MAX) arrayHeader.ttl = std::chrono::seconds(ttl);
     for (std::string_view ed : entities) {
-      if (!parseEntityExtensionData(ed, trackUri, out, entityNotFound)) {
+      if (!parseEntityExtensionData(ed, trackUri, out, arrayHeader)) {
         return false;
       }
     }
+    if (arrayHeader.statusCode) header = arrayHeader;
   }
   return true;
 }
 
 bool parseResponse(const std::vector<uint8_t>& body,
                    const std::string& trackUri, AudioFilesFetcher::Result& out,
-                   bool& entityNotFound) {
+                   ReplyHeader& header) {
   Wire w(body);
   while (!w.eof()) {
     uint32_t f = 0, t = 0;
@@ -488,7 +538,7 @@ bool parseResponse(const std::vector<uint8_t>& body,
     if (f == 2 && t == 2) {  // repeated EntityExtensionDataArray
       std::string_view arr;
       if (!w.lengthDelimited(arr)) return false;
-      if (!parseEntityArray(arr, trackUri, out, entityNotFound)) {
+      if (!parseEntityArray(arr, trackUri, out, header)) {
         return false;
       }
     } else {
@@ -527,9 +577,29 @@ AudioFilesFetcher::Result AudioFilesFetcher::fetch(
     outcome = Outcome::Malformed;
     return {};
   }
+  if (alive && !alive()) {
+    outcome = Outcome::Network;
+    return {};
+  }
+
+  using Clock = std::chrono::steady_clock;
+  std::string etag;
+  {
+    std::scoped_lock lock(cacheMutex);
+    const auto it = cache.find(trackUri);
+    if (it != cache.end()) {
+      const auto& entry = it->second;
+      const auto age = std::chrono::duration_cast<std::chrono::seconds>(
+          Clock::now() - entry.storedAt);
+      if (age < entry.ttl) {
+        outcome = Outcome::Ok;
+        return entry.result;
+      }
+      etag = entry.etag;
+    }
+  }
 
   const int effectiveMaxRetries = std::max(0, maxRetries);
-  const std::vector<uint8_t> body = buildRequest(trackUri);
 
   bell::HTTPClient::Headers headers = {
       {"Authorization", "Bearer " + accessKey},
@@ -546,7 +616,7 @@ AudioFilesFetcher::Result AudioFilesFetcher::fetch(
   std::vector<uint8_t> reply;
   const auto budgetStart = std::chrono::steady_clock::now();
   for (int attempt = 0; attempt <= effectiveMaxRetries; ++attempt) {
-    if (alive && !alive()) {
+    if (attempt > 0 && alive && !alive()) {
       CSPOT_LOG(info, "extended-metadata audio-files request cancelled");
       outcome = Outcome::Network;
       return {};
@@ -556,6 +626,7 @@ AudioFilesFetcher::Result AudioFilesFetcher::fetch(
     int waitMs = 0;
     bool retry = false;
     try {
+      const auto body = buildRequest(ctx.get(), trackUri, etag);
       auto response = bell::HTTPClient::post(kExtendedMetadataUrl, headers, body);
       status = response->statusCode();
       if (status == 200) {
@@ -631,17 +702,40 @@ AudioFilesFetcher::Result AudioFilesFetcher::fetch(
   }
 
   Result result;
-  bool entityNotFound = false;
-  if (!parseResponse(reply, trackUri, result, entityNotFound)) {
+  ReplyHeader header;
+  if (!parseResponse(reply, trackUri, result, header)) {
     CSPOT_LOG(error,
               "extended-metadata audio-files reply is malformed (%zu bytes)",
               reply.size());
     outcome = Outcome::Malformed;
     return {};
   }
-  if (entityNotFound && result.offers.empty()) {
-    outcome = Outcome::NotFound;
+  // spot5: a transient error inside a 200 batch is not an empty offer list.
+  // counting it as one would disable lossless after two failed lookups.
+  if (header.statusCode && header.statusCode != 200 && header.statusCode != 304) {
+    outcome = header.statusCode == 404 ? Outcome::NotFound : Outcome::Network;
     return {};
+  }
+
+  // spot5: a 304 inside the batch renews the cached offers. never reuse an
+  // expired result on a failed request or a different entity's response.
+  if (header.statusCode == 304 || header.statusCode == 200) {
+    std::scoped_lock lock(cacheMutex);
+    if (header.statusCode == 304) {
+      const auto it = cache.find(trackUri);
+      if (etag.empty() || it == cache.end() || it->second.etag != etag) {
+        outcome = Outcome::Malformed;
+        return {};
+      }
+      result = it->second.result;
+      if (header.etag.empty()) header.etag = etag;
+    }
+    if (header.ttl.count() > 0 || !header.etag.empty()) {
+      cache[trackUri] =
+          {result, std::string(header.etag), Clock::now(), header.ttl};
+    } else {
+      cache.erase(trackUri);
+    }
   }
 
   outcome = Outcome::Ok;

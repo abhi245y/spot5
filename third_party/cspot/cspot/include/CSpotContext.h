@@ -1,6 +1,7 @@
 #pragma once
 
 #include <stdint.h>
+#include <atomic>
 #include <memory>
 #include <mutex>
 
@@ -38,6 +39,11 @@ struct Context {
   };
 
   ConfigState config;
+
+  // spot5: two tracks with no usable FLAC offer, or one stream the player
+  // could not open or read, leave the rest of this session on legacy files.
+  std::atomic<unsigned> exhaustedFlacTracks{0};
+  std::atomic<bool> losslessDisabled{false};
 
   // spot5: guards ConfigState::timeZone only - LocalEngine::set_timezone
   // writes it from the controller thread while PlayPlayKeyFetcher reads it

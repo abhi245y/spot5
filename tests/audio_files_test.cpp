@@ -2,6 +2,7 @@
 //   - decodes the captured Get Lucky reply (offers in wire order, file/album
 //     normalization params, audio_id, raw reply capture)
 //   - verifies request protobuf encoding and required identity headers
+//   - replays reuse fresh offers, expired offers revalidate with their etag
 //   - clean empty results on 200 without matching AUDIO_FILES or empty files
 //   - truncated and garbage bodies fail cleanly with Outcome::Malformed
 //   - HTTP 404 -> NotFound (no retry), 403 -> Network (no retry),
@@ -26,6 +27,7 @@
 #include "ConstantParameters.h"
 #include "EventPublisher.h"
 #include "HTTPClient.h"
+#include "ProductInfo.h"
 #include "TimeProvider.h"
 
 namespace cspot {
@@ -44,6 +46,7 @@ constexpr const char* kTrackUri = "spotify:track:69kOkLUCkxIZYexIgSG8rq";
 std::shared_ptr<cspot::Context> makeCtx() {
   auto ctx = std::make_shared<cspot::Context>();
   ctx->timeProvider = std::make_shared<cspot::TimeProvider>();
+  ctx->config.countryCode = "US";
   ctx->config.clientId = "65b708073fc0480ea92a077233ca87bd";
   return ctx;
 }
@@ -91,6 +94,16 @@ std::string lpField(uint8_t tag, const std::string& payload) {
   return out;
 }
 
+// this fixture has no AP session, so catalogue is absent. the Crypto stub
+// supplies 16 bytes of 0x42 for task_id.
+std::string expectedRequest(const std::string& uri, const std::string& etag) {
+  const auto header = lpField(0x0a, "US") + lpField(0x1a, std::string(16, 0x42));
+  std::string query("\x08\x05", 2);  // AUDIO_FILES
+  if (!etag.empty()) query += lpField(0x12, etag);
+  return lpField(0x0a, header) +
+         lpField(0x12, lpField(0x0a, uri) + lpField(0x12, query));
+}
+
 void testGoldenGetLucky() {
   const std::string golden =
       readBinaryFile("tests/extended-metadata-get-lucky.bin");
@@ -100,12 +113,14 @@ void testGoldenGetLucky() {
   std::string seenUrl;
   bell::HTTPClient::Headers seenHeaders;
   std::vector<uint8_t> seenBody;
+  int calls = 0;
 
   bell::HTTPClient::handler = [&](const std::string& method,
                                   const std::string& url,
                                   const bell::HTTPClient::Headers& headers,
                                   const std::vector<uint8_t>& body)
       -> bell::HTTPClient::StubReply {
+    ++calls;
     seenMethod = method;
     seenUrl = url;
     seenHeaders = headers;
@@ -138,13 +153,12 @@ void testGoldenGetLucky() {
          std::to_string(cspot::appVersionCode));
   assert(findHeader(seenHeaders, "Client-Token") == "test-client-token");
 
-  // BatchedEntityRequest { entity_request = 2 [ EntityRequest {
-  //   entity_uri = 1, query = 2 [ ExtensionQuery { extension_kind = 5 } ] } ] }
-  const std::string extQuery = std::string("\x08\x05", 2);
-  const std::string expectedBody =
-      lpField(0x12, lpField(0x0a, kTrackUri) + lpField(0x12, extQuery));
-  assert(seenBody.size() == expectedBody.size());
-  assert(std::string(seenBody.begin(), seenBody.end()) == expectedBody);
+  assert(std::string(seenBody.begin(), seenBody.end()) ==
+         expectedRequest(kTrackUri, ""));
+  assert(cspot::productCatalogue("<products><product><type>premium</type>"
+                                 "<catalogue>open</catalogue></product>"
+                                 "</products>") == "open");
+  assert(cspot::productCatalogue("<product><catalogue>broken").empty());
 
   // check raw reply capture.
   assert(rawOut.size() == golden.size());
@@ -183,6 +197,64 @@ void testGoldenGetLucky() {
   // check audio_id bytes.
   assert(res.audioId.size() == 16);
   assert(toHex(res.audioId) == "9c7640105b6c4ea5a36b5713f68ac9c4");
+
+  // replay inside the fixture's 86400 s ttl returns the complete result.
+  const auto replay = fetcher.fetch(kTrackUri, "tok", "", [] { return true; },
+                                    0, &rawOut);
+  assert(calls == 1 && rawOut.empty());
+  assert(replay.offers.size() == res.offers.size());
+  assert(replay.offers[2].fileId == res.offers[2].fileId);
+  assert(replay.audioId == res.audioId && replay.fileNormalization &&
+         replay.albumNormalization);
+}
+
+void testRevalidation() {
+  // 1. zero array ttl expires immediately, even with an etag.
+  const auto entity = lpField(0x0a, "\x08\xc8\x01" + lpField(0x12, "v1")) +
+                      lpField(0x12, kTrackUri) +
+                      lpField(0x1a, lpField(0x12, lpField(0x22, "audio-id")));
+  const auto expired = lpField(0x12, "\x10\x05" + lpField(0x1a, entity));
+  // 2. a 304 for this entity renews the same result for 60 seconds.
+  const auto unchanged = lpField(0x0a, "\x08\xb0\x02") + lpField(0x12, kTrackUri);
+  const auto renewed = lpField(0x12, lpField(0x0a, "\x10\x3c") + "\x10\x05" +
+                                        lpField(0x1a, unchanged));
+  int calls = 0;
+  bell::HTTPClient::handler = [&](const std::string&, const std::string&,
+                                  const bell::HTTPClient::Headers&,
+                                  const std::vector<uint8_t>& body)
+      -> bell::HTTPClient::StubReply {
+    ++calls;
+    assert(std::string(body.begin(), body.end()) ==
+           expectedRequest(kTrackUri, calls == 1 ? "" : "v1"));
+    const auto& reply = calls == 1 ? expired : renewed;
+    return {200, reply, reply.size(), {}};
+  };
+  cspot::AudioFilesFetcher fetcher(makeCtx());
+  for (int i = 0; i < 3; ++i) {
+    const auto res = fetcher.fetch(kTrackUri, "tok", "", [] { return true; });
+    assert(fetcher.lastOutcome() == cspot::AudioFilesFetcher::Outcome::Ok);
+    assert(std::string(res.audioId.begin(), res.audioId.end()) == "audio-id");
+  }
+  assert(calls == 2);
+
+  // 3. an entity-level 429 inside a successful batch must not be cached as
+  //    an empty track, or counted as an unavailable format.
+  const std::string other = "spotify:track:0000000000000000000000";
+  const auto busy = lpField(0x0a, "\x08\xad\x03") + lpField(0x12, other);
+  const auto batch = lpField(0x12, lpField(0x0a, "\x10\x3c") + "\x10\x05" +
+                                      lpField(0x1a, busy));
+  bell::HTTPClient::handler = [&](const std::string&, const std::string&,
+                                  const bell::HTTPClient::Headers&,
+                                  const std::vector<uint8_t>&)
+      -> bell::HTTPClient::StubReply {
+    ++calls;
+    return {200, batch, batch.size(), {}};
+  };
+  for (int i = 0; i < 2; ++i) {
+    fetcher.fetch(other, "tok", "", [] { return true; });
+    assert(fetcher.lastOutcome() == cspot::AudioFilesFetcher::Outcome::Network);
+  }
+  assert(calls == 4);
 }
 
 void testEmptyCleanResults() {
@@ -384,7 +456,7 @@ void testStatusesRetriesAndCancellation() {
   assert(fetcher.lastOutcome() == cspot::AudioFilesFetcher::Outcome::Ok);
   assert(res.offers.size() == 5);
 
-  // HTTP 429 with maxRetries=0 fails immediately without retrying.
+  // HTTP 429 on an uncached URI with maxRetries=0 fails without retrying.
   calls = 0;
   bell::HTTPClient::handler = [&](const std::string&, const std::string&,
                                   const bell::HTTPClient::Headers&,
@@ -393,12 +465,13 @@ void testStatusesRetriesAndCancellation() {
     ++calls;
     return {429, "slow down", 9, {}};
   };
-  res = fetcher.fetch(kTrackUri, "tok", "ct", [] { return true; }, 0);
+  const std::string otherUri = "spotify:track:0000000000000000000000";
+  res = fetcher.fetch(otherUri, "tok", "ct", [] { return true; }, 0);
   assert(calls == 1);
   assert(fetcher.lastOutcome() == cspot::AudioFilesFetcher::Outcome::Network);
   assert(res.offers.empty());
 
-  // alive() == false skips HTTP cleanly.
+  // alive() == false cancels even a cache hit.
   calls = 0;
   res = fetcher.fetch(kTrackUri, "tok", "ct", [] { return false; });
   assert(calls == 0);
@@ -418,6 +491,7 @@ void testStatusesRetriesAndCancellation() {
 int main() {
   bell::setDefaultLogger();
   testGoldenGetLucky();
+  testRevalidation();
   testEmptyCleanResults();
   testTruncatedAndGarbageBodies();
   testStatusesRetriesAndCancellation();

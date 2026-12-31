@@ -56,8 +56,13 @@ for name in "$@"; do
         ;;
     audio_files)
         sources+=($bell/main/utilities/BellLogger.cpp $cspot/src/AudioFilesFetcher.cpp)
-        flags=(-Itests/stubs -isystem $bell/main/io/include -isystem $bell/main/utilities/include \
-            -isystem $bell/external/nlohmann_json/include -isystem $bell/external/nanopb \
+        # -fno-rtti: the server's clang emits typeinfo references for
+        # MercurySession out of these RTTI-free TUs and the link then wants
+        # MercurySession's own TU; nothing here casts or catches by type.
+        flags=(-fno-rtti -Itests/stubs -isystem $bell/main/io/include \
+            -isystem $bell/main/utilities/include \
+            -isystem $bell/external/nlohmann_json/include \
+            -isystem $bell/external/nanopb \
             -I$cspot/include -I$cspot/src -Ithird_party/cspot/generated)
         ;;
     lossless)

@@ -482,6 +482,10 @@ void TrackPlayer::runTask() {
 
     {
       std::scoped_lock lock(playbackMutex);
+      auto failStream = [&]() {
+        track->noteStreamFailure();
+        giveUp(TrackFailure::Reason::DOWNLOAD);
+      };
       try {
         currentTrackStream = track->getAudioFile();
         currentTrackStream->cancelled = [this]() {
@@ -493,7 +497,7 @@ void TrackPlayer::runTask() {
         currentSongPlaying = false;
         currentTrackStream = nullptr;
         if (!pendingReset) {
-          giveUp(TrackFailure::Reason::DOWNLOAD);
+          failStream();
         }
         continue;
       }
@@ -521,6 +525,7 @@ void TrackPlayer::runTask() {
                            fileFormat == AudioFormat_FLAC_FLAC_24BIT);
       bool gaveUp = false;
       int flacSeekRetries = 0;
+      uint64_t lastFlacSeekTarget = 0;
 
       if (isFlac) {
         drflac* flac = drflac_open(&flacReadCb, &flacSeekCb, &flacTellCb, this,
@@ -530,7 +535,7 @@ void TrackPlayer::runTask() {
           currentSongPlaying = false;
           currentTrackStream = nullptr;
           if (!pendingReset) {
-            giveUp(TrackFailure::Reason::DOWNLOAD);
+            failStream();
           }
           continue;
         }
@@ -542,7 +547,7 @@ void TrackPlayer::runTask() {
           currentSongPlaying = false;
           currentTrackStream = nullptr;
           if (!pendingReset) {
-            giveUp(TrackFailure::Reason::DOWNLOAD);
+            failStream();
           }
           continue;
         }
@@ -576,20 +581,33 @@ void TrackPlayer::runTask() {
             tryRunPreroll();
           }
           if (pendingSeekPositionMs > 0) {
-            const uint64_t seekPosition = pendingSeekPositionMs.load();
-            if (drflac_seek_to_pcm_frame(
-                    flac, flacClampTarget(flac, flacMsToFrame(seekPosition)))) {
-              pendingSeekPositionMs = 0;
+            // spot5: take the target before seeking - a scrub that lands
+            // during the seek must survive it; a failed seek puts it back
+            // only while no newer seek has landed, and a new target gets a
+            // fresh retry count.
+            const uint64_t seekPosition = pendingSeekPositionMs.exchange(0);
+            const uint64_t target =
+                flacClampTarget(flac, flacMsToFrame(seekPosition));
+            if (target != lastFlacSeekTarget) {
+              lastFlacSeekTarget = target;
               flacSeekRetries = 0;
-            } else if (++flacSeekRetries >= 3 || currentTrackStream->failed()) {
-              // spot5: a transient seek failure retries on the next pass (the
-              // decoder keeps playing from where it is); past the cap the
-              // pending seek is dropped and the read below reports a lost
-              // stream. The log names the frame the decoder is really at.
-              pendingSeekPositionMs = 0;
+            }
+            if (drflac_seek_to_pcm_frame(flac, target)) {
+              flacSeekRetries = 0;
+            } else if (currentTrackStream->failed()) {
+              CSPOT_LOG(error,
+                        "FLAC seek to %llu ms failed with the stream (at frame %llu)",
+                        static_cast<unsigned long long>(seekPosition),
+                        static_cast<unsigned long long>(flac->currentPCMFrame));
+            } else if (++flacSeekRetries >= 3) {
               CSPOT_LOG(error, "FLAC seek to %llu ms failed (at frame %llu)",
                         static_cast<unsigned long long>(seekPosition),
                         static_cast<unsigned long long>(flac->currentPCMFrame));
+              flacSeekRetries = 0; // a later seek gets its own retries
+            } else {
+              uint64_t expected = 0;
+              pendingSeekPositionMs.compare_exchange_strong(expected,
+                                                           seekPosition);
             }
           }
 
@@ -644,7 +662,7 @@ void TrackPlayer::runTask() {
           currentSongPlaying = false;
           currentTrackStream = nullptr;
           if (!pendingReset) {
-            giveUp(TrackFailure::Reason::DOWNLOAD);
+            failStream();
           }
           continue;
         }
@@ -733,7 +751,7 @@ void TrackPlayer::runTask() {
       track->loading = false;
 
       if (gaveUp && currentSongPlaying && !pendingReset) {
-        giveUp(TrackFailure::Reason::DOWNLOAD);
+        failStream();
       }
     }
 

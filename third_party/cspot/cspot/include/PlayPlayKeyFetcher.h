@@ -65,9 +65,12 @@ class PlayPlayKeyFetcher {
    */
   enum class Outcome { Ok, Refused, Network, Malformed };
   Outcome lastOutcome() const { return outcome; }
+  // spot5: the final response can ask us to wait even with no retries left.
+  int lastRetryAfterMs() const { return retryAfterMs; }
 
  private:
   std::shared_ptr<Context> ctx;
   Outcome outcome = Outcome::Ok;
+  int retryAfterMs = 0;
 };
 }  // namespace cspot

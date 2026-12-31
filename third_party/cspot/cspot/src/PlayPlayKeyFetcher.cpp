@@ -317,6 +317,7 @@ std::unique_ptr<pplay::Cipher> PlayPlayKeyFetcher::fetchCipher(
     const std::vector<uint8_t>& fileId, const std::string& accessKey,
     const std::string& clientToken, const std::function<bool()>& alive,
     int maxRetries, bool lowPriority) {
+  retryAfterMs = 0;
   if (!ctx || fileId.size() != 20 || accessKey.empty()) {
     outcome = Outcome::Malformed;
     return {};
@@ -386,16 +387,18 @@ std::unique_ptr<pplay::Cipher> PlayPlayKeyFetcher::fetchCipher(
       const std::vector<uint8_t> body = buildLicenseRequest(timestampSeconds);
 
       try {
+        retryAfterMs = 0;
         auto response = bell::HTTPClient::post(url, headers, body);
         status = response->statusCode();
         if (status == 200) {
           reply = response->bytes();
           break;
         }
-        if (attempt < effectiveMaxRetries && isRetryableStatus(status)) {
-          // bell::HTTPClient::Response::header compares against lowercase names.
-          const int retryAfterMs = parseRetryAfterMs(
+        if (isRetryableStatus(status)) {
+          retryAfterMs = parseRetryAfterMs(
               response->header("retry-after"), timestampSeconds);
+        }
+        if (attempt < effectiveMaxRetries && isRetryableStatus(status)) {
           const int fallbackMs = kDefaultRetryWaitMs << attempt;
           waitMs = std::min(retryAfterMs > 0 ? retryAfterMs : fallbackMs,
                             kMaxRetryWaitMs);

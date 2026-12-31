@@ -713,14 +713,22 @@ void App::run()
             controller.apply(settings);
             save_at = now + 750000;
         }
-        // spot5: the plan clamp lives in the controller. Mirror it here so the
-        // file and the UI agree instead of saving a stale quality 3 over it;
-        // the save waits like the volume's.
-        if (const int quality = controller.status().quality; save_at == 0 && quality >= 0 && quality != settings.quality)
+        // spot5: a quality saved above what the plan allows is clamped in the
+        // controller; mirror the clamp into the file so an unrelated save
+        // cannot put the stale value back. Only a real clamp mirrors - the
+        // controller's own value while it is not Ready is not one - and the
+        // save waits like the volume's.
         {
-            settings.quality = quality;
-            controller.apply(settings);
-            save_at = now + 750000;
+            const auto& st = controller.status();
+            if (save_at == 0 && !st.account_type.empty() &&
+                settings.quality >
+                    clamp_quality(settings.quality, st.lossless_capable))
+            {
+                settings.quality =
+                    clamp_quality(settings.quality, st.lossless_capable);
+                controller.apply(settings);
+                save_at = now + 750000;
+            }
         }
         if (save_at != 0 && now >= save_at)
         {
