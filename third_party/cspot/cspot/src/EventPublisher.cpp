@@ -153,7 +153,7 @@ const char* audioFormatName(AudioFormat fmt) {
 }  // namespace
 
 EventPublisher::EventPublisher(std::shared_ptr<Context> ctx)
-    : ctx(std::move(ctx)) {
+    : ctx(ctx) {
   Crypto crypto;
   sessionId = crypto.generateVectorWithRandomData(16);
   sequenceId = crypto.generateVectorWithRandomData(16);
@@ -162,10 +162,10 @@ EventPublisher::EventPublisher(std::shared_ptr<Context> ctx)
   // rather than extending cspot-creds.json: deviceId is already persisted per
   // install by LoginBlob / Context::getCredentialsJson(), so this stays stable
   // across restarts while keeping old-creds files untouched.
-  if (this->ctx && !this->ctx->config.deviceId.empty()) {
+  if (ctx && !ctx->config.deviceId.empty()) {
     crypto.sha1Init();
     crypto.sha1Update(std::string("spot5-installation-id:") +
-                      this->ctx->config.deviceId);
+                      ctx->config.deviceId);
     auto digest = crypto.sha1FinalBytes();
     installationId.assign(digest.begin(), digest.begin() + 16);
   } else {
@@ -176,7 +176,8 @@ EventPublisher::EventPublisher(std::shared_ptr<Context> ctx)
 void EventPublisher::publishTrackStart(const TrackEvent& event,
                                        const std::string& accessKey,
                                        const std::string& clientToken) {
-  if (!ctx || accessKey.empty()) {
+  auto context = ctx.lock();
+  if (!context || accessKey.empty()) {
     return;
   }
 
@@ -193,7 +194,7 @@ void EventPublisher::publishTrackStart(const TrackEvent& event,
 
   try {
     const int64_t nowMs =
-        static_cast<int64_t>(ctx->timeProvider->getSyncedTimestamp());
+        static_cast<int64_t>(context->timeProvider->getSyncedTimestamp());
     const int64_t seq = ++sequenceNumber;
 
     Crypto crypto;
@@ -267,52 +268,9 @@ void EventPublisher::publishTrackStart(const TrackEvent& event,
       return;
     }
 
-    // 2. Context fragments matching desktop 1.3.12's EventSender contexts.
-    EventSenderApplicationDesktop appCtx =
-        EventSenderApplicationDesktop_init_zero;
-    copyString(appCtx.version_string, sizeof(appCtx.version_string),
-               cspot::clientVersion);
-    appCtx.version_code = static_cast<int64_t>(cspot::appVersionCode);
-    copyBytes(appCtx.session_id, sessionId);
-    const auto appCtxBytes =
-        encodePb(EventSenderApplicationDesktop_fields, &appCtx);
-
-    EventSenderDeviceDesktop devCtx = EventSenderDeviceDesktop_init_zero;
-    copyString(devCtx.platform_type, sizeof(devCtx.platform_type),
-               cspot::linuxSystemName);
-    // device_manufacturer and device_model are left unset: Spot5 runs on PS5
-    // while claiming Linux desktop 1.3.12 and has no honest Linux hardware
-    // vendor/model strings to report.
-    if (!ctx->config.deviceId.empty()) {
-      copyString(devCtx.device_id, sizeof(devCtx.device_id),
-                 ctx->config.deviceId);
-    }
-    copyString(devCtx.os_version, sizeof(devCtx.os_version),
-               cspot::linuxSystemRelease);
-    const auto devCtxBytes =
-        encodePb(EventSenderDeviceDesktop_fields, &devCtx);
-
-    EventSenderInstallationId instCtx = EventSenderInstallationId_init_zero;
-    copyBytes(instCtx.value, installationId);
-    const auto instCtxBytes =
-        encodePb(EventSenderInstallationId_fields, &instCtx);
-
-    std::vector<uint8_t> clientCtxBytes;
-    const auto clientIdBytes = decodeHex(ctx->config.clientId);
-    if (!clientIdBytes.empty()) {
-      EventSenderClientId clientCtx = EventSenderClientId_init_zero;
-      copyBytes(clientCtx.value, clientIdBytes);
-      clientCtxBytes = encodePb(EventSenderClientId_fields, &clientCtx);
-    }
-
-    std::vector<uint8_t> timeCtxBytes;
-    if (nowMs > 0) {
-      EventSenderTime timeCtx = EventSenderTime_init_zero;
-      timeCtx.value = nowMs;
-      timeCtxBytes = encodePb(EventSenderTime_fields, &timeCtx);
-    }
-
-    // 3. Wrap into PublishEventsRequest (single envelope, no batching).
+    // 2. Wrap into PublishEventsRequest (single envelope, no batching): the
+    // envelope name + sequence, the shared context fragments, then the
+    // RawCoreStream payload as the "message" fragment.
     PublishEventsRequest request = PublishEventsRequest_init_zero;
     struct RequestGuard {
       PublishEventsRequest& msg;
@@ -326,11 +284,7 @@ void EventPublisher::publishTrackStart(const TrackEvent& event,
     copyBytes(envelope.sequence_id, sequenceId);
     envelope.sequence_number = seq;
 
-    appendFragment(envelope, "context_application_desktop", appCtxBytes);
-    appendFragment(envelope, "context_device_desktop", devCtxBytes);
-    appendFragment(envelope, "context_installation_id", instCtxBytes);
-    appendFragment(envelope, "context_client_id", clientCtxBytes);
-    appendFragment(envelope, "context_time", timeCtxBytes);
+    appendContextFragments(envelope, *context, nowMs);
     if (!appendFragment(envelope, "message", payloadBytes)) {
       CSPOT_LOG(debug, "event-sender: failed to attach payload fragment");
       return;
@@ -408,5 +362,198 @@ void EventPublisher::publishTrackStart(const TrackEvent& event,
     }
   } catch (const std::exception& e) {
     CSPOT_LOG(debug, "event-sender: drop (%s)", e.what());
+  }
+}
+
+void EventPublisher::appendContextFragments(EventEnvelope& envelope,
+                                            const Context& context,
+                                            int64_t nowMs) {
+  // The five context fragments every event carries, matching desktop
+  // 1.3.12's EventSender contexts.
+  EventSenderApplicationDesktop appCtx =
+      EventSenderApplicationDesktop_init_zero;
+  copyString(appCtx.version_string, sizeof(appCtx.version_string),
+             cspot::clientVersion);
+  appCtx.version_code = static_cast<int64_t>(cspot::appVersionCode);
+  copyBytes(appCtx.session_id, sessionId);
+  const auto appCtxBytes =
+      encodePb(EventSenderApplicationDesktop_fields, &appCtx);
+
+  EventSenderDeviceDesktop devCtx = EventSenderDeviceDesktop_init_zero;
+  copyString(devCtx.platform_type, sizeof(devCtx.platform_type),
+             cspot::linuxSystemName);
+  // device_manufacturer and device_model are left unset: Spot5 runs on PS5
+  // while claiming Linux desktop 1.3.12 and has no honest Linux hardware
+  // vendor/model strings to report.
+  if (!context.config.deviceId.empty()) {
+    copyString(devCtx.device_id, sizeof(devCtx.device_id),
+               context.config.deviceId);
+  }
+  copyString(devCtx.os_version, sizeof(devCtx.os_version),
+             cspot::linuxSystemRelease);
+  const auto devCtxBytes =
+      encodePb(EventSenderDeviceDesktop_fields, &devCtx);
+
+  EventSenderInstallationId instCtx = EventSenderInstallationId_init_zero;
+  copyBytes(instCtx.value, installationId);
+  const auto instCtxBytes =
+      encodePb(EventSenderInstallationId_fields, &instCtx);
+
+  std::vector<uint8_t> clientCtxBytes;
+  const auto clientIdBytes = decodeHex(context.config.clientId);
+  if (!clientIdBytes.empty()) {
+    EventSenderClientId clientCtx = EventSenderClientId_init_zero;
+    copyBytes(clientCtx.value, clientIdBytes);
+    clientCtxBytes = encodePb(EventSenderClientId_fields, &clientCtx);
+  }
+
+  std::vector<uint8_t> timeCtxBytes;
+  if (nowMs > 0) {
+    EventSenderTime timeCtx = EventSenderTime_init_zero;
+    timeCtx.value = nowMs;
+    timeCtxBytes = encodePb(EventSenderTime_fields, &timeCtx);
+  }
+
+  appendFragment(envelope, "context_application_desktop", appCtxBytes);
+  appendFragment(envelope, "context_device_desktop", devCtxBytes);
+  appendFragment(envelope, "context_installation_id", instCtxBytes);
+  appendFragment(envelope, "context_client_id", clientCtxBytes);
+  appendFragment(envelope, "context_time", timeCtxBytes);
+}
+
+void EventPublisher::publishEndAd(const AdEvent& event,
+                                  const std::string& accessKey,
+                                  const std::string& clientToken) {
+  auto context = ctx.lock();
+  if (!context || accessKey.empty()) {
+    return;
+  }
+
+  try {
+    const int64_t nowMs =
+        static_cast<int64_t>(context->timeProvider->getSyncedTimestamp());
+    const int64_t seq = ++sequenceNumber;
+
+    Crypto crypto;
+    const auto playbackId = crypto.generateVectorWithRandomData(16);
+
+    // The preroll ad's play record: the file it played, its playback/song
+    // ids, the reason it started, and what was consumed. skipped says whether
+    // it ran to its end; ad_clicked stays false - nothing is clickable while
+    // the ad is hidden.
+    EndAd endAd = EndAd_init_zero;
+    if (!event.fileId.empty()) {
+      endAd.has_file_id = true;
+      copyBytes(endAd.file_id, event.fileId);
+    }
+    endAd.has_playback_id = true;
+    copyBytes(endAd.playback_id, playbackId);
+    if (!event.songId.empty()) {
+      endAd.has_song_id = true;
+      copyBytes(endAd.song_id, event.songId);
+    }
+    endAd.has_reason_start = true;
+    copyString(endAd.reason_start, sizeof(endAd.reason_start),
+               event.reasonStart);
+    // source_start/source_end stay unset: gabito carries them as strings whose
+    // meaning the captures do not pin down (the desktop binary only shows the
+    // field names), and ms_played already carries the consumed duration - a
+    // third range field would only guess.
+    endAd.has_ms_played = true;
+    endAd.ms_played = event.msPlayed;
+    endAd.has_skipped = true;
+    endAd.skipped = event.skipped;
+    endAd.has_ad_clicked = true;
+    endAd.ad_clicked = false;
+
+    const auto payloadBytes = encodePb(EndAd_fields, &endAd);
+    if (payloadBytes.empty()) {
+      CSPOT_LOG(debug, "event-sender: failed to encode EndAd");
+      return;
+    }
+
+    PublishEventsRequest request = PublishEventsRequest_init_zero;
+    struct RequestGuard {
+      PublishEventsRequest& msg;
+      ~RequestGuard() { pb_release(PublishEventsRequest_fields, &msg); }
+    } requestGuard{request};
+
+    request.event_count = 1;
+    request.suppress_persist = false;
+    auto& envelope = request.event[0];
+    copyString(envelope.event_name, sizeof(envelope.event_name), "EndAd");
+    copyBytes(envelope.sequence_id, sequenceId);
+    envelope.sequence_number = seq;
+
+    appendContextFragments(envelope, *context, nowMs);
+    if (!appendFragment(envelope, "message", payloadBytes)) {
+      CSPOT_LOG(debug, "event-sender: failed to attach EndAd payload fragment");
+      return;
+    }
+
+    const auto body = encodePb(PublishEventsRequest_fields, &request);
+    if (body.empty()) {
+      CSPOT_LOG(debug, "event-sender: failed to encode PublishEventsRequest");
+      return;
+    }
+
+    bell::HTTPClient::Headers headers = {
+        {"Authorization", "Bearer " + accessKey},
+        {"Content-Type", "application/x-protobuf"},
+        {"Accept", "application/x-protobuf"},
+        {"User-Agent", cspot::userAgent},
+        {"App-Platform", cspot::linuxSystemName},
+        {"Spotify-App-Version", std::to_string(cspot::appVersionCode)},
+    };
+    if (!clientToken.empty()) {
+      headers.push_back({"Client-Token", clientToken});
+    }
+
+    auto response = bell::HTTPClient::post(kEventsUrl, headers, body);
+    const int status = response->statusCode();
+    const auto replyBytes = response->bytes();
+    if (status != 200) {
+      CSPOT_LOG(debug, "event-sender: EndAd seq=%lld -> HTTP %d (%zu bytes)",
+                static_cast<long long>(seq), status, replyBytes.size());
+      return;
+    }
+    if (replyBytes.empty()) {
+      CSPOT_LOG(debug,
+                "event-sender: EndAd seq=%lld file=%zuB ms=%lld -> HTTP 200 "
+                "(0 errors)",
+                static_cast<long long>(seq), event.fileId.size(),
+                static_cast<long long>(event.msPlayed));
+      return;
+    }
+    PublishEventsResponse parsed = PublishEventsResponse_init_zero;
+    struct ResponseGuard {
+      PublishEventsResponse& msg;
+      ~ResponseGuard() { pb_release(PublishEventsResponse_fields, &msg); }
+    } responseGuard{parsed};
+    pb_istream_t stream =
+        pb_istream_from_buffer(replyBytes.data(), replyBytes.size());
+    if (!pb_decode(&stream, PublishEventsResponse_fields, &parsed)) {
+      CSPOT_LOG(debug,
+                "event-sender: EndAd seq=%lld -> HTTP 200 (decode error: %s)",
+                static_cast<long long>(seq), PB_GET_ERROR(&stream));
+      return;
+    }
+    CSPOT_LOG(debug,
+              "event-sender: EndAd seq=%lld file=%zuB ms=%lld skipped=%d -> "
+              "HTTP 200 (%u errors)",
+              static_cast<long long>(seq), event.fileId.size(),
+              static_cast<long long>(event.msPlayed),
+              event.skipped ? 1 : 0,
+              static_cast<unsigned>(parsed.error_count));
+    for (pb_size_t i = 0; i < parsed.error_count; ++i) {
+      CSPOT_LOG(debug,
+                "event-sender:   error[%u]: index=%d transient=%d reason=%d",
+                static_cast<unsigned>(i),
+                static_cast<int>(parsed.error[i].index),
+                parsed.error[i].transient ? 1 : 0,
+                static_cast<int>(parsed.error[i].reason));
+    }
+  } catch (const std::exception& e) {
+    CSPOT_LOG(debug, "event-sender: EndAd drop (%s)", e.what());
   }
 }

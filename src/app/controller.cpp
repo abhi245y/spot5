@@ -38,8 +38,6 @@ constexpr std::uint32_t kPairingHoldMs = 15000;
 // So often may the core end by itself before the app plays without it.
 constexpr int kMaxCoreFailures = 3;
 
-constexpr const char *kPremiumNeeded = "Spotify Premium is needed to play music in Spot5.";
-
 std::string failure_text(const cspot::TrackFailure &failure)
 {
     std::string title = "this song";
@@ -231,8 +229,6 @@ void Controller::handle_commands()
             {
                 const bool paused = session_->engine().now_playing().paused;
                 session_->engine().set_paused(!paused);
-                if (paused && not_premium())
-                    set_notice(kPremiumNeeded);
             }
             break;
         case Command::next:
@@ -265,6 +261,7 @@ void Controller::handle_commands()
                 requests_.clear(); // asked for with that account
                 status_.username.clear();
                 status_.display_name.clear();
+                status_.account_type.clear();
                 status_.page = nullptr;
                 status_.search = nullptr;
                 status_.home = nullptr;
@@ -560,12 +557,12 @@ void Controller::start_session(std::shared_ptr<cspot::LoginBlob> login, std::uin
         if (status_.username != next_user)
             status_.display_name.clear();
         status_.username = next_user;
+        status_.account_type = session_->engine().account_type();
     }
     session_since_ms_ = now_ms();
     home_asked_ms_ = 0; // a new session checks Home's age at once
     profile_asked_ms_ = 0;
     profile_tries_ = 0;
-    premium_told_ = false;
     set_state(State::Ready);
 }
 
@@ -586,6 +583,11 @@ void Controller::step_ready()
             profile_tries_ = 0;
         }
     }
+    if (const std::string account = session_->engine().account_type(); !account.empty())
+    {
+        std::scoped_lock guard(lock_);
+        status_.account_type = account;
+    }
     step_browser();
     report_playback();
     if (!session_->engine().connected())
@@ -595,24 +597,12 @@ void Controller::step_ready()
     }
 }
 
-bool Controller::not_premium() const
-{
-    const std::string type = session_->engine().account_type();
-    return !type.empty() && type != "premium";
-}
-
 void Controller::report_playback()
 {
-    // Said when Home is up, where it is seen.
-    if (!premium_told_ && not_premium() && status().step == screens::Step::done)
-    {
-        set_notice(kPremiumNeeded);
-        premium_told_ = true;
-    }
     if (const auto failure = session_->engine().take_failure())
     {
-        // Without Premium every track fails: that is the reason to give.
-        set_notice(not_premium() ? kPremiumNeeded : failure_text(*failure), failure->repeated);
+        // Free accounts play now, so a failure always surfaces its own reason.
+        set_notice(failure_text(*failure), failure->repeated);
     }
     const NowPlaying now = session_->engine().now_playing();
     if (!volume_told_ && settings_.phone_volume && !now.paused && session_->engine().phone_volume() == 0)
@@ -886,8 +876,6 @@ void Controller::handle_request(const screens::Request &request)
             set_busy((request.play.shuffle ? "Shuffling " : "Starting ") + (title.empty() ? std::string("playback") : title),
                      Until::track_change);
         }
-        if (not_premium())
-            set_notice(kPremiumNeeded);
         break;
     case Kind::open:
     case Kind::radio:
@@ -1027,8 +1015,6 @@ void Controller::handle_request(const screens::Request &request)
         }
         if (!session_->engine().jump(row_now(request.index, request.uris.front())))
             set_notice("That track is no longer in the queue");
-        else if (not_premium())
-            set_notice(kPremiumNeeded);
         break;
     }
 }

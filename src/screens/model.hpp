@@ -239,10 +239,10 @@ struct Settings
     int quality = 2;              // 0: 96, 1: 160, 2: 320 kbps
     int volume = 10;              // 0..10, on top of the phone's volume
     bool phone_volume = true;     // the phone's volume buttons control this console
-    bool background = false;      // the music goes on in games and with the app closed (service/core_engine.hpp)
+    bool background = true;       // the music goes on in games and with the app closed (service/core_engine.hpp)
     bool card = true;             // with it: Spot5's card in the Control Center
     bool repeat = false;          // a list that ends starts again (Now Playing's button)
-    bool lyrics = false;          // look for lyrics: two services get the song's name (service/lyrics.hpp)
+    bool lyrics = true;           // look for lyrics: two services get the song's name (service/lyrics.hpp)
     bool canvas = false;          // Spotify's moving cover in the cover's place, where a song has one
     bool share = false;           // the playing song as a note for other homebrew (service/now_note.hpp)
     std::string device_name = "PS5";
@@ -279,6 +279,7 @@ struct Model
     std::string device_name = "PS5";
     std::string username; // the signed-in Spotify account
     std::string display_name; // human-readable Spotify profile name, when fetched
+    std::string account_type; // "premium", "free", or empty until Spotify reports it
     SignIn sign_in;
     About about;
 

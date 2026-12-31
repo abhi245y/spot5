@@ -10,12 +10,40 @@
 #endif
 
 /* Struct definitions */
-/* Subset of spotify.event_sender.RawCoreStream (fragment: message).
- Only fields Spot5 can populate honestly when a track starts playing are kept. */
+/* Subset of spotify.event_sender.EndAd (gabito.proto). The preroll ad's
+ play record: the file it played, its playback/song ids, and the source
+ boundaries it ran to. Only the honest fields a consumed preroll can
+ populate are kept - the preroll runs to its end, unclicked, unskipped, so
+ skipped/ad_clicked are false and the end counters (ms_played, source_end)
+ carry the consumed duration. */
 typedef struct _PublishEventsResponse { 
     pb_size_t error_count;
     struct _PublishEventsResponse_EventError *error; 
 } PublishEventsResponse;
+
+typedef PB_BYTES_ARRAY_T(20) EndAd_file_id_t;
+typedef PB_BYTES_ARRAY_T(16) EndAd_playback_id_t;
+typedef PB_BYTES_ARRAY_T(16) EndAd_song_id_t;
+typedef struct _EndAd { 
+    bool has_file_id;
+    EndAd_file_id_t file_id; 
+    bool has_playback_id;
+    EndAd_playback_id_t playback_id; 
+    bool has_song_id;
+    EndAd_song_id_t song_id; 
+    bool has_source_start;
+    char source_start[16]; 
+    bool has_reason_start;
+    char reason_start[32]; 
+    bool has_source_end;
+    char source_end[16]; 
+    bool has_ms_played;
+    int64_t ms_played; 
+    bool has_skipped;
+    bool skipped; 
+    bool has_ad_clicked;
+    bool ad_clicked; 
+} EndAd;
 
 /* Matches spotify.event_sender.PublishEventsRequest. */
 typedef struct _EventEnvelope_EventFragment { 
@@ -57,6 +85,8 @@ typedef struct _EventSenderTime {
     int64_t value; 
 } EventSenderTime;
 
+/* Subset of spotify.event_sender.RawCoreStream (fragment: message).
+ Only fields Spot5 can populate honestly when a track starts playing are kept. */
 typedef struct _PublishEventsResponse_EventError { 
     int32_t index; 
     bool transient; 
@@ -129,6 +159,7 @@ extern "C" {
 #define PublishEventsRequest_init_default        {0, {EventEnvelope_init_default}, 0}
 #define PublishEventsResponse_init_default       {0, NULL}
 #define PublishEventsResponse_EventError_init_default {0, 0, 0}
+#define EndAd_init_default                       {false, {0, {0}}, false, {0, {0}}, false, {0, {0}}, false, "", false, "", false, "", false, 0, false, 0, false, 0}
 #define RawCoreStream_init_default               {false, {0, {0}}, false, {0, {0}}, false, "", false, "", false, 0, false, 0, false, "", false, "", false, "", false, "", false, 0, false, 0, false, 0, false, 0}
 #define EventSenderApplicationDesktop_init_zero  {"", 0, {0, {0}}}
 #define EventSenderClientId_init_zero            {{0, {0}}}
@@ -140,10 +171,20 @@ extern "C" {
 #define PublishEventsRequest_init_zero           {0, {EventEnvelope_init_zero}, 0}
 #define PublishEventsResponse_init_zero          {0, NULL}
 #define PublishEventsResponse_EventError_init_zero {0, 0, 0}
+#define EndAd_init_zero                          {false, {0, {0}}, false, {0, {0}}, false, {0, {0}}, false, "", false, "", false, "", false, 0, false, 0, false, 0}
 #define RawCoreStream_init_zero                  {false, {0, {0}}, false, {0, {0}}, false, "", false, "", false, 0, false, 0, false, "", false, "", false, "", false, "", false, 0, false, 0, false, 0, false, 0}
 
 /* Field tags (for use in manual encoding/decoding) */
 #define PublishEventsResponse_error_tag          1
+#define EndAd_file_id_tag                        1
+#define EndAd_playback_id_tag                    2
+#define EndAd_song_id_tag                        3
+#define EndAd_source_start_tag                   4
+#define EndAd_reason_start_tag                   5
+#define EndAd_source_end_tag                     6
+#define EndAd_ms_played_tag                      10
+#define EndAd_skipped_tag                        20
+#define EndAd_ad_clicked_tag                     21
 #define EventEnvelope_EventFragment_name_tag     1
 #define EventEnvelope_EventFragment_data_tag     2
 #define EventSenderApplicationDesktop_version_string_tag 1
@@ -248,6 +289,19 @@ X(a, STATIC,   SINGULAR, INT32,    reason,            3)
 #define PublishEventsResponse_EventError_CALLBACK NULL
 #define PublishEventsResponse_EventError_DEFAULT NULL
 
+#define EndAd_FIELDLIST(X, a) \
+X(a, STATIC,   OPTIONAL, BYTES,    file_id,           1) \
+X(a, STATIC,   OPTIONAL, BYTES,    playback_id,       2) \
+X(a, STATIC,   OPTIONAL, BYTES,    song_id,           3) \
+X(a, STATIC,   OPTIONAL, STRING,   source_start,      4) \
+X(a, STATIC,   OPTIONAL, STRING,   reason_start,      5) \
+X(a, STATIC,   OPTIONAL, STRING,   source_end,        6) \
+X(a, STATIC,   OPTIONAL, INT64,    ms_played,        10) \
+X(a, STATIC,   OPTIONAL, BOOL,     skipped,          20) \
+X(a, STATIC,   OPTIONAL, BOOL,     ad_clicked,       21)
+#define EndAd_CALLBACK NULL
+#define EndAd_DEFAULT NULL
+
 #define RawCoreStream_FIELDLIST(X, a) \
 X(a, STATIC,   OPTIONAL, BYTES,    playback_id,       1) \
 X(a, STATIC,   OPTIONAL, BYTES,    media_id,          4) \
@@ -276,6 +330,7 @@ extern const pb_msgdesc_t EventEnvelope_EventFragment_msg;
 extern const pb_msgdesc_t PublishEventsRequest_msg;
 extern const pb_msgdesc_t PublishEventsResponse_msg;
 extern const pb_msgdesc_t PublishEventsResponse_EventError_msg;
+extern const pb_msgdesc_t EndAd_msg;
 extern const pb_msgdesc_t RawCoreStream_msg;
 
 /* Defines for backwards compatibility with code written before nanopb-0.4.0 */
@@ -289,6 +344,7 @@ extern const pb_msgdesc_t RawCoreStream_msg;
 #define PublishEventsRequest_fields &PublishEventsRequest_msg
 #define PublishEventsResponse_fields &PublishEventsResponse_msg
 #define PublishEventsResponse_EventError_fields &PublishEventsResponse_EventError_msg
+#define EndAd_fields &EndAd_msg
 #define RawCoreStream_fields &RawCoreStream_msg
 
 /* Maximum encoded size of messages (where known) */
@@ -296,6 +352,7 @@ extern const pb_msgdesc_t RawCoreStream_msg;
 /* EventEnvelope_EventFragment_size depends on runtime parameters */
 /* PublishEventsRequest_size depends on runtime parameters */
 /* PublishEventsResponse_size depends on runtime parameters */
+#define EndAd_size                               142
 #define EventSenderApplicationDesktop_size       62
 #define EventSenderClientId_size                 34
 #define EventSenderDeviceDesktop_size            293

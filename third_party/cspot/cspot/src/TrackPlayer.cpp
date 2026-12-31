@@ -1,15 +1,25 @@
 #include "TrackPlayer.h"
 
 #include <algorithm>  // for max
-#include <mutex>        // for mutex, scoped_lock
-#include <string>       // for string
+#include <exception>  // for exception
+#include <mutex>      // for mutex, scoped_lock, unique_lock
+#include <new>        // for nothrow
+#include <string>     // for string
+#ifdef _WIN32
+#include <thread>     // for the background ad thread on Windows
+#else
+#include <pthread.h>  // for pthread_create with BELL_TASK_MIN_STACK
+#endif
 #include <type_traits>  // for remove_extent_t
+#include <utility>      // for move
 #include <vector>       // for vector, vector<>::value_type
 
 #include "BellLogger.h"        // for AbstractLogger
 #include "BellUtils.h"         // for BELL_SLEEP_MS
+#include "CSpotContext.h"       // for Context::session (the account type)
 #include "Logger.h"            // for CSPOT_LOG
 #include "Packet.h"            // for cspot
+#include "PrerollPlayer.h"     // for the preroll gate
 #include "TrackQueue.h"        // for CDNTrackStream, CDNTrackStream::TrackInfo
 #include "WrappedSemaphore.h"  // for WrappedSemaphore
 
@@ -49,6 +59,150 @@ static long vorbisTellCb(TrackPlayer* self) {
   return self->_vorbisTell();
 }
 
+struct TrackPlayer::PrerollRunner {
+  std::mutex mu;
+  bool running = false;
+  bool hasPending = false;
+  std::shared_ptr<PrerollPlayer> pendingPreroll;
+  std::string pendingContext;
+  std::string pendingTrack;
+  std::shared_ptr<PrerollPlayer::CancelToken> activeToken;
+
+  static void runWorker(std::shared_ptr<PrerollRunner> self) {
+    while (true) {
+      std::shared_ptr<PrerollPlayer> preroll;
+      std::string contextUri;
+      std::string trackUri;
+      std::shared_ptr<PrerollPlayer::CancelToken> token;
+      {
+        std::scoped_lock lock(self->mu);
+        if (!self->hasPending) {
+          self->activeToken.reset();
+          self->running = false;
+          return;
+        }
+        preroll = std::move(self->pendingPreroll);
+        contextUri = std::move(self->pendingContext);
+        trackUri = std::move(self->pendingTrack);
+        self->hasPending = false;
+        token = std::make_shared<PrerollPlayer::CancelToken>();
+        self->activeToken = token;
+      }
+      if (preroll) {
+        preroll->consume(
+            contextUri, trackUri, [token]() { return !token->isCancelled(); },
+            [token]() { return token->cancelReason(); });
+      }
+      {
+        std::scoped_lock lock(self->mu);
+        if (self->activeToken == token) {
+          self->activeToken.reset();
+        }
+      }
+    }
+  }
+
+#ifndef _WIN32
+  static void* pthreadEntry(void* arg) {
+    std::unique_ptr<std::shared_ptr<PrerollRunner>> holder(
+        static_cast<std::shared_ptr<PrerollRunner>*>(arg));
+    runWorker(std::move(*holder));
+    return nullptr;
+  }
+#endif
+
+  static bool submit(const std::shared_ptr<PrerollRunner>& self,
+                     std::shared_ptr<PrerollPlayer> preroll,
+                     std::string contextUri, std::string trackUri) {
+    bool shouldSpawn = false;
+    {
+      std::scoped_lock lock(self->mu);
+      // Cancel any running predecessor with Replaced so it files a truthful
+      // partial skipped EndAd, then coalesce this latest request for the
+      // single worker thread.
+      if (self->activeToken) {
+        self->activeToken->cancel(PrerollPlayer::CancelReason::Replaced);
+      }
+      self->pendingPreroll = std::move(preroll);
+      self->pendingContext = std::move(contextUri);
+      self->pendingTrack = std::move(trackUri);
+      self->hasPending = true;
+      if (!self->running) {
+        self->running = true;
+        shouldSpawn = true;
+      }
+    }
+    if (!shouldSpawn) {
+      return true;
+    }
+
+#ifdef _WIN32
+    try {
+      std::thread([self]() { runWorker(self); }).detach();
+      return true;
+    } catch (const std::exception& e) {
+      CSPOT_LOG(error, "preroll: failed to start worker thread (%s)", e.what());
+    }
+#else
+    auto* arg = new (std::nothrow) std::shared_ptr<PrerollRunner>(self);
+    if (arg) {
+      pthread_attr_t attr;
+      const int initRet = pthread_attr_init(&attr);
+      if (initRet != 0) {
+        delete arg;
+        CSPOT_LOG(error, "preroll: pthread_attr_init failed (%d)", initRet);
+      } else {
+        int stackRet = 0;
+#ifdef BELL_TASK_MIN_STACK
+        constexpr size_t kMinStack =
+            BELL_TASK_MIN_STACK > 64 * 1024 ? BELL_TASK_MIN_STACK : 64 * 1024;
+        stackRet = pthread_attr_setstacksize(&attr, kMinStack);
+#endif
+        if (stackRet != 0) {
+          pthread_attr_destroy(&attr);
+          delete arg;
+          CSPOT_LOG(error, "preroll: pthread_attr_setstacksize failed (%d)",
+                    stackRet);
+        } else {
+          pthread_t thread{};
+          const int ret = pthread_create(&thread, &attr, &pthreadEntry, arg);
+          pthread_attr_destroy(&attr);
+          if (ret == 0) {
+            const int detRet = pthread_detach(thread);
+            if (detRet != 0) {
+              CSPOT_LOG(error, "preroll: pthread_detach failed (%d)", detRet);
+            }
+            return true;
+          }
+          delete arg;
+          CSPOT_LOG(error, "preroll: pthread_create failed (%d)", ret);
+        }
+      }
+    }
+#endif
+    {
+      std::scoped_lock lock(self->mu);
+      self->running = false;
+      self->hasPending = false;
+      self->pendingPreroll.reset();
+      self->pendingContext.clear();
+      self->pendingTrack.clear();
+    }
+    return false;
+  }
+
+  void cancelTeardown() {
+    std::scoped_lock lock(mu);
+    hasPending = false;
+    pendingPreroll.reset();
+    pendingContext.clear();
+    pendingTrack.clear();
+    if (activeToken) {
+      activeToken->cancel(PrerollPlayer::CancelReason::Teardown);
+    }
+  }
+};
+
 TrackPlayer::TrackPlayer(std::shared_ptr<cspot::Context> ctx,
                          std::shared_ptr<cspot::TrackQueue> trackQueue,
                          EOFCallback eof, TrackLoadedCallback trackLoaded,
@@ -60,6 +214,8 @@ TrackPlayer::TrackPlayer(std::shared_ptr<cspot::Context> ctx,
   this->failedCallback = failed;
   this->trackQueue = trackQueue;
   this->playbackSemaphore = std::make_unique<bell::WrappedSemaphore>(5);
+  this->prerollPlayer_ = std::make_shared<PrerollPlayer>(ctx);
+  this->prerollRunner_ = std::make_shared<PrerollRunner>();
 
   // Initialize vorbis callbacks
   vorbisFile = {};
@@ -75,6 +231,16 @@ TrackPlayer::~TrackPlayer() {
   isRunning = false;
   resetState();
   std::scoped_lock lock(runningMutex);
+  // spot5: runTask has exited (runningMutex is free), so this cancels any
+  // still-running background preroll with Teardown - it aborts at its next
+  // alive check and emits no EndAd after teardown.
+  cancelPrerollTeardown();
+}
+
+void TrackPlayer::cancelPrerollTeardown() {
+  if (prerollRunner_) {
+    prerollRunner_->cancelTeardown();
+  }
 }
 
 void TrackPlayer::start() {
@@ -94,6 +260,9 @@ void TrackPlayer::stop() {
   isRunning = false;
   resetState();
   std::scoped_lock lock(runningMutex);
+  // spot5: after runningMutex, so runTask (and any preroll it submitted) has
+  // exited - this cancels that work with Teardown, not a future session's.
+  cancelPrerollTeardown();
 }
 
 void TrackPlayer::resetState(bool paused) {
@@ -103,6 +272,11 @@ void TrackPlayer::resetState(bool paused) {
   this->startPaused = paused;
   // spot5: a seek not done yet was meant for what played until now
   this->pendingSeekPositionMs = 0;
+  // NOTE: no cancelPreroll() here on purpose. resetState() is also how
+  // Next/Prev/Seek/loadContext reset the player, and cancelling here would
+  // kill the background preroll on every one of them - including the preroll
+  // loadContext had just requested, and a "skippable":false ad on a mere
+  // Next. Teardown (stop/~TrackPlayer) and a new preroll's spawn cancel it.
 
   std::scoped_lock lock(dataOutMutex);
 
@@ -244,6 +418,37 @@ void TrackPlayer::runTask() {
       }
     }
 
+    // spot5: the free account's preroll - consumed on a serialized background
+    // worker so the music starts immediately instead of waiting the ad out.
+    // requestPreroll() bumps prerollRequestedGen_; premium clears it, unknown
+    // (empty) waits for PRODUCT_INFO, and non-premium submits to the worker.
+    // Advancing prerollHandledGen_ to pendingGen (never the latest atomic)
+    // ensures a concurrent requestPreroll() during this check is never lost.
+    auto tryRunPreroll = [&]() {
+      const uint64_t pendingGen =
+          prerollRequestedGen_.load(std::memory_order_acquire);
+      if (pendingGen == prerollHandledGen_) {
+        return;
+      }
+      const std::string accountType = ctx->session->getAccountType();
+      if (accountType == "premium") {
+        prerollHandledGen_ = pendingGen;
+      } else if (!accountType.empty()) {
+        // spot5: if a stop or reset landed while this track was loading, leave
+        // prerollHandledGen_ unchanged so the fresh session's gate still runs.
+        if (isRunning.load() && !pendingReset.load()) {
+          // Preroll is fail-open: advance handled generation even if thread
+          // launch fails (already logged) so we never spin-retry on every frame.
+          prerollHandledGen_ = pendingGen;
+          if (!PrerollRunner::submit(prerollRunner_, prerollPlayer_,
+                                     track->ref.context, track->ref.uri)) {
+            CSPOT_LOG(info, "preroll: worker launch failed, proceeding fail-open");
+          }
+        }
+      }
+    };
+    tryRunPreroll();
+
     CSPOT_LOG(info, "Got track ID=%s", track->identifier.c_str());
 
     currentSongPlaying = true;
@@ -309,6 +514,13 @@ void TrackPlayer::runTask() {
       CSPOT_LOG(info, "Playing");
 
       while (!eof && currentSongPlaying) {
+        // spot5: if PRODUCT_INFO arrived after this track started playing
+        // (e.g. single-track playback right after login), pick up the deferred
+        // preroll without waiting for a second track.
+        if (prerollRequestedGen_.load(std::memory_order_acquire) !=
+            prerollHandledGen_) {
+          tryRunPreroll();
+        }
         // Execute seek if needed
         if (pendingSeekPositionMs > 0) {
           uint32_t seekPosition = pendingSeekPositionMs;

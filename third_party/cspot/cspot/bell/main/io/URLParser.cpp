@@ -1,11 +1,17 @@
 #include "URLParser.h"
 
+#include <cstdio>
+#include <cstring>
+
 namespace bell {
 
 #ifdef BELL_DISABLE_REGEX
 void URLParser::parse(const char* url, std::vector<std::string>& match) {
   match[0] = url;
-  char scratch[513];  // spot5: 512 and the closing zero
+  // spot5: 2048 and the closing zero. The query carries the ad measurement
+  // pixels (aet.spotify.com p= is ~936 chars); 512 truncated them and the
+  // endpoint answered 400.
+  char scratch[2049];
 
   /* Parsing the following (http|https://[host][/path][?query]#hash] as in regex 
      * below. This needs to be changed if you update that regex */
@@ -28,7 +34,7 @@ void URLParser::parse(const char* url, std::vector<std::string>& match) {
   // get the query
   if (match[3].size())
     url += match[3].size() + 1;
-  if (sscanf(url, "?%512[^#]", scratch) > 0)
+  if (sscanf(url, "?%2048[^#]", scratch) > 0)
     match[4] = scratch;
 
   // get the hash

@@ -25,3 +25,10 @@ RawCoreStream.audio_format max_size:32
 RawCoreStream.play_context max_size:256
 RawCoreStream.content_uri max_size:128
 RawCoreStream.displayed_content_uri max_size:128
+
+EndAd.file_id max_size:20
+EndAd.playback_id max_size:16
+EndAd.song_id max_size:16
+EndAd.source_start max_size:16
+EndAd.reason_start max_size:32
+EndAd.source_end max_size:16

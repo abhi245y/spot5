@@ -309,9 +309,10 @@ class ControlRoom final : public Screen
         column_ = Column::rail;
     }
 
-    void update(const Model &, const InputFrame &input, float dt, ui::Feedback &feedback,
+    void update(const Model &model, const InputFrame &input, float dt, ui::Feedback &feedback,
                 std::vector<Command> &commands) override
     {
+        premium_ = model.account_type == "premium";
         const bool calm = context_.settings.reduced_motion;
         age_ += dt;
         clock_ += dt;
@@ -438,7 +439,7 @@ class ControlRoom final : public Screen
         switch (field)
         {
         case Field::quality:
-            return s.quality;
+            return std::min(s.quality, limit(Field::quality));
         case Field::volume:
             return s.volume;
         case Field::phone_volume:
@@ -464,13 +465,14 @@ class ControlRoom final : public Screen
         }
     }
 
-    static int limit(Field field)
+    int limit(Field field) const
     {
         switch (field)
         {
         case Field::volume:
             return 10;
         case Field::quality:
+            return premium_ ? 2 : 1;
         case Field::resolution:
             return 2;
         default:
@@ -484,7 +486,7 @@ class ControlRoom final : public Screen
         switch (field)
         {
         case Field::quality:
-            s.quality = next;
+            s.quality = std::clamp(next, 0, limit(Field::quality));
             break;
         case Field::volume:
             s.volume = next;
@@ -551,7 +553,12 @@ class ControlRoom final : public Screen
 
     const char *footer_text() const
     {
-        return column_ == Column::rail ? kCategories[category_].summary : focused_row().description;
+        if (column_ == Column::rail)
+            return kCategories[category_].summary;
+        const Row &row = focused_row();
+        if (row.field == Field::quality && !premium_)
+            return "Up to 160 kbps on free accounts. 320 kbps requires Spotify Premium.";
+        return row.description;
     }
 
     HintMode hint_mode() const
@@ -1767,6 +1774,7 @@ class ControlRoom final : public Screen
     tween::Spring choice_position_;
 
     bool sheet_open_ = false;
+    bool premium_ = false;
     tween::Spring sheet_;
     bool picker_open_ = false;
     int picker_index_ = 0; // 0: Automatic, then kTimeZones[index - 1]

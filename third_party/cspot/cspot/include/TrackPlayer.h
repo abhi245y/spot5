@@ -27,6 +27,7 @@ class WrappedSemaphore;
 namespace cspot {
 class TrackProvider;
 class TrackQueue;
+class PrerollPlayer;
 struct Context;
 struct TrackReference;
 
@@ -67,6 +68,14 @@ class TrackPlayer : bell::Task {
   void stop();
   void start();
 
+  // spot5: a fresh playback session started (loadContext / Load frame); the
+  // next track's gate consumes the preroll when the account is not premium.
+  // Monotonic generation counter so a concurrent requestPreroll() cannot be
+  // lost when runTask advances its handled generation.
+  void requestPreroll() {
+    prerollRequestedGen_.fetch_add(1, std::memory_order_acq_rel);
+  }
+
  private:
   std::shared_ptr<cspot::Context> ctx;
   std::shared_ptr<cspot::TrackQueue> trackQueue;
@@ -101,6 +110,26 @@ class TrackPlayer : bell::Task {
   std::atomic<bool> decodedToEnd = false;
   std::atomic<size_t> pendingSeekPositionMs = 0;
   std::atomic<bool> startPaused = false;
+
+  // spot5: the free account's preroll - consumed beside the first track.
+  // requestPreroll() increments prerollRequestedGen_; the gate in runTask
+  // advances prerollHandledGen_ only when the request is consumed.
+  std::atomic<uint64_t> prerollRequestedGen_{0};
+  uint64_t prerollHandledGen_{0};
+  std::shared_ptr<PrerollPlayer> prerollPlayer_;
+
+  // spot5: serialized single-worker preroll runner. The worker captures a
+  // shared_ptr to the runner (never raw `this`), coalesces rapid playlist
+  // loads onto at most one background thread with BELL_TASK_MIN_STACK, and
+  // tags cancellations with Replaced vs Teardown.
+  struct PrerollRunner;
+  std::shared_ptr<PrerollRunner> prerollRunner_;
+
+  // Cancels any active or queued preroll with Teardown. stop() and
+  // ~TrackPlayer() call it after runningMutex (runTask has exited).
+  // Navigation - resetState() - deliberately does not, so Next or seek never
+  // cuts a running ad short.
+  void cancelPrerollTeardown();
 
   std::mutex runningMutex;
   std::mutex startMutex;

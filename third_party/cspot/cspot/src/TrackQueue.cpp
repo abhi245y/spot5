@@ -266,12 +266,27 @@ void QueuedTrack::stepParseMetadata(Track* pbTrack, Episode* pbEpisode) {
     }
   }
 
+  // spot5: free accounts cap at 160 kbps. The license service refuses the
+  // 320 file for them (not entitled) and the official free client caps at
+  // 160 too - asking for 320 would fail the track and latch playPlayRetired
+  // for the whole session. Only request 320 once PRODUCT_INFO has explicitly
+  // confirmed "premium"; an unknown (empty) type before PRODUCT_INFO lands
+  // defaults to 160 so a free account cannot trip 403 at startup.
+  AudioFormat wantedFormat = ctx->config.audioFormat;
+  {
+    const std::string accountType = ctx->session->getAccountType();
+    if (accountType != "premium" &&
+        wantedFormat >= AudioFormat_OGG_VORBIS_320) {
+      wantedFormat = AudioFormat_OGG_VORBIS_160;
+    }
+  }
+
   // Find playable file
   for (int x = 0; x < filesCount; x++) {
     CSPOT_LOG(debug, "File format: %d", selectedFiles[x].format);
     CSPOT_LOG(debug, "File id: %s",
               bytesToHexString(pbArrayToVector(selectedFiles[x].file_id)).c_str());
-    if (selectedFiles[x].format == ctx->config.audioFormat) {
+    if (selectedFiles[x].format == wantedFormat) {
       fileId = pbArrayToVector(selectedFiles[x].file_id);
       fileFormat = selectedFiles[x].format;
       break;  // If file found stop searching
@@ -508,7 +523,11 @@ TrackQueue::TrackQueue(std::shared_ptr<cspot::Context> ctx,
                          ? ctx->accessKeys
                          : std::make_shared<cspot::AccessKeyFetcher>(ctx);
   playPlayKeyFetcher = std::make_shared<cspot::PlayPlayKeyFetcher>(ctx);
-  eventPublisher = std::make_shared<cspot::EventPublisher>(ctx);
+  // spot5: the context's publisher when there is one - the track-start and
+  // preroll events then share one session_id and sequence stream.
+  eventPublisher = ctx->eventPublisher
+                       ? ctx->eventPublisher
+                       : std::make_shared<cspot::EventPublisher>(ctx);
   processSemaphore = std::make_shared<bell::WrappedSemaphore>();
   playableSemaphore = std::make_shared<bell::WrappedSemaphore>();
   telemetrySemaphore = std::make_shared<bell::WrappedSemaphore>();
