@@ -195,6 +195,8 @@ void ShellSink::serve(int fd)
                     fd_ = fd;
                     if (!card_.empty())
                         send_frame('S', card_.data(), card_.size());
+                    if (!queue_.empty())
+                        send_frame('Q', queue_.data(), queue_.size());
                 }
                 std::scoped_lock guard(lock_);
                 connected_ = true;
@@ -276,11 +278,21 @@ void ShellSink::flush()
 
 void ShellSink::set_card(const std::string &json)
 {
+    set_line('S', card_, json);
+}
+
+void ShellSink::set_queue(const std::string &json)
+{
+    set_line('Q', queue_, json);
+}
+
+void ShellSink::set_line(char type, std::string &line, const std::string &json)
+{
     std::scoped_lock guard(send_lock_);
-    if (json == card_ || json.size() > shell_link::kMaxState)
+    if (json == line || json.size() > shell_link::kMaxState)
         return;
-    card_ = json;
-    send_frame('S', card_.data(), card_.size());
+    line = json;
+    send_frame(type, line.data(), line.size());
 }
 
 bool ShellSink::take_command(std::string &command)

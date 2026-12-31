@@ -66,7 +66,8 @@ struct Status
     bool lossless_capable = false; // true when Spotify's product info allows lossless
     screens::SignIn sign_in; // while Pairing
     NowPlaying now_playing;
-    int volume = -1; // changed in the Control Center (Background play); -1: unknown
+    // Changed in the Control Center (Background play); -1: unknown. quality 0..3, repeat 0 or 1.
+    int volume = -1, quality = -1, repeat = -1;
     std::shared_ptr<const screens::HomePage> home; // kept across reconnects
     std::shared_ptr<const screens::PlaylistPage> page;
     std::shared_ptr<const screens::Queue> queue;

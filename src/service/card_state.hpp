@@ -4,7 +4,9 @@
 #pragma once
 
 #include <cstdint>
+#include <cstdlib>
 #include <string>
+#include <vector>
 
 #include "nlohmann/json.hpp"
 
@@ -18,6 +20,22 @@ struct CardState
     std::uint32_t duration_ms = 0, position_ms = 0;
     bool paused = true;
     int volume = 10;
+    // The menu's own; only said when signed in.
+    bool shuffle = false, repeat = false;
+    int quality = -1, max_quality = -1; // 0..3 as Settings::quality; -1: not known yet
+    int playing = -1;                   // the quality that is heard; -1: not known
+    int sleep = 0, sleep_left = 0;      // the timer's choice (SleepTimer) and its seconds to go
+};
+
+// The second line: what comes after the playing song.
+struct UpNext
+{
+    struct Song
+    {
+        std::string id, title, artist; // the id is what "jump" takes back
+    };
+    std::string from; // the list's name; "" if not known
+    std::vector<Song> songs;
 };
 
 // At most `limit` bytes, never ending inside a UTF-8 character.
@@ -35,7 +53,7 @@ inline std::string cut(const std::string &text, std::size_t limit)
 // times and broken UTF-8 three: then the names get half as long until the line fits.
 inline std::string to_json(const CardState &card, std::size_t share = 1)
 {
-    const nlohmann::json line = {{"v", 1},
+    nlohmann::json line = {{"v", 1},
                                  {"signed_in", card.signed_in},
                                  {"track", card.track},
                                  {"title", cut(card.title, 240 / share)},
@@ -47,8 +65,73 @@ inline std::string to_json(const CardState &card, std::size_t share = 1)
                                  {"paused", card.paused},
                                  {"volume", card.volume},
                                  {"device", cut(card.device, 60 / share)}};
+    if (card.signed_in)
+    {
+        line["shuffle"] = card.shuffle;
+        line["repeat"] = card.repeat;
+        line["sleep"] = card.sleep;
+        line["sleep_left"] = card.sleep_left;
+        if (card.max_quality >= 0 && card.quality >= 0)
+        {
+            line["quality"] = card.quality;
+            line["max_quality"] = card.max_quality;
+        }
+        if (card.playing >= 0)
+            line["playing"] = card.playing;
+    }
     std::string text = line.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
     return text.size() <= 2000 || share > 240 ? text : to_json(card, share * 2);
+}
+
+// The same limit and the same way to keep it.
+inline std::string to_json(const UpNext &next, std::size_t share = 1)
+{
+    nlohmann::json songs = nlohmann::json::array();
+    for (const UpNext::Song &song : next.songs)
+        songs.push_back({song.id, cut(song.title, 80 / share), cut(song.artist, 60 / share)});
+    const nlohmann::json line = {{"v", 1}, {"from", cut(next.from, 80 / share)}, {"songs", std::move(songs)}};
+    std::string text = line.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+    return text.size() <= 2000 || share > 80 ? text : to_json(next, share * 2);
+}
+
+// What the card asks for (shell/README.md), checked.
+struct CardCommand
+{
+    std::string name, id;
+    int value = 0;
+};
+
+// False: unknown, or a value nobody's card sends.
+inline bool parse_card_command(const std::string &text, CardCommand &out)
+{
+    const std::size_t space = text.find(' ');
+    out = {text.substr(0, space), space == std::string::npos ? std::string() : text.substr(space + 1), 0};
+    const std::string &name = out.name;
+    if (name == "play" || name == "pause" || name == "next" || name == "previous" || name == "quit")
+        return out.id.empty();
+    if (name == "jump") // a Spotify id
+        return out.id.size() == 22 && out.id.find_first_not_of("0123456789abcdefghijklmnopqrstuvwxyz"
+                                                               "ABCDEFGHIJKLMNOPQRSTUVWXYZ") == std::string::npos;
+    char *end = nullptr;
+    const long value = std::strtol(out.id.c_str(), &end, 10);
+    if (out.id.empty() || *end != '\0')
+        return false;
+    out.id.clear();
+    const auto within = [&](long low, long high) {
+        out.value = static_cast<int>(value);
+        return value >= low && value <= high;
+    };
+    if (name == "seek")
+        return within(0, 1000000000);
+    if (name == "volume")
+        return within(0, 10);
+    if (name == "quality")
+        return within(0, 3);
+    if (name == "shuffle" || name == "repeat")
+        return within(0, 1);
+    if (name == "sleep")
+        return within(-1, 60) && (value <= 0 || value % 15 == 0);
+    return false;
 }
 
 // Says when the card needs a new line: something changed, or a second of music went by (a
