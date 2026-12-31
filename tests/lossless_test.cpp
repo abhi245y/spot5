@@ -307,7 +307,7 @@ struct RunOptions {
   int refusedStatus = 403;
   bool omitRetryAfter = false;
   int waitSeconds = 5;
-  bool failFlacStorage = false;
+  int failFlacStorage = 0; // storage-resolve status for the FLAC files
   const char* productAfterRetirement = nullptr;
   const char* uri = kTrackUri;
 };
@@ -376,10 +376,10 @@ RunResult runSingleTrack(
         std::scoped_lock lock(statsMu);
         out.lastStorageResolveUrl = url;
       }
-      if (options.failFlacStorage &&
+      if (options.failFlacStorage != 0 &&
           (url.find("/interactive/22/") != std::string::npos ||
            url.find("/interactive/16/") != std::string::npos)) {
-        return {500, "", 0, {}};
+        return {options.failFlacStorage, "", 0, {}};
       }
       return {200, resolveBody, resolveBody.size(), {}};
     }
@@ -726,21 +726,49 @@ void testSelectionMatrix() {
     assert(disabled.track->getFileId() == id320);
   }
 
-  // 13. Storage fails after the FLAC license -> license and resolve 320.
+  // 13. Storage 500s after the FLAC license -> license and resolve 320, and
+  //     a flaky network is not a FLAC refusal: the switch stays on.
   {
     auto ctx = makeCtx(AudioFormat_FLAC_FLAC, kXmlPlatinum);
-    auto res = runSingleTrack(ctx, legacy, both, {}, {.failFlacStorage = true});
+    auto res = runSingleTrack(ctx, legacy, both, {}, {.failFlacStorage = 500});
     assert(res.track->state == cspot::QueuedTrack::State::READY);
     assert(res.track->getFileFormat() == AudioFormat_OGG_VORBIS_320);
     assert(res.track->usedPlayPlay());
     assert(res.playPlayFileHexes == directFallback);
     assert(res.lastStorageResolveUrl.ends_with("/2/" + bytesToHexString(id320)));
-    assert(ctx->exhaustedFlacTracks == 1);
+    assert(ctx->exhaustedFlacTracks == 0);
     assert(!ctx->losslessDisabled);
     auto second = runSingleTrack(ctx, legacy, both, {},
-                                 {.failFlacStorage = true, .uri = kSecondUri});
+                                 {.failFlacStorage = 500, .uri = kSecondUri});
     assert(second.track->state == cspot::QueuedTrack::State::READY);
     assert(second.playPlayFileHexes == directFallback);
+    assert(ctx->exhaustedFlacTracks == 0);
+    assert(!ctx->losslessDisabled);
+    // A third track still tries FLAC: two 500s were the network, not a no.
+    auto third = runSingleTrack(ctx, legacy, both, {}, {.uri = kThirdUri});
+    assert(third.offersRequests == 1);
+    assert(third.track->getFileId() == id24);
+  }
+
+  // 13b. Storage saying no (404) counts: two of them switch lossless off for
+  //      the session, and a URI that exhausted itself skips the FLAC asks.
+  {
+    auto ctx = makeCtx(AudioFormat_FLAC_FLAC, kXmlPlatinum);
+    auto first =
+        runSingleTrack(ctx, legacy, both, {}, {.failFlacStorage = 404});
+    assert(first.track->getFileFormat() == AudioFormat_OGG_VORBIS_320);
+    assert(ctx->exhaustedFlacTracks == 1);
+    assert(!ctx->losslessDisabled);
+    // The same URI exhausted itself: the offers cache holds the reply and
+    // the skip goes straight to legacy.
+    auto replay =
+        runSingleTrack(ctx, legacy, both, {}, {.failFlacStorage = 404});
+    assert(replay.offersRequests == 0);
+    assert(replay.track->getFileId() == id320);
+    assert(ctx->exhaustedFlacTracks == 1);
+    auto second = runSingleTrack(ctx, legacy, both, {},
+                                {.failFlacStorage = 404, .uri = kSecondUri});
+    assert(second.track->getFileFormat() == AudioFormat_OGG_VORBIS_320);
     assert(ctx->losslessDisabled);
     auto third = runSingleTrack(ctx, legacy, both, {}, {.uri = kThirdUri});
     assert(third.offersRequests == 0);

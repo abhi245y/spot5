@@ -2,10 +2,14 @@
 
 #include <stdint.h>
 #include <atomic>
+#include <chrono>
 #include <memory>
 #include <mutex>
+#include <string>
+#include <unordered_map>
 
 #include "AccessKeyFetcher.h"
+#include "AudioFilesFetcher.h"
 #include "Crypto.h"
 #include "EventPublisher.h"
 #include "LoginBlob.h"
@@ -48,6 +52,19 @@ struct Context {
   std::atomic<unsigned> exhaustedFlacTracks{0};
   std::string lastExhaustedFlacUri;
   std::atomic<bool> losslessDisabled{false};
+
+  // spot5: the offers cache, session-scoped like the lossless memory above:
+  // a replay, a queue rebuild or a context replace must not re-POST inside
+  // the reply's TTL. Keyed by track URI; the queue thread fills it under its
+  // own mutex.
+  struct OffersCacheEntry {
+    AudioFilesFetcher::Result result;
+    std::string etag;
+    std::chrono::steady_clock::time_point storedAt{};
+    std::chrono::seconds ttl{0};
+  };
+  std::mutex offersCacheMutex;
+  std::unordered_map<std::string, OffersCacheEntry> offersCache;
 
   void clearFlacExhaustionUnlocked() {
     exhaustedFlacTracks = 0;

@@ -583,9 +583,9 @@ AudioFilesFetcher::Result AudioFilesFetcher::fetch(
   using Clock = std::chrono::steady_clock;
   std::string etag;
   {
-    std::scoped_lock lock(cacheMutex);
-    const auto it = cache.find(trackUri);
-    if (it != cache.end()) {
+    std::scoped_lock lock(ctx->offersCacheMutex);
+    const auto it = ctx->offersCache.find(trackUri);
+    if (it != ctx->offersCache.end()) {
       const auto& entry = it->second;
       const auto age = std::chrono::duration_cast<std::chrono::seconds>(
           Clock::now() - entry.storedAt);
@@ -718,10 +718,11 @@ AudioFilesFetcher::Result AudioFilesFetcher::fetch(
   // spot5: a 304 inside the batch renews the cached offers. never reuse an
   // expired result on a failed request or a different entity's response.
   if (header.statusCode == 304 || header.statusCode == 200) {
-    std::scoped_lock lock(cacheMutex);
+    std::scoped_lock lock(ctx->offersCacheMutex);
     if (header.statusCode == 304) {
-      const auto it = cache.find(trackUri);
-      if (etag.empty() || it == cache.end() || it->second.etag != etag) {
+      const auto it = ctx->offersCache.find(trackUri);
+      if (etag.empty() || it == ctx->offersCache.end() ||
+          it->second.etag != etag) {
         outcome = Outcome::Malformed;
         return {};
       }
@@ -729,10 +730,10 @@ AudioFilesFetcher::Result AudioFilesFetcher::fetch(
       if (header.etag.empty()) header.etag = etag;
     }
     if (header.ttl.count() > 0 || !header.etag.empty()) {
-      cache[trackUri] =
-          {result, std::string(header.etag), Clock::now(), header.ttl};
+      ctx->offersCache[trackUri] = {result, std::string(header.etag),
+                                    Clock::now(), header.ttl};
     } else {
-      cache.erase(trackUri);
+      ctx->offersCache.erase(trackUri);
     }
   }
 

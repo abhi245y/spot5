@@ -352,6 +352,16 @@ bool QueuedTrack::stepApplyLosslessOffers(
   losslessPending = false;
   flacCandidates.clear();
 
+  // spot5: a track whose FLAC already exhausted itself this session repeats
+  // the refused license and storage asks on every loop (repeat-one); skip
+  // the FLAC candidates and go legacy at once instead.
+  {
+    std::scoped_lock lock(ctx->losslessMutex);
+    if (!ctx->lastExhaustedFlacUri.empty() && ctx->lastExhaustedFlacUri == ref.uri) {
+      return selectLegacyCandidate();
+    }
+  }
+
   // spot5: pick FLAC_FLAC_24BIT when offered, else FLAC_FLAC.
   for (AudioFormat wanted :
        {AudioFormat_FLAC_FLAC_24BIT, AudioFormat_FLAC_FLAC}) {
@@ -630,6 +640,10 @@ void QueuedTrack::stepLoadCDNUrl(const std::string& accessKey,
   // was dropped; desktop 1.3.12 and go-librespot use v2 exclusively.
   CSPOT_LOG(info, "Received access key, fetching CDN URL...");
 
+  // spot5: storage saying no (403/404, result not CDN) versus the network or
+  // the token throwing - only the former counts as a FLAC refusal.
+  bool storageSaysNo = false;
+
   try {
     std::string requestUrl = string_format(
         "https://spclient.wg.spotify.com/storage-resolve/v2/files/audio/"
@@ -655,6 +669,9 @@ void QueuedTrack::stepLoadCDNUrl(const std::string& accessKey,
 
     CSPOT_LOG(info, "storage-resolve: HTTP %d", req->statusCode());
     if (req->statusCode() != 200) {
+      // spot5: 403/404 are the storage saying no; 429/5xx/401 are the
+      // network or the token - they must not count as a FLAC refusal.
+      storageSaysNo = req->statusCode() == 403 || req->statusCode() == 404;
       throw std::runtime_error("HTTP " + std::to_string(req->statusCode()));
     }
 
@@ -684,6 +701,7 @@ void QueuedTrack::stepLoadCDNUrl(const std::string& accessKey,
       if (response.result == StorageResolveResponse_Result_RESTRICTED) {
         failReason = TrackFailure::Reason::UNAVAILABLE;
       }
+      storageSaysNo = true;
       throw std::runtime_error(std::string("Storage resolve returned ") +
                                storageResolveResultName(response.result));
     }
@@ -714,7 +732,9 @@ void QueuedTrack::stepLoadCDNUrl(const std::string& accessKey,
       // spot5: storage failed after the license. The legacy file needs a
       // different cipher; keep the player waiting for the final verdict.
       std::scoped_lock lock(trackListMutex);
-      countFlacExhaustion();
+      if (storageSaysNo) {
+        countFlacExhaustion();
+      }
       failReason = TrackFailure::Reason::DOWNLOAD;
       if (stepFallbackToLegacy()) {
         state = State::KEY_REQUIRED;

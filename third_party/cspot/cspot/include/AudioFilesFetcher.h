@@ -68,16 +68,7 @@ class AudioFilesFetcher {
   static const char* outcomeName(Outcome value);
 
  private:
-  struct CacheEntry {
-    Result result;
-    std::string etag;
-    std::chrono::steady_clock::time_point storedAt;
-    std::chrono::seconds ttl;
-  };
-
   std::shared_ptr<Context> ctx;
   std::atomic<Outcome> outcome{Outcome::Ok};
-  std::mutex cacheMutex;
-  std::unordered_map<std::string, CacheEntry> cache;
 };
 }  // namespace cspot

@@ -297,8 +297,6 @@ void TrackPlayer::resetState(bool paused) {
   this->pendingReset = true;
   this->currentSongPlaying = false;
   this->startPaused = paused;
-  // spot5: a seek not done yet was meant for what played until now
-  this->pendingSeekPositionMs = 0;
   // NOTE: no cancelPreroll() here on purpose. resetState() is also how
   // Next/Prev/Seek/loadContext reset the player, and cancelling here would
   // kill the background preroll on every one of them - including the preroll
@@ -306,6 +304,10 @@ void TrackPlayer::resetState(bool paused) {
   // Next. Teardown (stop/~TrackPlayer) and a new preroll's spawn cancel it.
 
   std::scoped_lock lock(dataOutMutex);
+  // spot5: a seek not done yet was meant for what played until now - under
+  // the same lock the FLAC seek restore checks and CASes by, so a Next
+  // landing mid-restore cannot be undone by it (and vice versa).
+  this->pendingSeekPositionMs = 0;
 
   CSPOT_LOG(info, "Resetting state");
 }
@@ -605,9 +607,15 @@ void TrackPlayer::runTask() {
                         static_cast<unsigned long long>(flac->currentPCMFrame));
               flacSeekRetries = 0; // a later seek gets its own retries
             } else if (!pendingReset && currentSongPlaying) {
-              uint64_t expected = 0;
-              pendingSeekPositionMs.compare_exchange_strong(expected,
-                                                           seekPosition);
+              // spot5: check and restore under the same lock resetState
+              // clears by, so a Next landing between the two cannot leave
+              // the old seek for the new track.
+              std::scoped_lock lock(dataOutMutex);
+              if (!pendingReset && currentSongPlaying) {
+                uint64_t expected = 0;
+                pendingSeekPositionMs.compare_exchange_strong(expected,
+                                                             seekPosition);
+              }
             }
           }
 
