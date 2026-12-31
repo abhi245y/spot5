@@ -285,7 +285,8 @@ LocalEngine::SongName LocalEngine::song_name(const std::string &uri)
     track.decodeURI();
     const bool episode = track.type == cspot::TrackReference::Type::EPISODE;
     // What cspot asks for each song it loads.
-    ctx_->session->execute(
+    cspot::MercurySession::DataParts none;
+    const std::uint64_t asked = ctx_->session->executeSubscription(
         cspot::MercurySession::RequestType::GET,
         std::string("hm://metadata/3/") + (episode ? "episode/" : "track/") + bytesToHexString(track.gid),
         [weak = std::weak_ptr<Names>(names_), uri, episode](cspot::MercurySession::Response &answer) {
@@ -313,7 +314,13 @@ LocalEngine::SongName LocalEngine::song_name(const std::string &uri)
                 pb_release(Track_fields, &data);
             }
             names->known[uri] = {info.name, info.artist};
-        });
+        },
+        nullptr, none, false);
+    if (asked == 0) // the connection went just now: nothing was sent
+    {
+        std::scoped_lock lock(names_->lock);
+        names_->known.erase(uri);
+    }
     return {};
 }
 

@@ -177,6 +177,23 @@ std::size_t named(std::string_view s, std::size_t &value)
     return 0;
 }
 
+// cspot's lines have colours: "\033[0mTrack name: ...". Their letters would hide where a word starts.
+std::string without_colours(std::string_view in)
+{
+    std::string out;
+    out.reserve(in.size());
+    for (std::size_t i = 0; i < in.size();)
+        if (in[i] == '\033' && i + 1 < in.size() && in[i + 1] == '[')
+        {
+            i += 2;
+            i += span(in.substr(i), [](char c) { return digit(c) || c == ';'; });
+            i += i < in.size() && alnum(in[i]);
+        }
+        else
+            out += in[i++];
+    return out;
+}
+
 // The length of the UTF-8 character at the front, 0 when it is none.
 std::size_t utf8(std::string_view s)
 {
@@ -369,8 +386,10 @@ Mask::Mask(std::vector<std::string> names) : names_(std::move(names))
 
 // ponytail: patterns, not meaning. A name in a line that is not listed in named() stays: the
 // read-me tells people to look.
-std::string Mask::operator()(std::string_view in)
+std::string Mask::operator()(std::string_view coloured)
 {
+    const std::string plain = without_colours(coloured);
+    const std::string_view in = plain;
     std::string out;
     out.reserve(in.size());
     for (std::size_t i = 0; i < in.size();)

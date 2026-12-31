@@ -276,7 +276,7 @@ void settings_of_a_wrong_type()
         std::remove((here + "/cspot-creds.json").c_str());
         app::restore_copies(kept, here); // the folder is not a fresh one
         assert(app::read_file(here + "/cspot-creds.json").empty());
-        app::write_file(kept + "/restoring", "1"); // the power went before the login was back
+        app::write_file(kept + "/restoring", "/cspot-creds.json\n/settings.json\n"); // the power went before the login was back
         app::restore_copies(kept, here);
         assert(app::read_file(here + "/cspot-creds.json") == "login" && app::read_file(kept + "/restoring").empty());
         std::remove((here + "/cspot-creds.json").c_str());
@@ -294,9 +294,21 @@ void settings_of_a_wrong_type()
         std::remove((here + "/cspot-creds.json").c_str()); // signed out meanwhile: that copy goes
         app::keep_copies(here, kept);
         assert(app::read_file(kept + "/cspot-creds.json").empty());
-        assert(std::system(("rm -rf " + here + "/settings.json*").c_str()) == 0);
-        app::restore_copies(kept, here);
+        assert(std::system(("rm -rf " + here + "/settings.json.tmp").c_str()) == 0);
+        app::restore_copies(kept, here); // over the defaults saved meanwhile
         assert(app::read_file(here + "/settings.json") == "{}" && app::read_file(kept + "/restoring").empty());
+        // A login that could not be put back, then a new one, then "Forget login": none comes back.
+        app::write_file(kept + "/cspot-creds.json", "old");
+        assert(std::system(("rm -rf " + here + " && mkdir -p " + here + "/cspot-creds.json.tmp").c_str()) == 0);
+        app::restore_copies(kept, here);
+        app::keep_copies(here, kept);
+        assert(app::read_file(kept + "/cspot-creds.json") == "old");
+        app::write_file(here + "/cspot-creds.json", "new");
+        app::keep_copies(here, kept);
+        assert(app::read_file(kept + "/cspot-creds.json") == "new" && app::read_file(kept + "/restoring").empty());
+        std::remove((here + "/cspot-creds.json").c_str());
+        app::keep_copies(here, kept);
+        assert(app::read_file(kept + "/cspot-creds.json").empty());
     }
     const screens::Settings fresh = app::load_settings("build/tests/missing-settings.json", "PS5-LivingRoom");
     assert(fresh.device_name == "PS5-LivingRoom" && !fresh.device_name_custom);

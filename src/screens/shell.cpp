@@ -317,6 +317,8 @@ void Shell::update(const Model &model, const InputFrame &input, float dt, ui::Fe
     {
         menu_open_ = false;
         feedback.play(audio::Cue::modal_close);
+        if (model.logs.state != Logs::State::idle)
+            commands.push_back(Command::stop_logs); // the link ends with its page
     }
     else
     {

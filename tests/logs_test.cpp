@@ -45,6 +45,8 @@ void hiding()
     masked("[APP] notice: Couldn't download \"A \"B\" C\". Try again.\nok", "[APP] notice: Couldn't download \"<hidden>\". Try again.\nok");
     masked("[APP] notice: Try again.", "[APP] notice: Try again.");
     masked("Track name: Some Song", "Track name: <hidden>");
+    masked("\033[0;34mI \033[0;36mTrackQueue.cpp\033[0m:423: \033[0mTrack name: Some Song\n\033[0;31mD \033[0m1.2.3.4",
+           "I TrackQueue.cpp:423: Track name: <hidden>\nD <ip>");
     masked("Spotify Connect running as \"Den \"x\" 5\"\nok", "Spotify Connect running as \"<hidden>\"\nok");
     masked("reconnecting as \"Den\", background play on", "reconnecting as \"<hidden>\", background play on");
     masked("spotify:user:some.one:playlist:4uLU6hMCjMI75M1A2tKUQC", "spotify:user:<hidden>:playlist:4uLU6hMCjMI75M1A2tKUQC");
