@@ -40,15 +40,23 @@ struct Context {
 
   ConfigState config;
 
-  // spot5: two tracks with no usable FLAC offer, or one stream the player
-  // could not open or read, leave the rest of this session on legacy files.
+  // spot5: two different tracks whose FLAC files were refused or could not
+  // be resolved, or one stream the player could not open or read, leave
+  // this session on legacy files. The controller changes audioFormat and
+  // clears the streak under the same lock the queue uses to count it.
+  std::mutex losslessMutex;
   std::atomic<unsigned> exhaustedFlacTracks{0};
+  std::string lastExhaustedFlacUri;
   std::atomic<bool> losslessDisabled{false};
+
+  void clearFlacExhaustionUnlocked() {
+    exhaustedFlacTracks = 0;
+    lastExhaustedFlacUri.clear();
+  }
 
   // spot5: guards ConfigState::timeZone only - LocalEngine::set_timezone
   // writes it from the controller thread while PlayPlayKeyFetcher reads it
-  // on the queue thread. Everything else in ConfigState is written once,
-  // before the threads start.
+  // on the queue thread.
   std::mutex timeZoneMutex;
 
   // spot5: one token session per context - the queue and the browser share

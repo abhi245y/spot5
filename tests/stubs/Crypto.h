@@ -11,7 +11,9 @@ class Crypto {
   void aesCTRXcrypt(const std::vector<uint8_t>&, std::vector<uint8_t>&,
                     uint8_t*, size_t) {}
 
+  static inline thread_local unsigned randomCalls = 0;
   std::vector<uint8_t> generateVectorWithRandomData(size_t length) {
+    ++randomCalls;
     return std::vector<uint8_t>(length, 0x42);
   }
 

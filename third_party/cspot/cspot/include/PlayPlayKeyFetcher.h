@@ -3,6 +3,7 @@
 #include <cstdint>     // for uint8_t, uint64_t
 #include <functional>  // for function
 #include <memory>      // for unique_ptr
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -35,6 +36,7 @@ struct Context;
 class PlayPlayKeyFetcher {
  public:
   static constexpr int kDefaultMaxRetries = 3;
+  static constexpr int kDefaultRetryWaitMs = 1000;
 
   explicit PlayPlayKeyFetcher(std::shared_ptr<Context> ctx);
 
@@ -65,12 +67,13 @@ class PlayPlayKeyFetcher {
    */
   enum class Outcome { Ok, Refused, Network, Malformed };
   Outcome lastOutcome() const { return outcome; }
-  // spot5: the final response can ask us to wait even with no retries left.
-  int lastRetryAfterMs() const { return retryAfterMs; }
+  // spot5: only a retryable response asks us to wait. Zero means it gave
+  // no usable Retry-After and the caller should use the default backoff.
+  std::optional<int> lastRetryAfterMs() const { return retryAfterMs; }
 
  private:
   std::shared_ptr<Context> ctx;
   Outcome outcome = Outcome::Ok;
-  int retryAfterMs = 0;
+  std::optional<int> retryAfterMs;
 };
 }  // namespace cspot

@@ -12,6 +12,7 @@
 
 #include "BellTask.h"             // for Task
 #include "Packet.h"               // for Packet
+#include "ProductInfo.h"          // for productCatalogue
 #include "Queue.h"                // for Queue
 #include "Session.h"              // for Session
 #include "protobuf/mercury.pb.h"  // for Header
@@ -108,6 +109,12 @@ class MercurySession : public bell::Task, public cspot::Session {
   std::string getProductInfoXml() {
     std::scoped_lock lock(accountTypeMutex);
     return accountTypeXml;
+  }
+
+  // spot5: the catalogue for extended metadata, not the account type.
+  std::string getCatalogue() {
+    std::scoped_lock lock(accountTypeMutex);
+    return productCatalogue(accountTypeXml);
   }
 
   // spot5: true when PRODUCT_INFO reports a lossless-capable plan

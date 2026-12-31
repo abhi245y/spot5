@@ -222,6 +222,7 @@ void CoreEngine::handle(const std::string &text)
             next.sound = from.value("sound", std::string());
             next.username = from.value("username", std::string());
             next.country = from.value("country", std::string());
+            next.catalogue = from.value("catalogue", std::string());
             next.connected = from.value("connected", false);
             next.account = from.value("account", std::string());
             next.lossless_capable = from.value("lossless_capable", false);

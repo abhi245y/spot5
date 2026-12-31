@@ -211,7 +211,16 @@ void LocalEngine::set_quality(int quality)
 {
     // 0/1/2 map to OGG Vorbis 96/160/320; 3 maps to FLAC_FLAC (lossless path).
     // QueuedTrack reads it when it picks the next track's file.
-    ctx_->config.audioFormat = audio_format_for(quality);
+    const AudioFormat format = audio_format_for(quality);
+    std::scoped_lock lock(ctx_->losslessMutex);
+    if (ctx_->config.audioFormat == format)
+        return;
+
+    // Changing quality gives lossless another try. Other settings come here
+    // too. Forgetting the login or restarting the core gets a fresh Context.
+    ctx_->config.audioFormat = format;
+    ctx_->clearFlacExhaustionUnlocked();
+    ctx_->losslessDisabled = false;
 }
 
 void LocalEngine::set_timezone(std::string timezone)
@@ -235,6 +244,11 @@ std::string LocalEngine::username() const
 std::string LocalEngine::country() const
 {
     return ctx_->config.countryCode;
+}
+
+std::string LocalEngine::catalogue() const
+{
+    return ctx_->session->getCatalogue();
 }
 
 std::string LocalEngine::account_type() const

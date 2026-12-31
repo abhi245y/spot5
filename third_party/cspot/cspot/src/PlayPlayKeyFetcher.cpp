@@ -39,7 +39,6 @@ constexpr const char* kAcceptLanguage = "en";
 // bounded retries on transient statuses. The WHOLE retry window (requests +
 // sleeps) is one budget: TrackPlayer gives up on a track after 20 s, and a
 // server Retry-After of 8 s honoured per retry would otherwise sleep 24 s.
-constexpr int kDefaultRetryWaitMs = 1000;
 constexpr int kMaxRetryWaitMs = 8000;
 constexpr int kRetryBudgetMs = 10000;
 
@@ -317,7 +316,7 @@ std::unique_ptr<pplay::Cipher> PlayPlayKeyFetcher::fetchCipher(
     const std::vector<uint8_t>& fileId, const std::string& accessKey,
     const std::string& clientToken, const std::function<bool()>& alive,
     int maxRetries, bool lowPriority) {
-  retryAfterMs = 0;
+  retryAfterMs.reset();
   if (!ctx || fileId.size() != 20 || accessKey.empty()) {
     outcome = Outcome::Malformed;
     return {};
@@ -387,7 +386,7 @@ std::unique_ptr<pplay::Cipher> PlayPlayKeyFetcher::fetchCipher(
       const std::vector<uint8_t> body = buildLicenseRequest(timestampSeconds);
 
       try {
-        retryAfterMs = 0;
+        retryAfterMs.reset();
         auto response = bell::HTTPClient::post(url, headers, body);
         status = response->statusCode();
         if (status == 200) {
@@ -398,9 +397,9 @@ std::unique_ptr<pplay::Cipher> PlayPlayKeyFetcher::fetchCipher(
           retryAfterMs = parseRetryAfterMs(
               response->header("retry-after"), timestampSeconds);
         }
-        if (attempt < effectiveMaxRetries && isRetryableStatus(status)) {
+        if (attempt < effectiveMaxRetries && retryAfterMs) {
           const int fallbackMs = kDefaultRetryWaitMs << attempt;
-          waitMs = std::min(retryAfterMs > 0 ? retryAfterMs : fallbackMs,
+          waitMs = std::min(*retryAfterMs > 0 ? *retryAfterMs : fallbackMs,
                             kMaxRetryWaitMs);
           retry = true;
         } else {

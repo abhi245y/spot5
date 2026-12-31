@@ -180,6 +180,7 @@ class QueuedTrack {
 
   bool isFormatRefused(AudioFormat fmt) const;
   void markFormatRefused(AudioFormat fmt);
+  void countFlacExhaustion();
   bool selectLegacyCandidate();
   bool selectNextCandidate();
 };

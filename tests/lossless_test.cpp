@@ -188,6 +188,8 @@ uint64_t MercurySession::executeSubscription(RequestType,
 namespace {
 
 constexpr const char* kTrackUri = "spotify:track:69kOkLUCkxIZYexIgSG8rq";
+constexpr const char* kSecondUri = "spotify:track:69kOkLUCkxIZYexIgSG8rr";
+constexpr const char* kThirdUri = "spotify:track:69kOkLUCkxIZYexIgSG8rs";
 
 void putVarint(std::string& out, uint64_t v) {
   while (v & ~static_cast<uint64_t>(0x7f)) {
@@ -303,6 +305,7 @@ struct RunOptions {
   bool replay = false;
   int offersStatus = 200;
   int refusedStatus = 403;
+  bool omitRetryAfter = false;
   int waitSeconds = 5;
   bool failFlacStorage = false;
   const char* productAfterRetirement = nullptr;
@@ -358,7 +361,7 @@ RunResult runSingleTrack(
       }
       for (const auto& refused : refusedFileIds) {
         if (bytesToHexString(refused) == fileHex) {
-          if (options.refusedStatus == 429) {
+          if (options.refusedStatus == 429 && !options.omitRetryAfter) {
             return {429, "busy", 4, {{"Retry-After", "1"}}};
           }
           return {options.refusedStatus, "refused", 7, {}};
@@ -675,23 +678,24 @@ void testSelectionMatrix() {
                                                     bytesToHexString(id320)};
 
   // 10. A 429 skips 16-bit and waits out Retry-After before asking for 320.
-  {
+  //     Without a header it still waits a second.
+  for (bool omit : {false, true}) {
     auto ctx = makeCtx(AudioFormat_FLAC_FLAC, kXmlPlatinum);
     auto res = runSingleTrack(ctx, legacy, both, {id24, id16},
-                              {.refusedStatus = 429});
+                              {.refusedStatus = 429, .omitRetryAfter = omit});
     assert(res.track->state == cspot::QueuedTrack::State::READY);
     assert(res.offersRequests == 1);
     assert(res.track->getFileFormat() == AudioFormat_OGG_VORBIS_320);
     assert(res.track->getFileId() == id320);
     assert(res.playPlayFileHexes == directFallback);
-    assert(res.licenseGap >= std::chrono::seconds(1));
+    assert(res.licenseGap >= std::chrono::milliseconds(omit ? 900 : 1000));
     assert(ctx->exhaustedFlacTracks == 0);
   }
 
   // 11. Two all-refused tracks in one session -> no offers on the third.
   {
     auto ctx = makeCtx(AudioFormat_FLAC_FLAC, kXmlPlatinum);
-    for (const char* uri : {kTrackUri, "spotify:track:69kOkLUCkxIZYexIgSG8rr"}) {
+    for (const char* uri : {kTrackUri, kSecondUri}) {
       auto res = runSingleTrack(ctx, legacy, both, {id24, id16}, {.uri = uri});
       assert(res.offersRequests == 1);
       assert(res.track->state == cspot::QueuedTrack::State::READY);
@@ -699,8 +703,7 @@ void testSelectionMatrix() {
       assert(res.playPlayFileHexes.size() == 3);
     }
     assert(ctx->losslessDisabled);
-    auto third = runSingleTrack(ctx, legacy, both, {},
-                                {.uri = "spotify:track:69kOkLUCkxIZYexIgSG8rs"});
+    auto third = runSingleTrack(ctx, legacy, both, {}, {.uri = kThirdUri});
     assert(third.offersRequests == 0);
     assert(third.track->state == cspot::QueuedTrack::State::READY);
     assert(third.track->getFileId() == id320);
@@ -732,6 +735,16 @@ void testSelectionMatrix() {
     assert(res.track->usedPlayPlay());
     assert(res.playPlayFileHexes == directFallback);
     assert(res.lastStorageResolveUrl.ends_with("/2/" + bytesToHexString(id320)));
+    assert(ctx->exhaustedFlacTracks == 1);
+    assert(!ctx->losslessDisabled);
+    auto second = runSingleTrack(ctx, legacy, both, {},
+                                 {.failFlacStorage = true, .uri = kSecondUri});
+    assert(second.track->state == cspot::QueuedTrack::State::READY);
+    assert(second.playPlayFileHexes == directFallback);
+    assert(ctx->losslessDisabled);
+    auto third = runSingleTrack(ctx, legacy, both, {}, {.uri = kThirdUri});
+    assert(third.offersRequests == 0);
+    assert(third.track->getFileId() == id320);
   }
 
   // 14. Malformed and network replies skip 16-bit without retiring lossless.
@@ -742,16 +755,50 @@ void testSelectionMatrix() {
                                 {.refusedStatus = status});
       assert(res.track->state == cspot::QueuedTrack::State::READY);
       assert(res.playPlayFileHexes == directFallback);
+      if (status == 500) {
+        assert(res.licenseGap >= std::chrono::milliseconds(900));
+      }
     }
     assert(!ctx->losslessDisabled);
   }
 
-  // 15. No FLAC files available counts once per track, too.
+  // 15a. Replaying a refused track cannot turn lossless off by itself.
   {
     auto ctx = makeCtx(AudioFormat_FLAC_FLAC, kXmlPlatinum);
-    auto res = runSingleTrack(ctx, legacy, {}, {}, {.replay = true});
+    auto res = runSingleTrack(ctx, legacy, both, {id24, id16}, {.replay = true});
     assert(res.offersRequests == 1);
-    assert(ctx->losslessDisabled);
+    assert(ctx->exhaustedFlacTracks == 1);
+    assert(!ctx->losslessDisabled);
+  }
+
+  // 15b. Even two different tracks with no FLAC offers say nothing about
+  //      whether this session can play FLAC.
+  {
+    auto ctx = makeCtx(AudioFormat_FLAC_FLAC, kXmlPlatinum);
+    for (const char* uri : {kTrackUri, kSecondUri}) {
+      auto res = runSingleTrack(ctx, legacy, {}, {}, {.uri = uri});
+      assert(res.offersRequests == 1);
+      assert(res.track->state == cspot::QueuedTrack::State::READY);
+      assert(res.track->getFileId() == id320);
+    }
+    assert(ctx->exhaustedFlacTracks == 0);
+    auto third = runSingleTrack(ctx, legacy, both, {}, {.uri = kThirdUri});
+    assert(third.track->state == cspot::QueuedTrack::State::READY);
+    assert(third.track->getFileId() == id24);
+  }
+
+  // 15c. A working FLAC breaks the run of refusals.
+  {
+    auto ctx = makeCtx(AudioFormat_FLAC_FLAC, kXmlPlatinum);
+    runSingleTrack(ctx, legacy, both, {id24, id16});
+    assert(ctx->exhaustedFlacTracks == 1);
+    auto second = runSingleTrack(ctx, legacy, both, {}, {.uri = kSecondUri});
+    assert(second.track->state == cspot::QueuedTrack::State::READY);
+    assert(second.track->getFileId() == id24);
+    assert(ctx->exhaustedFlacTracks == 0);
+    runSingleTrack(ctx, legacy, both, {id24, id16}, {.uri = kThirdUri});
+    assert(ctx->exhaustedFlacTracks == 1);
+    assert(!ctx->losslessDisabled);
   }
 
   // 16. A stream failure after READY disables lossless only for FLAC.
@@ -771,11 +818,96 @@ void testSelectionMatrix() {
   }
 }
 
+// A dies at the decoder after B and C have already loaded as FLAC. The
+// player must get fresh copies of B and C, not three failures in a row.
+void testPreloadFallback() {
+  auto ctx = makeCtx(AudioFormat_FLAC_FLAC, kXmlPlatinum);
+  auto playback = std::make_shared<cspot::PlaybackState>(ctx);
+  auto& refs = playback->remoteTracks;
+  for (const char* uri : {kTrackUri, kSecondUri, kThirdUri}) {
+    auto& ref = refs.emplace_back();
+    ref.uri = uri;
+    ref.decodeURI();
+  }
+  {
+    std::scoped_lock lock(gHookMutex);
+    gMercuryMeta = [refs](const std::string& url) {
+      for (const auto& ref : refs) {
+        if (url.ends_with(bytesToHexString(ref.gid))) {
+          return buildTrackProto(
+              ref.gid, {{AudioFormat_OGG_VORBIS_320, makeFileId(0x32)}});
+        }
+      }
+      return std::vector<uint8_t>{};
+    };
+  }
+  bell::HTTPClient::handler = [refs](const std::string&, const std::string& url,
+                                     const bell::HTTPClient::Headers&,
+                                     const std::vector<uint8_t>& body)
+      -> bell::HTTPClient::StubReply {
+    if (url.find("/extended-metadata/") != std::string::npos) {
+      const std::string request(body.begin(), body.end());
+      for (const auto& ref : refs) {
+        if (request.find(ref.uri) != std::string::npos) {
+          auto offers = buildOffersReply(
+              ref.uri, {{AudioFormat_FLAC_FLAC, makeFileId(0x16)}});
+          return {200, offers, offers.size(), {}};
+        }
+      }
+    } else if (url.find("/playplay/") != std::string::npos) {
+      return {200, validPlayPlayReply(), 24, {}};
+    } else if (url.find("/storage-resolve/") != std::string::npos) {
+      return {200, buildStorageResolveReply("https://cdn.test/audio"), 0, {}};
+    }
+    return {404, "", 0, {}};
+  };
+
+  cspot::TrackQueue queue(ctx, playback);
+  playback->innerFrame.state.has_playing_track_index = true;
+  playback->innerFrame.state.playing_track_index = 0;
+  queue.updateTracks(0, true);
+  auto ready = [&](std::shared_ptr<cspot::QueuedTrack> prev, int index,
+                   AudioFormat format) {
+    const auto deadline = std::chrono::steady_clock::now() +
+                          std::chrono::seconds(5);
+    int offset = 0;
+    std::shared_ptr<cspot::QueuedTrack> track;
+    while (std::chrono::steady_clock::now() < deadline) {
+      if (!track) {
+        track = queue.consumeTrack(prev, offset);
+      }
+      if (track && track->state == cspot::QueuedTrack::State::READY) {
+        break;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    assert(track && track->state == cspot::QueuedTrack::State::READY);
+    assert(offset == index && track->ref.uri == refs[index].uri);
+    assert(track->getFileFormat() == format);
+    return track;
+  };
+  auto a = ready(nullptr, 0, AudioFormat_FLAC_FLAC);
+  auto b = ready(a, 1, AudioFormat_FLAC_FLAC);
+  auto c = ready(b, 2, AudioFormat_FLAC_FLAC);
+
+  // As in TrackPlayer::giveUp, with A still at the head.
+  assert(ready(nullptr, 0, AudioFormat_FLAC_FLAC) == a);
+  cspot::FailStreak streak;
+  a->noteStreamFailure();
+  a->abandonned = true;
+  assert(!streak.add(queue.preloadAfter(a)));
+  auto next = ready(a, 1, AudioFormat_OGG_VORBIS_320);
+  assert(next != b);
+  assert(ready(next, 2, AudioFormat_OGG_VORBIS_320) != c);
+  queue.stopTask();
+}
+
 }  // namespace
 
 int main() {
   bell::setDefaultLogger();
   testSelectionMatrix();
+  testPreloadFallback();
   std::puts("lossless: ok");
   return 0;
 }

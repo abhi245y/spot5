@@ -604,7 +604,7 @@ void TrackPlayer::runTask() {
                         static_cast<unsigned long long>(seekPosition),
                         static_cast<unsigned long long>(flac->currentPCMFrame));
               flacSeekRetries = 0; // a later seek gets its own retries
-            } else {
+            } else if (!pendingReset && currentSongPlaying) {
               uint64_t expected = 0;
               pendingSeekPositionMs.compare_exchange_strong(expected,
                                                            seekPosition);

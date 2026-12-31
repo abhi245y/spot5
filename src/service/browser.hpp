@@ -68,8 +68,8 @@ class Browser
     Browser(std::shared_ptr<cspot::Context> ctx, std::string timezone);
     // A new zone for the next Home fetch (Control Room > Device > Time zone).
     void set_timezone(std::string timezone);
-    // The account's country; it may come a moment after the login.
-    void set_country(const std::string &country);
+    // The account's country and catalogue may come a moment after the login.
+    void set_market(const std::string &country, const std::string &catalogue);
     // Waits for a running request to finish.
     ~Browser();
     Browser(const Browser &) = delete;
@@ -176,8 +176,8 @@ class Browser
 
     std::shared_ptr<cspot::Context> ctx_;
     std::string timezone_; // under lock_ (set_timezone from the controller thread)
-    std::string country_;  // under lock_ (set_country, likewise)
-    std::string country();
+    std::string country_, catalogue_; // under lock_ (set_market, likewise)
+    home::MetadataHeader metadata_header();
     std::shared_ptr<cspot::AccessKeyFetcher> keys_; // worker thread only
 
     // Worker thread only.

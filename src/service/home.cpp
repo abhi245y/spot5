@@ -88,12 +88,15 @@ std::vector<Section> parse_home(std::string_view reply)
     return sections;
 }
 
-std::string metadata_request(const std::vector<std::string> &uris, const std::string &country,
+std::string metadata_request(const std::vector<std::string> &uris, const MetadataHeader &fields,
                              std::initializer_list<int> kinds)
 {
     std::string header;
-    pb::put_bytes_field(header, 1, country);
-    pb::put_bytes_field(header, 2, "premium");
+    if (!fields.country.empty())
+        pb::put_bytes_field(header, 1, fields.country);
+    if (!fields.catalogue.empty())
+        pb::put_bytes_field(header, 2, fields.catalogue);
+    pb::put_bytes_field(header, 3, fields.task_id);
     std::string request;
     pb::put_bytes_field(request, 1, header);
     for (const std::string &uri : uris)

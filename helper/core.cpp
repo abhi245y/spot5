@@ -538,6 +538,7 @@ class Core
             std::vector<std::string> queue = engine_->queue(index);
             state["username"] = engine_->username();
             state["country"] = engine_->country();
+            state["catalogue"] = engine_->catalogue();
             state["account"] = engine_->account_type();
             state["lossless_capable"] = engine_->lossless_capable();
             state["phone_volume"] = engine_->phone_volume();

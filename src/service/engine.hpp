@@ -91,6 +91,7 @@ class Engine
 
     virtual std::string username() const = 0;
     virtual std::string country() const = 0; // "" until Spotify has said it
+    virtual std::string catalogue() const = 0; // likewise, for extended metadata
     // "premium", "free", ...; empty if Spotify has not said.
     virtual std::string account_type() const = 0;
     // True when Spotify's product info indicates a lossless-capable plan.
@@ -149,6 +150,7 @@ class LocalEngine : public Engine
     bool connected() const override;
     std::string username() const override;
     std::string country() const override;
+    std::string catalogue() const override;
     std::string account_type() const override;
     bool lossless_capable() const override;
     NowPlaying now_playing() override { return player_->now_playing(); }

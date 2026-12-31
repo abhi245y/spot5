@@ -19,6 +19,7 @@
 #include "AccessKeyFetcher.h"
 #include "CSpotContext.h"
 #include "ConstantParameters.h"
+#include "Crypto.h"
 #include "HTTPClient.h"
 #include "URLParser.h"
 #include "app/config.hpp"
@@ -674,16 +675,18 @@ void Browser::set_timezone(std::string timezone)
     timezone_ = std::move(timezone);
 }
 
-void Browser::set_country(const std::string &country)
+void Browser::set_market(const std::string &country, const std::string &catalogue)
 {
     std::scoped_lock guard(lock_);
     country_ = country;
+    catalogue_ = catalogue;
 }
 
-std::string Browser::country()
+home::MetadataHeader Browser::metadata_header()
 {
+    const auto task_id = Crypto().generateVectorWithRandomData(16);
     std::scoped_lock guard(lock_);
-    return country_;
+    return {country_, catalogue_, {task_id.begin(), task_id.end()}};
 }
 
 void Browser::fetch_home()
@@ -726,7 +729,7 @@ void Browser::fetch_home()
         const std::vector<std::string> batch(
             wanted.begin() + static_cast<std::ptrdiff_t>(first),
             wanted.begin() + static_cast<std::ptrdiff_t>(std::min(wanted.size(), first + kTraitsBatch)));
-        const std::string request = home::metadata_request(batch, country());
+        const std::string request = home::metadata_request(batch, metadata_header());
         const Reply traits = call(*keys_, "extended-metadata/v0/extended-metadata",
                                   "application/protobuf", &request);
         if (traits.status != 200 || !home::parse_traits(traits.body, entities_, now))
@@ -810,7 +813,7 @@ void Browser::fetch_library()
         const std::vector<std::string> batch(
             wanted.begin() + static_cast<std::ptrdiff_t>(first),
             wanted.begin() + static_cast<std::ptrdiff_t>(std::min(wanted.size(), first + kTraitsBatch)));
-        const std::string request = home::metadata_request(batch, country(), {home::kVisualIdentityTrait});
+        const std::string request = home::metadata_request(batch, metadata_header(), {home::kVisualIdentityTrait});
         const Reply reply = call(*keys_, "extended-metadata/v0/extended-metadata", "application/protobuf", &request);
         if (reply.status != 200 || !home::parse_traits(reply.body, art, now_ms()))
             break;
@@ -973,7 +976,7 @@ void Browser::fetch_details(Job job)
         std::map<std::string, screens::TrackRow> rows;
         if (!failed) // then the rest waits too
         {
-            const std::string request = home::metadata_request(batch, country(), {home::kTrackV4});
+            const std::string request = home::metadata_request(batch, metadata_header(), {home::kTrackV4});
             const Reply reply = call(*keys_, "extended-metadata/v0/extended-metadata", "application/protobuf", &request);
             failed = reply.status != 200 || !home::parse_tracks(reply.body, rows);
         }
@@ -1029,7 +1032,7 @@ Resolved Browser::fetch_radio(const std::string &track_uri)
     playlist.uri = mix;
     Resolved resolved = fetch_tracks(playlist);
     // Its title and radio artwork.
-    const std::string request = home::metadata_request({mix}, country());
+    const std::string request = home::metadata_request({mix}, metadata_header());
     const Reply traits = call(*keys_, "extended-metadata/v0/extended-metadata", "application/protobuf", &request);
     home::Entities entities;
     if (traits.status == 200 && home::parse_traits(traits.body, entities, now_ms()) && entities.count(mix) &&

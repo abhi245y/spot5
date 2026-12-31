@@ -18,7 +18,6 @@
 #include "Crypto.h"
 #include "HTTPClient.h"
 #include "Logger.h"
-#include "ProductInfo.h"
 #include "TimeProvider.h"
 
 using namespace cspot;
@@ -173,8 +172,7 @@ std::vector<uint8_t> buildRequest(const Context* ctx, const std::string& trackUr
   if (ctx) {
     putString(header, kTagCountry, ctx->config.countryCode);
     if (ctx->session) {
-      putString(header, kTagCatalogue,
-                productCatalogue(ctx->session->getProductInfoXml()));
+      putString(header, kTagCatalogue, ctx->session->getCatalogue());
     }
   }
   const auto taskId = Crypto().generateVectorWithRandomData(16);
@@ -613,6 +611,8 @@ AudioFilesFetcher::Result AudioFilesFetcher::fetch(
     headers.push_back({"Client-Token", clientToken});
   }
 
+  // retries belong to the same task. a later revalidation gets a new id.
+  const auto body = buildRequest(ctx.get(), trackUri, etag);
   std::vector<uint8_t> reply;
   const auto budgetStart = std::chrono::steady_clock::now();
   for (int attempt = 0; attempt <= effectiveMaxRetries; ++attempt) {
@@ -626,7 +626,6 @@ AudioFilesFetcher::Result AudioFilesFetcher::fetch(
     int waitMs = 0;
     bool retry = false;
     try {
-      const auto body = buildRequest(ctx.get(), trackUri, etag);
       auto response = bell::HTTPClient::post(kExtendedMetadataUrl, headers, body);
       status = response->statusCode();
       if (status == 200) {
@@ -711,7 +710,6 @@ AudioFilesFetcher::Result AudioFilesFetcher::fetch(
     return {};
   }
   // spot5: a transient error inside a 200 batch is not an empty offer list.
-  // counting it as one would disable lossless after two failed lookups.
   if (header.statusCode && header.statusCode != 200 && header.statusCode != 304) {
     outcome = header.statusCode == 404 ? Outcome::NotFound : Outcome::Network;
     return {};

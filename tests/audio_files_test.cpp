@@ -25,6 +25,7 @@
 #include "BellLogger.h"
 #include "CSpotContext.h"
 #include "ConstantParameters.h"
+#include "Crypto.h"
 #include "EventPublisher.h"
 #include "HTTPClient.h"
 #include "ProductInfo.h"
@@ -230,10 +231,12 @@ void testRevalidation() {
     return {200, reply, reply.size(), {}};
   };
   cspot::AudioFilesFetcher fetcher(makeCtx());
+  const auto before = Crypto::randomCalls;
   for (int i = 0; i < 3; ++i) {
     const auto res = fetcher.fetch(kTrackUri, "tok", "", [] { return true; });
     assert(fetcher.lastOutcome() == cspot::AudioFilesFetcher::Outcome::Ok);
     assert(std::string(res.audioId.begin(), res.audioId.end()) == "audio-id");
+    assert(Crypto::randomCalls == before + (i == 0 ? 1 : 2));  // fresh task on revalidation only
   }
   assert(calls == 2);
 
@@ -439,8 +442,9 @@ void testStatusesRetriesAndCancellation() {
   assert(fetcher.lastOutcome() == cspot::AudioFilesFetcher::Outcome::Network);
   assert(res.offers.empty());
 
-  // HTTP 503 retries once and succeeds on second attempt.
+  // HTTP 503 retries once with the same task id.
   calls = 0;
+  const auto before = Crypto::randomCalls;
   bell::HTTPClient::handler = [&](const std::string&, const std::string&,
                                   const bell::HTTPClient::Headers&,
                                   const std::vector<uint8_t>&)
@@ -453,6 +457,7 @@ void testStatusesRetriesAndCancellation() {
   };
   res = fetcher.fetch(kTrackUri, "tok", "ct", [] { return true; }, 1);
   assert(calls == 2);
+  assert(Crypto::randomCalls == before + 1);
   assert(fetcher.lastOutcome() == cspot::AudioFilesFetcher::Outcome::Ok);
   assert(res.offers.size() == 5);
 
