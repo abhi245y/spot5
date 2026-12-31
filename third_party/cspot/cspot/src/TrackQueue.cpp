@@ -357,7 +357,7 @@ bool QueuedTrack::stepApplyLosslessOffers(
   // the FLAC candidates and go legacy at once instead.
   {
     std::scoped_lock lock(ctx->losslessMutex);
-    if (!ctx->lastExhaustedFlacUri.empty() && ctx->lastExhaustedFlacUri == ref.uri) {
+    if (!ctx->lastExhaustedFlacUri.empty() && ctx->lastExhaustedFlacUri == losslessTrackUri()) {
       return selectLegacyCandidate();
     }
   }
@@ -416,7 +416,8 @@ void QueuedTrack::stepParseMetadata(Track* pbTrack, Episode* pbEpisode) {
   bool canPlay = false;
   AudioFile* selectedFiles = nullptr;
 
-  const char* countryCode = ctx->config.countryCode.c_str();
+  const std::string country = ctx->country();
+  const char* countryCode = country.c_str();
 
   if (ref.type == TrackReference::Type::TRACK) {
     CSPOT_LOG(info, "Track name: %s", text(pbTrack->name));
@@ -1043,7 +1044,9 @@ void TrackQueue::processTrack(std::shared_ptr<QueuedTrack> track) {
           };
           offers = audioFilesFetcher->fetch(
               track->losslessTrackUri(), accessKey,
-              accessKeyFetcher->getClientToken(), alive);
+              accessKeyFetcher->getClientToken(), alive,
+              AudioFilesFetcher::kDefaultMaxRetries, nullptr,
+              track->losslessPhaseEnd());
           if (!isRunning.load()) {
             break;
           }
@@ -1083,7 +1086,9 @@ void TrackQueue::processTrack(std::shared_ptr<QueuedTrack> track) {
             },
             // spot5: one POST per FLAC candidate. Only a refusal tries
             // another format; legacy still gets its normal retry budget.
-            flac ? 0 : PlayPlayKeyFetcher::kDefaultMaxRetries);
+            flac ? 0 : PlayPlayKeyFetcher::kDefaultMaxRetries, false,
+            flac ? track->losslessPhaseEnd()
+                 : std::chrono::steady_clock::time_point::max());
         if (cipher) {
           CSPOT_LOG(info, "PlayPlay cipher for %s", track->identifier.c_str());
           track->setPlayPlayCipher(std::move(cipher));

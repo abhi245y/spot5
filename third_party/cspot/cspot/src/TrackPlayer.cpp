@@ -616,6 +616,8 @@ void TrackPlayer::runTask() {
                 pendingSeekPositionMs.compare_exchange_strong(expected,
                                                              seekPosition);
               }
+              // Retry before decoding: the decoder is at neither place now.
+              continue;
             }
           }
 

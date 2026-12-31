@@ -260,6 +260,38 @@ void testRevalidation() {
   assert(calls == 4);
 }
 
+// A long session keeps a limited number of tracks, the newest ones.
+void testCacheIsBounded() {
+  auto ctx = makeCtx();
+  cspot::AudioFilesFetcher fetcher(ctx);
+  std::string uri;
+  int calls = 0;
+  bell::HTTPClient::handler = [&](const std::string&, const std::string&,
+                                  const bell::HTTPClient::Headers&,
+                                  const std::vector<uint8_t>&)
+      -> bell::HTTPClient::StubReply {
+    ++calls;
+    const auto entity = lpField(0x0a, "\x08\xc8\x01") + lpField(0x12, uri) +
+                        lpField(0x1a, lpField(0x12, lpField(0x22, "id")));
+    const auto reply = lpField(0x12, lpField(0x0a, "\x10\x3c") + "\x10\x05" +
+                                         lpField(0x1a, entity));
+    return {200, reply, reply.size(), {}};
+  };
+  const int limit = cspot::AudioFilesFetcher::kMaxCachedOffers;
+  const auto ask = [&](int i) {
+    uri = "spotify:track:" + std::to_string(i);
+    fetcher.fetch(uri, "tok", "", [] { return true; });
+    assert(fetcher.lastOutcome() == cspot::AudioFilesFetcher::Outcome::Ok);
+  };
+  for (int i = 0; i < limit + 10; ++i) ask(i);
+  assert(ctx->offersCache.size() == cspot::AudioFilesFetcher::kMaxCachedOffers);
+  assert(calls == limit + 10);
+  ask(limit + 9);  // kept
+  assert(calls == limit + 10);
+  ask(0);  // the oldest went first
+  assert(calls == limit + 11);
+}
+
 void testEmptyCleanResults() {
   auto ctx = makeCtx();
   cspot::AudioFilesFetcher fetcher(ctx);
@@ -497,6 +529,7 @@ int main() {
   bell::setDefaultLogger();
   testGoldenGetLucky();
   testRevalidation();
+  testCacheIsBounded();
   testEmptyCleanResults();
   testTruncatedAndGarbageBodies();
   testStatusesRetriesAndCancellation();

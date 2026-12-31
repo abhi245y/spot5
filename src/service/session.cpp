@@ -61,7 +61,7 @@ std::unique_ptr<Session> Session::start(const app::Config &config, const screens
             if (!core->username().empty())
                 session->ctx_->config.username = core->username();
             if (!core->country().empty())
-                session->ctx_->config.countryCode = core->country();
+                session->ctx_->setCountry(core->country());
             session->engine_ = std::move(core);
             session->background_ = true;
         }

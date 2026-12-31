@@ -315,7 +315,8 @@ PlayPlayKeyFetcher::PlayPlayKeyFetcher(std::shared_ptr<Context> ctx)
 std::unique_ptr<pplay::Cipher> PlayPlayKeyFetcher::fetchCipher(
     const std::vector<uint8_t>& fileId, const std::string& accessKey,
     const std::string& clientToken, const std::function<bool()>& alive,
-    int maxRetries, bool lowPriority) {
+    int maxRetries, bool lowPriority,
+    std::chrono::steady_clock::time_point deadline) {
   retryAfterMs.reset();
   if (!ctx || fileId.size() != 20 || accessKey.empty()) {
     outcome = Outcome::Malformed;
@@ -387,7 +388,7 @@ std::unique_ptr<pplay::Cipher> PlayPlayKeyFetcher::fetchCipher(
 
       try {
         retryAfterMs.reset();
-        auto response = bell::HTTPClient::post(url, headers, body);
+        auto response = bell::HTTPClient::post(url, headers, body, deadline);
         status = response->statusCode();
         if (status == 200) {
           reply = response->bytes();

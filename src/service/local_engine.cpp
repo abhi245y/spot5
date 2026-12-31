@@ -243,7 +243,7 @@ std::string LocalEngine::username() const
 
 std::string LocalEngine::country() const
 {
-    return ctx_->config.countryCode;
+    return ctx_->country();
 }
 
 std::string LocalEngine::catalogue() const

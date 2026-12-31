@@ -28,6 +28,7 @@ struct Context;
 class AudioFilesFetcher {
  public:
   static constexpr int kDefaultMaxRetries = 3;
+  static constexpr size_t kMaxCachedOffers = 256;
 
   struct Offer {
     int format = -1;
@@ -60,7 +61,9 @@ class AudioFilesFetcher {
                const std::string& clientToken,
                const std::function<bool()>& alive,
                int maxRetries = kDefaultMaxRetries,
-               std::vector<uint8_t>* rawBodyOut = nullptr);
+               std::vector<uint8_t>* rawBodyOut = nullptr,
+               std::chrono::steady_clock::time_point deadline =
+                   std::chrono::steady_clock::time_point::max());
 
   // outcome of the last fetch() call; read on the caller's thread right after
   // fetch() returns.

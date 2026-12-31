@@ -194,6 +194,7 @@ int main(int argc, char** argv) {
       audioFilesMode = true;
     } else if (std::string(argv[i]) == "--flac-proof") {
       flacProof = true;
+      audioFilesMode = true;
     } else if (std::string(argv[i]) == "--lossless-proof") {
       losslessProof = true;
       audioFilesMode = true;
@@ -321,11 +322,11 @@ int main(int argc, char** argv) {
           outPath.empty() ? nullptr : &rawReply);
       if (!outPath.empty() && !rawReply.empty()) {
         // --out saves the raw reply: the test golden for AudioFilesFetcher.
-        if (writeFile(outPath,
-                      std::string(rawReply.begin(), rawReply.end()))) {
-          std::printf("== saved to %s (%zu bytes) ==\n", outPath.c_str(),
-                      rawReply.size());
-        }
+        if (!writeFile(outPath,
+                       std::string(rawReply.begin(), rawReply.end())))
+          return 3;
+        std::printf("== saved to %s (%zu bytes) ==\n", outPath.c_str(),
+                    rawReply.size());
       }
       if (fetcher.lastOutcome() != cspot::AudioFilesFetcher::Outcome::Ok) {
         std::printf("== extended-metadata failed: %s ==\n",

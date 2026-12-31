@@ -53,7 +53,9 @@ bool CDNAudioFile::fetch(const bell::HTTPClient::ValueHeader& range,
             "HTTP " + std::to_string(httpConnection->statusCode()));
       }
       length = httpConnection->contentLength();
-      if (length < needed || length > capacity) {
+      // spot5: a file shorter than asked for comes whole
+      if ((length < needed && length != httpConnection->totalLength()) ||
+          length > capacity) {
         throw std::runtime_error("Unexpected length of audio data");
       }
       httpConnection->stream().read((char*)dst, length);
@@ -93,8 +95,13 @@ void CDNAudioFile::openStream() {
              header.data(), OPUS_HEADER_SIZE, OPUS_HEADER_SIZE, length)) {
     throw std::runtime_error("No CDN address gave the track");
   }
+  const size_t fileSize = this->httpConnection->totalLength();
+  if (fileSize <= static_cast<size_t>(SPOTIFY_OPUS_HEADER)) {
+    throw std::runtime_error("The track is empty");
+  }
+  this->header.resize(length);
 
-  this->decrypt(header.data(), OPUS_HEADER_SIZE, 0);
+  this->decrypt(header.data(), header.size(), 0);
 
   // spot5: FLAC files carry no 167-byte prefix; the magic at byte 0 says
   // which layout this file has. The lossy files keep the prefix.
@@ -104,16 +111,14 @@ void CDNAudioFile::openStream() {
     CSPOT_LOG(info, "FLAC stream: no %d-byte wrapper", SPOTIFY_OPUS_HEADER);
   }
 
-  this->totalFileSize =
-      this->httpConnection->totalLength() - this->wrapperSize;
+  this->totalFileSize = fileSize - this->wrapperSize;
 
   // Location must be dividable by 16
-  size_t footerStartLocation =
-      (this->totalFileSize - OPUS_FOOTER_PREFFERED + this->wrapperSize) -
-      (this->totalFileSize - OPUS_FOOTER_PREFFERED + this->wrapperSize) % 16;
+  const size_t footerPreferred = OPUS_FOOTER_PREFFERED;
+  const size_t footerStartLocation =
+      fileSize > footerPreferred ? (fileSize - footerPreferred) / 16 * 16 : 0;
 
-  this->footer = std::vector<uint8_t>(
-      this->totalFileSize - footerStartLocation + this->wrapperSize);
+  this->footer = std::vector<uint8_t>(fileSize - footerStartLocation);
   if (!fetch(bell::HTTPClient::RangeHeader::last(footer.size()), footer.data(),
              footer.size(), footer.size(), length)) {
     throw std::runtime_error("No CDN address gave the end of the track");
@@ -137,8 +142,8 @@ size_t CDNAudioFile::readBytes(uint8_t* dst, size_t bytes) {
   bytes = std::min(bytes, this->totalFileSize - position);
 
   // // Opus tries to read header, use prefetched data
-  if (offsetPosition < OPUS_HEADER_SIZE &&
-      bytes + offsetPosition <= OPUS_HEADER_SIZE) {
+  if (offsetPosition < this->header.size() &&
+      bytes + offsetPosition <= this->header.size()) {
     memcpy(dst, this->header.data() + offsetPosition, bytes);
     position += bytes;
     return bytes;

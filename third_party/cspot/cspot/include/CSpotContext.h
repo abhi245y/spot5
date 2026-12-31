@@ -71,10 +71,19 @@ struct Context {
     lastExhaustedFlacUri.clear();
   }
 
-  // spot5: guards ConfigState::timeZone only - LocalEngine::set_timezone
-  // writes it from the controller thread while PlayPlayKeyFetcher reads it
-  // on the queue thread.
+  // spot5: guards ConfigState::timeZone and countryCode -
+  // LocalEngine::set_timezone writes the first from the controller thread and
+  // a reconnect the second, while the queue thread reads both.
   std::mutex timeZoneMutex;
+
+  std::string country() {
+    std::scoped_lock lock(timeZoneMutex);
+    return config.countryCode;
+  }
+  void setCountry(const std::string& code) {
+    std::scoped_lock lock(timeZoneMutex);
+    config.countryCode = code;
+  }
 
   // spot5: one token session per context - the queue and the browser share
   // it, so a device_id mints one (client_token, access_token) pair instead

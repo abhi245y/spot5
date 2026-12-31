@@ -343,6 +343,9 @@ RunResult runSingleTrack(
     if (url.find("/extended-metadata/v0/extended-metadata") !=
         std::string::npos) {
       assert(method == "POST");
+      // A silent server must not outlast the lossless phase.
+      assert(bell::HTTPClient::lastPostDeadline <=
+             std::chrono::steady_clock::now() + std::chrono::seconds(8));
       std::scoped_lock lock(statsMu);
       ++out.offersRequests;
       out.offersRequest = body;

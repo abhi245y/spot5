@@ -13,8 +13,10 @@
 #include <sys/time.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cerrno>
+#include <chrono>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -66,8 +68,39 @@ inline void setBlocking(int fd, bool blocking) {
   }
 }
 
+using Deadline = std::chrono::steady_clock::time_point;
+
+// Milliseconds until `deadline`, at most `most` and never negative.
+inline int msUntil(Deadline deadline, int most) {
+  if (deadline == Deadline::max())
+    return most;
+  const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
+                        deadline - std::chrono::steady_clock::now())
+                        .count();
+  return static_cast<int>(std::clamp<long long>(left, 0, most));
+}
+
+// The time limit of the next reads and writes. At least 1 ms: zero would mean
+// none at all.
+// ponytail: the name lookup and a TLS handshake's own reads are not renewed;
+// a resolver thread would cover the first if a stalled DNS ever matters.
+inline void limitIo(int fd, Deadline deadline) {
+  const int ms = std::max(1, msUntil(deadline, kIoSeconds * 1000));
+  timeval limit = {};
+  limit.tv_sec = ms / 1000;
+  limit.tv_usec = ms % 1000 * 1000;
+  setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof(limit));
+  setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &limit, sizeof(limit));
+}
+
 // A connected blocking socket with I/O time limits, or -1 with errno set.
-inline int connectAddress(const addrinfo* a, int ms) {
+inline int connectAddress(const addrinfo* a, int ms,
+                          Deadline deadline = Deadline::max()) {
+  ms = msUntil(deadline, ms);
+  if (ms == 0) {
+    errno = ETIMEDOUT;
+    return -1;
+  }
   const int fd = socket(a->ai_family, a->ai_socktype, a->ai_protocol);
   if (fd < 0)
     return -1;
@@ -92,23 +125,21 @@ inline int connectAddress(const addrinfo* a, int ms) {
     return -1;
   }
   setBlocking(fd, true);
-  timeval limit = {};
-  limit.tv_sec = kIoSeconds;
-  setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof(limit));
-  setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &limit, sizeof(limit));
+  limitIo(fd, deadline);
   return fd;
 }
 
 // The first address of `list` that answers, or -1.
 inline int connectAny(const addrinfo* list, const std::string& host,
-                      int ms = kConnectMs) {
+                      int ms = kConnectMs, Deadline deadline = Deadline::max()) {
   const auto order = connectOrder(list);
   for (size_t i = 0; i < order.size(); i++) {
-    const int fd = connectAddress(order[i], ms);
+    const int fd = connectAddress(order[i], ms, deadline);
     if (fd >= 0)
       return fd;
     const int error = errno;
-    if (error == ETIMEDOUT)
+    // Out of time says nothing about the address.
+    if (error == ETIMEDOUT && msUntil(deadline, 1) > 0)
       markDead(order[i]);
     char ip[INET_ADDRSTRLEN] = "?";
     if (order[i]->ai_family == AF_INET)
@@ -124,7 +155,8 @@ inline int connectAny(const addrinfo* list, const std::string& host,
 }
 
 // Resolves `host` and connects to the first of its addresses that answers.
-inline int tcpConnect(const std::string& host, const std::string& port) {
+inline int tcpConnect(const std::string& host, const std::string& port,
+                      Deadline deadline = Deadline::max()) {
   addrinfo hints = {}, *list = nullptr;
   hints.ai_family = AF_UNSPEC;
   hints.ai_socktype = SOCK_STREAM;
@@ -133,7 +165,7 @@ inline int tcpConnect(const std::string& host, const std::string& port) {
     BELL_LOG(error, "tcp", "cannot resolve %s", host.c_str());
     return -1;
   }
-  const int fd = connectAny(list, host);
+  const int fd = connectAny(list, host, kConnectMs, deadline);
   freeaddrinfo(list);
   return fd;
 }

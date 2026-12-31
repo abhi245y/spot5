@@ -44,7 +44,7 @@ class TCPSocket : public bell::Socket {
 
   void open(const std::string& host, uint16_t port) {
     // spot5: every address, each with a time limit
-    sockFd = bell::tcpConnect(host, std::to_string(port));
+    sockFd = bell::tcpConnect(host, std::to_string(port), deadline);
     if (sockFd < 0) {
       throw std::runtime_error("Cannot connect to " + host);
     }
@@ -60,10 +60,14 @@ class TCPSocket : public bell::Socket {
   }
 
   size_t read(uint8_t* buf, size_t len) {
+    if (deadline != Deadline::max())
+      limitIo(sockFd, deadline);
     return recv(sockFd, (char*)buf, len, 0);
   }
 
   size_t write(uint8_t* buf, size_t len) {
+    if (deadline != Deadline::max())
+      limitIo(sockFd, deadline);
     return send(sockFd, (char*)buf, len, 0);
   }
 

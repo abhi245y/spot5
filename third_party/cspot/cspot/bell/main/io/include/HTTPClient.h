@@ -2,6 +2,7 @@
 #pragma once
 
 #include <stddef.h>     // for size_t
+#include <chrono>       // for steady_clock
 #include <cstdint>      // for uint8_t, int32_t
 #include <memory>       // for make_unique, unique_ptr
 #include <string>       // for string
@@ -67,6 +68,10 @@ class HTTPClient {
     // HTTP status of the response (200, 403, ...); 0 before headers are read
     int statusCode() const { return status; }
     bell::SocketStream& stream() { return this->socketStream; }
+    // spot5: no connecting, retrying or waiting for the server past this
+    void setDeadline(std::chrono::steady_clock::time_point deadline) {
+      socketStream.rdbuf()->deadline = deadline;
+    }
 
     size_t contentLength();
     // False when the reply had no Content-Length (its body length unknown, so
@@ -116,10 +121,13 @@ class HTTPClient {
     return response;
   }
 
-  static std::unique_ptr<Response> post(const std::string& url,
-                                        Headers headers = {},
-                                        const std::vector<uint8_t>& body = {}) {
+  static std::unique_ptr<Response> post(
+      const std::string& url, Headers headers = {},
+      const std::vector<uint8_t>& body = {},
+      std::chrono::steady_clock::time_point deadline =
+          std::chrono::steady_clock::time_point::max()) {
     auto response = std::make_unique<Response>();
+    response->setDeadline(deadline);
     response->connect(url);
     response->post(url, headers, body);
     return response;

@@ -41,7 +41,7 @@ bell::TLSSocket::TLSSocket() {
 void bell::TLSSocket::open(const std::string& hostUrl, uint16_t port) {
   int ret;
   // spot5: every address, each with a time limit (mbedtls_net_connect has none)
-  server_fd.fd = bell::tcpConnect(hostUrl, std::to_string(port));
+  server_fd.fd = bell::tcpConnect(hostUrl, std::to_string(port), deadline);
   if (server_fd.fd < 0) {
     throw std::runtime_error("Cannot connect to " + hostUrl);
   }
@@ -92,10 +92,14 @@ void bell::TLSSocket::open(const std::string& hostUrl, uint16_t port) {
 }
 
 size_t bell::TLSSocket::read(uint8_t* buf, size_t len) {
+  if (deadline != bell::Deadline::max())
+    bell::limitIo(server_fd.fd, deadline);
   return mbedtls_ssl_read(&ssl, buf, len);
 }
 
 size_t bell::TLSSocket::write(uint8_t* buf, size_t len) {
+  if (deadline != bell::Deadline::max())
+    bell::limitIo(server_fd.fd, deadline);
   return mbedtls_ssl_write(&ssl, buf, len);
 }
 

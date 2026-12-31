@@ -1,8 +1,8 @@
 // spot5 - host tests for the dr_flac decode path:
-//   - decodes tests/get-lucky-head.flac (256 KB real Spotify FLAC head) via
-//     CDNAudioFile + dr_flac streaming callbacks: 44100 Hz / 2 ch, 37-point
-//     SEEKTABLE parsed on open, > 100000 frames with non-zero samples, clean
-//     truncated EOF with !failed()
+//   - decodes a generated tone that is cut off halfway via CDNAudioFile +
+//     dr_flac streaming callbacks: SEEKTABLE parsed on open, all frames before
+//     the cut, clean truncated EOF with !failed()
+//   - files smaller than the prefetched start and end play whole
 //   - seek tests: mid-file seek matches unseeked samples at that offset and
 //     differs from frame 0; out-of-bounds seek beyond truncated end fails
 //     cleanly; SEEKTABLE-backed seek on a full multi-seekpoint stream
@@ -20,8 +20,6 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
-#include <fstream>
-#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -37,14 +35,6 @@ std::vector<uint8_t> bigNumAdd(std::vector<uint8_t> number, int) {
 }
 
 namespace {
-
-std::string readBinaryFile(const std::string& path) {
-  std::ifstream in(path, std::ios::binary);
-  assert(in.good());
-  std::ostringstream ss;
-  ss << in.rdbuf();
-  return ss.str();
-}
 
 // parses a Range header produced by HTTPClient::RangeHeader ("from-to" or "-n")
 // and returns the matching slice of `data`.
@@ -280,9 +270,24 @@ std::vector<uint8_t> encodeVerbatimFlac(const std::vector<int32_t>& interleaved,
   return out;
 }
 
-void testDecodeAndSeekGetLuckyHead() {
-  const std::string data = readBinaryFile("tests/get-lucky-head.flac");
-  assert(data.size() == 262144);
+// Four seconds of a rising tone, cut off at half: what a truncated download
+// looks like. Every second sounds different, so a wrong seek shows.
+std::string truncatedTone() {
+  constexpr uint32_t kFrames = 44100 * 4;
+  std::vector<int32_t> samples;
+  samples.reserve(kFrames * 2);
+  for (uint32_t i = 0; i < kFrames; ++i) {
+    const double t = i / 44100.0;
+    const double phase = 6.283185307179586 * (220.0 * t + 55.0 * t * t);
+    samples.push_back(static_cast<int32_t>(std::lround(12000.0 * std::sin(phase))));
+    samples.push_back(static_cast<int32_t>(std::lround(9000.0 * std::cos(phase))));
+  }
+  const auto flac = encodeVerbatimFlac(samples, 44100, 2, 16);
+  return {flac.begin(), flac.begin() + static_cast<long>(flac.size() / 2)};
+}
+
+void testDecodeAndSeekTruncated() {
+  const std::string data = truncatedTone();
 
   bell::HTTPClient::handler = [&](const std::string&, const std::string&,
                                   const bell::HTTPClient::Headers& hdrs,
@@ -290,7 +295,7 @@ void testDecodeAndSeekGetLuckyHead() {
     return serveByteRange(data, hdrs);
   };
 
-  cspot::CDNAudioFile file({"https://cdn.test/get-lucky.flac"}, {});
+  cspot::CDNAudioFile file({"https://cdn.test/tone.flac"}, {});
   file.openStream();
   assert(!file.failed());
   assert(file.getSize() == data.size());
@@ -300,7 +305,7 @@ void testDecodeAndSeekGetLuckyHead() {
   assert(flac != nullptr);
   assert(flac->sampleRate == 44100);
   assert(flac->channels == 2);
-  assert(flac->seekpointCount == 37);
+  assert(flac->seekpointCount == 44);  // ceil(4 s / 4096)
 
   // decode in the same 256-frame (1024-byte) S16 stereo chunks TrackPlayer uses.
   std::vector<int16_t> unseeked;
@@ -321,7 +326,7 @@ void testDecodeAndSeekGetLuckyHead() {
     }
     unseeked.insert(unseeked.end(), chunk.begin(), chunk.begin() + n * 2);
   }
-  assert(totalFrames > 100000);
+  assert(totalFrames > 80000 && totalFrames < 44100 * 2);
   assert(hasNonZero);
   assert(!file.failed());
 
@@ -350,9 +355,9 @@ void testDecodeAndSeekGetLuckyHead() {
   assert(differsFromStart);
   assert(hasMidSignal);
 
-  // seeking past the truncated 256 KB head (e.g. seekpoint 1 at frame 438272)
-  // must fail cleanly via the onSeek size bound without hanging.
-  assert(drflac_seek_to_pcm_frame(flac, 438272) == DRFLAC_FALSE);
+  // seeking past the cut must fail cleanly via the onSeek size bound without
+  // hanging.
+  assert(drflac_seek_to_pcm_frame(flac, 44100 * 3) == DRFLAC_FALSE);
   assert(!file.failed());
 
   drflac_close(flac);
@@ -465,8 +470,38 @@ void testRoundTripSineAndSeektable() {
   drflac_close(flac24);
 }
 
+// Shorter than the 12 KB end, and shorter than the 8 KB start.
+void testSmallFiles() {
+  for (const uint32_t frames : {2400u, 900u, 60u}) {
+    std::vector<int32_t> samples;
+    for (uint32_t i = 0; i < frames * 2; ++i) {
+      samples.push_back(static_cast<int32_t>(i * 7 % 20000) - 10000);
+    }
+    const auto encoded = encodeVerbatimFlac(samples, 44100, 2, 16);
+    const std::string data(encoded.begin(), encoded.end());
+    bell::HTTPClient::handler = [&](const std::string&, const std::string&,
+                                    const bell::HTTPClient::Headers& hdrs,
+                                    const std::vector<uint8_t>&) {
+      return serveByteRange(data, hdrs);
+    };
+    cspot::CDNAudioFile file({"https://cdn.test/small.flac"}, {});
+    file.openStream();
+    assert(file.getSize() == data.size());
+    drflac* flac = drflac_open(&cdnFlacRead, &cdnFlacSeek, &cdnFlacTell, &file,
+                               nullptr);
+    assert(flac != nullptr);
+    std::vector<int16_t> out(frames * 2 + 2);
+    assert(drflac_read_pcm_frames_s16(flac, frames + 1, out.data()) == frames);
+    for (size_t i = 0; i < samples.size(); ++i) {
+      assert(out[i] == samples[i]);
+    }
+    assert(!file.failed());
+    drflac_close(flac);
+  }
+}
+
 void testCdnFailureAndFormatGuards() {
-  const std::string data = readBinaryFile("tests/get-lucky-head.flac");
+  const std::string data = truncatedTone();
   bool failAfterOpen = false;
   bell::HTTPClient::handler = [&](const std::string&, const std::string&,
                                   const bell::HTTPClient::Headers& hdrs,
@@ -477,7 +512,7 @@ void testCdnFailureAndFormatGuards() {
     return serveByteRange(data, hdrs);
   };
 
-  cspot::CDNAudioFile file({"https://cdn.test/get-lucky.flac"}, {});
+  cspot::CDNAudioFile file({"https://cdn.test/tone.flac"}, {});
   file.openStream();
   assert(!file.failed());
 
@@ -514,8 +549,9 @@ void testCdnFailureAndFormatGuards() {
 
 int main() {
   bell::setDefaultLogger();
-  testDecodeAndSeekGetLuckyHead();
+  testDecodeAndSeekTruncated();
   testRoundTripSineAndSeektable();
+  testSmallFiles();
   testCdnFailureAndFormatGuards();
   std::puts("flac: ok");
   return 0;

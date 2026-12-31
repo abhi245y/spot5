@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <string>
 
 namespace bell {
@@ -15,5 +16,10 @@ class Socket {
   virtual bool isOpen() = 0;
   virtual void close() = 0;
   virtual int getFd() = 0;
+
+  // spot5: set before open(): when connecting and each read or write must be
+  // done. The default leaves the usual limits.
+  std::chrono::steady_clock::time_point deadline =
+      std::chrono::steady_clock::time_point::max();
 };
 }  // namespace bell

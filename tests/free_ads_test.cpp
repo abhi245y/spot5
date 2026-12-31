@@ -68,7 +68,8 @@ PlayPlayKeyFetcher::PlayPlayKeyFetcher(std::shared_ptr<Context> ctx)
 std::unique_ptr<pplay::Cipher> PlayPlayKeyFetcher::fetchCipher(
     const std::vector<uint8_t>& fileId, const std::string& accessKey,
     const std::string& /*clientToken*/, const std::function<bool()>& alive,
-    int maxRetries, bool lowPriority) {
+    int maxRetries, bool lowPriority,
+    std::chrono::steady_clock::time_point) {
   gLastMaxRetries = maxRetries;
   gLastLowPriority = lowPriority;
   if (fileId.size() != 20 || accessKey.empty() || (alive && !alive())) {

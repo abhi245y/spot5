@@ -166,11 +166,11 @@ void putString(std::vector<uint8_t>& out, uint8_t tag, std::string_view value) {
 
 // builds a BatchedEntityRequest asking for extension_kind = AUDIO_FILES (5)
 // for a single track URI. omit country and catalogue until the AP sends them.
-std::vector<uint8_t> buildRequest(const Context* ctx, const std::string& trackUri,
+std::vector<uint8_t> buildRequest(Context* ctx, const std::string& trackUri,
                                   const std::string& etag) {
   std::vector<uint8_t> header;
   if (ctx) {
-    putString(header, kTagCountry, ctx->config.countryCode);
+    putString(header, kTagCountry, ctx->country());
     if (ctx->session) {
       putString(header, kTagCatalogue, ctx->session->getCatalogue());
     }
@@ -567,7 +567,8 @@ const char* AudioFilesFetcher::outcomeName(Outcome value) {
 AudioFilesFetcher::Result AudioFilesFetcher::fetch(
     const std::string& trackUri, const std::string& accessKey,
     const std::string& clientToken, const std::function<bool()>& alive,
-    int maxRetries, std::vector<uint8_t>* rawBodyOut) {
+    int maxRetries, std::vector<uint8_t>* rawBodyOut,
+    std::chrono::steady_clock::time_point deadline) {
   if (rawBodyOut) {
     rawBodyOut->clear();
   }
@@ -626,7 +627,8 @@ AudioFilesFetcher::Result AudioFilesFetcher::fetch(
     int waitMs = 0;
     bool retry = false;
     try {
-      auto response = bell::HTTPClient::post(kExtendedMetadataUrl, headers, body);
+      auto response = bell::HTTPClient::post(kExtendedMetadataUrl, headers,
+                                             body, deadline);
       status = response->statusCode();
       if (status == 200) {
         reply = response->bytes();
@@ -730,7 +732,15 @@ AudioFilesFetcher::Result AudioFilesFetcher::fetch(
       if (header.etag.empty()) header.etag = etag;
     }
     if (header.ttl.count() > 0 || !header.etag.empty()) {
-      ctx->offersCache[trackUri] = {result, std::string(header.etag),
+      // Bounded, or a day of background play would keep every track.
+      auto& cache = ctx->offersCache;
+      if (cache.size() >= kMaxCachedOffers && !cache.count(trackUri)) {
+        cache.erase(std::min_element(
+            cache.begin(), cache.end(), [](const auto& a, const auto& b) {
+              return a.second.storedAt < b.second.storedAt;
+            }));
+      }
+      cache[trackUri] = {result, std::string(header.etag),
                                     Clock::now(), header.ttl};
     } else {
       ctx->offersCache.erase(trackUri);

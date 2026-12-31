@@ -130,6 +130,9 @@ class QueuedTrack {
   bool losslessAlive() const {
     return std::chrono::steady_clock::now() < losslessDeadline;
   }
+  std::chrono::steady_clock::time_point losslessPhaseEnd() const {
+    return losslessDeadline;
+  }
   bool waitingForLegacy() const {
     return std::chrono::steady_clock::now() < legacyNotBefore;
   }

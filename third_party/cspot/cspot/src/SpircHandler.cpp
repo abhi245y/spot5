@@ -75,7 +75,7 @@ void SpircHandler::subscribeToMercury() {
     CSPOT_LOG(debug, "Sent kMessageTypeHello!");
 
     // Assign country code
-    this->ctx->config.countryCode = this->ctx->session->getCountryCode();
+    this->ctx->setCountry(this->ctx->session->getCountryCode());
   };
   auto subscriptionLambda = [this](MercurySession::Response& res) {
     if (res.fail)

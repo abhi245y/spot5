@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>      // for steady_clock
 #include <cstdint>     // for uint8_t, uint64_t
 #include <functional>  // for function
 #include <memory>      // for unique_ptr
@@ -55,7 +56,9 @@ class PlayPlayKeyFetcher {
   std::unique_ptr<pplay::Cipher> fetchCipher(
       const std::vector<uint8_t>& fileId, const std::string& accessKey,
       const std::string& clientToken, const std::function<bool()>& alive,
-      int maxRetries = kDefaultMaxRetries, bool lowPriority = false);
+      int maxRetries = kDefaultMaxRetries, bool lowPriority = false,
+      std::chrono::steady_clock::time_point deadline =
+          std::chrono::steady_clock::time_point::max());
 
   /**
    * Why the last fetchCipher() failed, so the queue can say which failure it
