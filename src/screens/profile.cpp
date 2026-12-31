@@ -60,7 +60,7 @@ enum Row
     kPlaylists,
     kRows,
 };
-constexpr const char *kTitles[kRows] = {"", "On repeat this month", "Your artists this month", "Played lately", "Your public playlists"};
+constexpr const char *kTitles[kRows] = {"", "Top songs this month", "Top artists this month", "Played lately", "Your public playlists"};
 
 class ProfilePage final : public Screen
 {
@@ -108,8 +108,11 @@ class ProfilePage final : public Screen
         if (input.is_pressed(Action::confirm))
             choose(model, feedback);
         if (input.is_pressed(Action::menu) && row_ == kSongs)
-            context_.song_pick = Context::SongPick{profile_->top_songs[static_cast<std::size_t>(at_[kSongs])],
-                                                   focus_rect()};
+        {
+            Rect at = focus_rect();
+            at.y -= scroll_.value;
+            context_.song_pick = Context::SongPick{profile_->top_songs[static_cast<std::size_t>(at_[kSongs])], at};
+        }
 
         // ---- animation ----
         scroll_.target = row_ == kActions ? 0.0f : 250.0f + kShelfPitch * static_cast<float>(place(row_));
@@ -131,14 +134,11 @@ class ProfilePage final : public Screen
         music_.update(dt, 3.0f);
         more_.target = has_more() ? 1.0f : 0.0f;
         more_.update(dt, 6.0f);
-        if (facts_.size() > 1)
+        fact_age_ += dt;
+        if (facts_.size() > 1 && fact_age_ > kFactSeconds)
         {
-            fact_age_ += dt;
-            if (fact_age_ > kFactSeconds)
-            {
-                fact_age_ = 0.0f;
-                fact_ = (fact_ + 1) % facts_.size();
-            }
+            fact_age_ = 0.0f;
+            fact_ = (fact_ + 1) % facts_.size();
         }
         aim_lights();
         for (ui::SpringColor &colour : light_)
@@ -321,16 +321,16 @@ class ProfilePage final : public Screen
             if (song.duration_ms > longest->duration_ms)
                 longest = &song;
         }
-        out.push_back("Number one right now: " + songs.front().title);
+        out.push_back("Your top song this month: " + songs.front().title);
         const auto most = std::max_element(by.begin(), by.end(), [](const auto &a, const auto &b) { return a.second < b.second; });
         if (most != by.end() && most->second > 1)
             out.push_back(std::to_string(most->second) + " of your " + total + " most played songs are by " + most->first);
         else if (songs.size() > 3 && by.size() == songs.size())
             out.push_back(total + " songs, " + total + " different artists");
         if (ms > 60000)
-            out.push_back("All " + total + " of them play for " + std::to_string(ms / 60000) + " minutes");
+            out.push_back(total + " songs, " + std::to_string(ms / 60000) + " minutes in total");
         if (longest->duration_ms > 6 * 60000)
-            out.push_back("The longest one is " + longest->title + ", " + clock_text(longest->duration_ms));
+            out.push_back("Longest song: " + longest->title + " (" + clock_text(longest->duration_ms) + ")");
         return out;
     }
 
@@ -457,7 +457,7 @@ class ProfilePage final : public Screen
             const Rect play = action_rect(0);
             list.rounded_rect(play, play.h * 0.5f, kGreen);
             list.triangle({play.x + 34, play.cy() - 11, 20, 22}, kNight, 0.0f, 1.5708f);
-            ui::text(list, fonts.semibold, "Play my top songs", play.x + 70, play.cy() + 9, 25, kNight);
+            ui::text(list, fonts.semibold, "Play your top songs", play.x + 70, play.cy() + 9, 25, kNight);
         }
         const Rect settings = action_rect(1);
         list.bordered_rect(settings, settings.h * 0.5f, kWhite.with_alpha(0.1f), 1.5f, kWhite.with_alpha(0.28f));
@@ -469,13 +469,16 @@ class ProfilePage final : public Screen
     {
         const bool card = row_ != kActions && row_ != kSongs;
         const float landed = card ? context_.landed(cards(row_)[static_cast<std::size_t>(at_[row_])].uri) : 1.0f;
-        list.push_opacity(landed * (row_ == kActions ? tween::stagger(age_, 3, 0.07f, 0.6f)
-                                                     : more_.value * tween::stagger(age_, 4 + place(row_), 0.07f, 0.6f)));
+        // It comes with what it stands round.
+        const float in = row_ == kActions ? tween::stagger(age_, 4, 0.07f, 0.6f) : more_.value * tween::stagger(age_, 4 + place(row_), 0.07f, 0.6f);
+        list.push_opacity(landed * in);
+        list.push_transform(1.0f, 0, 0, 0, row_ == kActions || context_.settings.reduced_motion ? 0.0f : 40.0f * (1.0f - in));
         ring_.each([&](const Rect &r, float corner, float alpha) {
             Rect ring = r.inset((row_ == kActions ? 3.0f : 5.0f) * press_.value);
             ring.x += ui::shake(nudge_.value, clock_, row_ == kActions ? 9.0f : 12.0f);
             list.bordered_rect(ring, corner, kClear, 3.5f, kWhite.with_alpha(alpha));
         });
+        list.pop_transform();
         list.pop_opacity();
     }
 
@@ -498,8 +501,8 @@ class ProfilePage final : public Screen
             }
             else
                 ui::text(list, fonts.regular,
-                         profile_->failed ? "Couldn't load what you listen to. Press R3 to try again."
-                                          : "Nothing here yet. Listen for a few weeks, and your month shows up here.",
+                         profile_->failed ? "Couldn't load your music. Press R3 to try again."
+                                          : "Nothing here yet. Keep listening and your top songs and artists will appear here.",
                          kMargin, kShelfY + 40, 27, kWhite.with_alpha(0.75f * in));
             return;
         }
@@ -513,7 +516,7 @@ class ProfilePage final : public Screen
                 continue;
             const float in = more_.value * tween::stagger(age_, 4 + place(r), 0.07f, 0.6f);
             // A shelf left behind fades, so the one in use has the screen.
-            const float behind = tween::clamp01((scroll_.value - (top - kShelfY) - 260.0f) / 200.0f);
+            const float behind = tween::clamp01((scroll_.value - (top - kShelfY) - 260.0f) / 300.0f);
             list.push_opacity(in * (1.0f - behind));
             list.push_transform(1.0f, 0, 0, 0, context_.settings.reduced_motion ? 0.0f : 40.0f * (1.0f - in));
             ui::text(list, fonts.semibold, kTitles[r], kMargin, top - 40, 29, kWhite.with_alpha(r == row_ ? 1.0f : 0.72f));

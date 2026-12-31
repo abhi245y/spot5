@@ -409,7 +409,7 @@ class Home final : public Screen
         const float x = kMargin + 30.0f * (1.0f - in);
         if (model.home_loading)
         {
-            ui::text(list, fonts.semibold, "Loading your Home", x - 4, 304, 88, kWhite);
+            ui::text(list, fonts.semibold, "Loading Home", x - 4, 304, 88, kWhite);
             ui::text(list, fonts.regular, "Your shelves, mixes and recent plays, as on your phone.", x,
                      358, 26, kWhite.with_alpha(0.78f));
         }
@@ -432,6 +432,7 @@ class Home final : public Screen
         const ui::Fonts &fonts = context_.fonts;
         const Card &card = hero.card;
         list.push_opacity(alpha);
+        list.push_still();
 
         // Landscape art when Spotify has it: a full-bleed banner behind the
         // text (the square cover then steps aside).
@@ -451,6 +452,7 @@ class Home final : public Screen
             list.gradient_rect({0, 0, gfx::kVirtualWidth, 200}, 0, Color::rgb(0x000000, 0.38f), Color::rgb(0x000000, 0.0f));
         }
 
+        list.pop_transform();
         list.pop_opacity();
         list.push_opacity(words);
         const float x = kMargin + slide;
@@ -557,7 +559,7 @@ class Home final : public Screen
             const Shelf &shelf = shelves()[static_cast<std::size_t>(r)];
             // Shelves above the focused one are gone; the one below peeks in.
             const float distance = static_cast<float>(r) - row_position_.value;
-            const float visible = tween::clamp01(1.0f + distance * 2.5f) *
+            const float visible = tween::clamp01(1.0f + distance * 1.7f) *
                                   (distance > 0.0f ? 1.0f - 0.45f * tween::clamp01(distance) : 1.0f);
             if (visible <= 0.01f || distance > 1.6f)
                 continue;
@@ -594,11 +596,14 @@ class Home final : public Screen
         if (!card)
             return;
         const float landed = is_grid(row_) ? 1.0f : context_.landed(card->uri);
-        list.push_opacity(tween::stagger(age_, 3 + std::min(row_, 4), 0.09f, 0.6f));
+        const float in = tween::stagger(age_, 3 + std::min(row_, 4), 0.09f, 0.6f); // with its shelf
+        list.push_opacity(in);
+        list.push_transform(1.0f, 0, 0, 0, 40.0f * (1.0f - in));
         ring_.each([&](Rect ring, float corner, float alpha) {
             ring.x += nudge;
             list.bordered_rect(ring, corner, Color::rgb(0x000000, 0.0f), 3, kWhite.with_alpha(alpha * landed));
         });
+        list.pop_transform();
         list.pop_opacity();
     }
 
@@ -623,7 +628,7 @@ class Home final : public Screen
         list.bordered_rect(panel, 36, Color::rgb(0x000000, 0.0f), 1.5f, kWhite.with_alpha(0.22f));
         list.arc(panel.x + 70, panel.cy(), 22, 4, 0.0f, kTau, kWhite.with_alpha(0.12f));
         list.arc(panel.x + 70, panel.cy(), 22, 4, clock_ * 5.5f, 2.2f, accent());
-        ui::text(list, fonts.semibold, "Refreshing your Home", panel.x + 120, panel.cy() - 6, 32, kWhite);
+        ui::text(list, fonts.semibold, "Refreshing Home", panel.x + 120, panel.cy() - 6, 32, kWhite);
         ui::text(list, fonts.regular, "Shelves, mixes and artwork", panel.x + 120, panel.cy() + 34, 24,
                  kWhite.with_alpha(0.7f));
         list.pop_opacity();

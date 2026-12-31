@@ -260,6 +260,8 @@ class NowPlaying final : public Screen
         queue_focus_.update(dt, 16.0f);
         ring_.target(ring_target());
         ring_.update(dt, 18.0f);
+        if (queue_ptr_) // a shorter one may have come
+            queue_row_index_ = std::clamp(queue_row_index_, 0, std::max(0, static_cast<int>(queue_ptr_->tracks.size()) - 1));
         queue_row_.target = static_cast<float>(queue_row_index_);
         queue_row_.update(dt, 18.0f);
         // The list keeps the focused row in view; left alone it follows the

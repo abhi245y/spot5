@@ -37,7 +37,8 @@ class Task
     bool busy();
     // The app asked this core to make way for another build's.
     bool replaced() const { return replaced_; }
-    // Ends the threads: a download stops, a swap finishes first.
+    // For the end of the program: waits for a swap under way. A download is left where it is, as
+    // by a power cut: its thread can hang on the network for long, and another core waits.
     void stop();
 
   private:
@@ -59,7 +60,7 @@ class Task
     int server_ = -1;
     pthread_t server_thread_{}, work_thread_{};
     bool running_ = false;
-    std::atomic<bool> stop_{false}, cancel_{false}, replaced_{false};
+    std::atomic<bool> stop_{false}, cancel_{false}, replaced_{false}, applying_{false};
 
     std::mutex lock_; // over what follows
     std::string state_ = "idle", version_, message_;

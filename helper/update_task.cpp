@@ -77,19 +77,21 @@ bool Task::start()
     address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     if (server_ < 0 || bind(server_, reinterpret_cast<sockaddr *>(&address), sizeof address) != 0 ||
         listen(server_, 2) != 0)
+    {
+        close(server_);
         return false;
+    }
     // Before the first reply: what a cut left must be known by then.
     if (const std::string waiting = recover(places_); !waiting.empty())
     {
         state_ = "ready";
         version_ = waiting;
     }
-    if (!start_thread(work_thread_, &Task::work_entry, this))
-        return false;
-    if (!start_thread(server_thread_, &Task::serve_entry, this))
+    // The work first only once somebody can ask for it: without the server it would never end.
+    if (!start_thread(server_thread_, &Task::serve_entry, this) || !start_thread(work_thread_, &Task::work_entry, this))
     {
         stop_ = true;
-        pthread_join(work_thread_, nullptr);
+        close(server_);
         return false;
     }
     running_ = true;
@@ -100,9 +102,12 @@ void Task::stop()
 {
     if (!running_)
         return;
-    stop_ = true;
-    pthread_join(work_thread_, nullptr);
-    pthread_join(server_thread_, nullptr);
+    {
+        std::scoped_lock guard(lock_);
+        stop_ = true; // no swap begins from here on
+    }
+    while (applying_)
+        usleep(50 * 1000);
     close(server_);
     running_ = false;
 }
@@ -222,8 +227,16 @@ void Task::work()
         if (state != "ready" || app_running(places_))
             continue;
         sleep(3); // let the console finish with the app's files
-        if (!stop_ && !cancel_ && !app_running(places_))
-            apply();
+        if (cancel_ || app_running(places_))
+            continue;
+        {
+            std::scoped_lock guard(lock_);
+            if (stop_)
+                break;
+            applying_ = true;
+        }
+        apply();
+        applying_ = false;
     }
 }
 

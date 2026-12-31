@@ -195,6 +195,9 @@ class DrawList
     // Scales about (origin_x, origin_y), then translates; composes with the
     // current transform. Used for card zooms, slides and fades.
     void push_transform(float scale, float origin_x, float origin_y, float dx, float dy);
+    // No movement at all until pop_transform(): art that fills the screen stays while the rest
+    // moves, or its edges would show.
+    void push_still();
     void pop_transform();
     void push_opacity(float opacity); // multiplies every colour's alpha
     void pop_opacity();

@@ -732,7 +732,7 @@ class ControlRoom final : public Screen
         category_ = next;
         scroll_.snap(column_ == Column::rows ? scroll_goal() : 0.0f);
         leave_.start(context_.settings.reduced_motion ? 0.1f : 0.09f);
-        content_age_ = -0.08f; // after the old rows
+        content_age_ = -0.05f; // after the old rows
         feedback.play(audio::Cue::tab, 1.1f - 0.045f * as_float(next),
                       ui::pan_for_x(rail_rect(next).cx()));
     }
@@ -1253,7 +1253,7 @@ class ControlRoom final : public Screen
         }
         for (int i = 0; i < category.count; ++i)
         {
-            const float in = tween::stagger(clock, (hero > 0.0f ? 1 : 0) + i, 0.025f, 0.28f);
+            const float in = tween::stagger(clock, (hero > 0.0f ? 1 : 0) + i, 0.012f, 0.24f);
             Rect r = row_rect(index, i);
             r.y += slide + rise * (1.0f - in);
             if (r.y > gfx::kVirtualHeight)

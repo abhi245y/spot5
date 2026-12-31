@@ -109,9 +109,16 @@ inline bool parse_card_command(const std::string &text, CardCommand &out)
     const std::string &name = out.name;
     if (name == "play" || name == "pause" || name == "next" || name == "previous" || name == "quit")
         return out.id.empty();
-    if (name == "jump") // a Spotify id
+    if (name == "jump") // a Spotify id, and how many of the same come before it
+    {
+        if (out.id.size() == 24 && out.id[22] == ' ' && out.id[23] >= '0' && out.id[23] <= '9')
+        {
+            out.value = out.id[23] - '0';
+            out.id.resize(22);
+        }
         return out.id.size() == 22 && out.id.find_first_not_of("0123456789abcdefghijklmnopqrstuvwxyz"
                                                                "ABCDEFGHIJKLMNOPQRSTUVWXYZ") == std::string::npos;
+    }
     char *end = nullptr;
     const long value = std::strtol(out.id.c_str(), &end, 10);
     if (out.id.empty() || *end != '\0')

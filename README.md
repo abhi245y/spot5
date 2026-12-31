@@ -29,13 +29,14 @@
 
 **Background play**
 - Music goes on in games, on the home screen, and also when you close Spot5 there. Turn it on in **Settings › Playback › Background play** (off by default). It needs the ELF loader on port 9021.
-- **Control Center card:** press the PS button and open Spot5's entry. Cover, play/pause, next, previous, volume and stop.
+- **Control Center menu:** press the PS button and open Spot5. See the cover and move through the song. Play, pause, skip, shuffle, repeat, change the volume or mute. Pick a song from **Up next** to jump to it, change the audio quality, set a sleep timer or stop Spot5.
 - Works beside [Dcord](https://github.com/abhi245y/dcord), our Discord app for PS5.
 - Quitting from inside Spot5 (hold the touchpad, or **Settings › Quit**) stops the music.
 
 **Your music**
 - **Home**, **Your Library**, playlist, album and artist pages.
 - **Search** for songs, artists, albums and playlists, with recent searches.
+- **Your profile** with your picture, followers, top songs and artists this month, songs you've played lately and your public playlists.
 - **Now Playing** with the queue, seeking and repeat for the whole list.
 - **Lyrics** in time with the song. Choose a line to jump there. Off by default.
 - **Canvas:** the short looping video some songs have, in the cover's place. Off by default.
@@ -44,6 +45,7 @@
 
 **Easy to use**
 - Everything works with the controller. No PSN.
+- **Updates** from inside Spot5. Choose **Off**, **Ask first** or **Automatic** in **Settings › About › Updates**. Spot5 checks the developer's signature before it installs an update. The update goes in after you close Spot5.
 - [Sign in](#signing-in) once, from the Spotify app on your phone or with a code. Spot5 remembers you.
 - Spot5 also shows up as a speaker in Spotify on your phone, tablet or computer.
 - Streams at 96, 160 or 320 kbps (up to 160 kbps on free accounts), and **lossless FLAC** on Premium Platinum accounts - a small LOSSLESS chip marks the songs that play lossless.
@@ -166,6 +168,7 @@ Spot5 grows in small releases.
 - ✅ **v1.1.0** — faster artwork, names in more languages, button hints.
 - ✅ **v1.2.0** — Background play with the Control Center card, sign-in with a code, Search, Lyrics, Canvas, song menu, repeat.
 - ✅ **v1.2.1** — Fixed issue with playback for newer Premium accounts, 1440p startup fallback, Spotify display-name & PS5 console-name detection, Punjabi/Gujarati script fonts, session and log hardening.
+- ✅ **v1.3.0** — Updates from inside Spot5, your profile, a new look and launch screen, and more controls in the Control Center menu.
 
 ## Releases and branches
 

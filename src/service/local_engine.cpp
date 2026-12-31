@@ -185,6 +185,8 @@ void LocalEngine::pump(int wait_ms)
     if (!loop_.knows(state)) // before anything is trimmed
     {
         shuffle_ = false; // a phone's list, in its own order
+        if (handler_->contextUri() != rest_context_)
+            rest_.clear(); // what was to come belongs to the list before
         int index = 0;
         std::vector<std::string> uris = queue(index);
         std::erase(uris, "");

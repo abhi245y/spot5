@@ -27,8 +27,21 @@ class SleepTimer
     {
         return choice_ > 0 ? static_cast<int>(std::max<std::int64_t>(0, end_us_ - now_us + 999999) / 1000000) : 0;
     }
-    // The user picked another song: "End of song" is that one's.
-    void skipped() { track_.clear(); }
+    // The user picked another song: "End of song" is that one's. It can take a while to come.
+    void skipped(std::int64_t now_us)
+    {
+        leaving_ = seen_;
+        leaving_ms_ = seen_ms_;
+        leave_until_us_ = now_us + 15000000;
+        track_.clear();
+    }
+    // The user moved inside the song.
+    void sought(std::int64_t now_us)
+    {
+        leaving_.clear();
+        leave_until_us_ = now_us + 1000000;
+        track_.clear();
+    }
 
     // How loud the music is to be now, and whether to pause it (once; the timer is then off).
     struct Step
@@ -40,13 +53,21 @@ class SleepTimer
     {
         std::int64_t left = kFadeMs;
         bool done = false;
+        const bool back = track == seen_ && position_ms < seen_ms_; // it began again
+        seen_ = track;
+        seen_ms_ = position_ms;
+        if (choice_ < 0 && now_us < leave_until_us_)
+        {
+            if (leaving_.empty() || (track == leaving_ && position_ms >= leaving_ms_))
+                return {}; // still the old song, or the old place
+            leave_until_us_ = 0;
+        }
         if (choice_ > 0)
             done = (left = (end_us_ - now_us) / 1000) <= 0;
         else if (choice_ < 0 && !track.empty() && duration_ms > 0)
         {
-            // The next song came by itself (its clock can start before its name does). One changed
-            // to long before the end was picked by hand.
-            done = !track_.empty() && last_left_ < 10000 && (track != track_ || position_ms < 1000);
+            // The next song came by itself (its clock can start before its name does).
+            done = !track_.empty() && last_left_ < 10000 && (track != track_ || back);
             if (!done)
             {
                 // A little early: the sound may end before the length Spotify gave.
@@ -70,6 +91,9 @@ class SleepTimer
   private:
     int choice_ = 0;
     std::int64_t end_us_ = 0, last_left_ = 0;
+    std::string seen_, leaving_;
+    std::uint32_t seen_ms_ = 0, leaving_ms_ = 0;
+    std::int64_t leave_until_us_ = 0; // a skip or seek is under way until then
     std::string track_; // "End of song": the one it is waiting for
 };
 

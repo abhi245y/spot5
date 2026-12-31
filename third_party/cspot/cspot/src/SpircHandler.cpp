@@ -388,8 +388,9 @@ void SpircHandler::setPause(bool isPaused) {
 
     playbackState->setPlaybackState(PlaybackState::State::Playing);
   }
-  notify();
+  // spot5: the event first; notify() waits while the connection is lost
   sendEvent(EventType::PLAY_PAUSE, isPaused);
+  notify();
   // spot5: Play after playback stopped on failures tries again
   if (!isPaused && trackQueue->resumeHalted()) {
     playbackState->updatePositionMs(0);

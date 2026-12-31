@@ -118,6 +118,11 @@ std::string mark_path(const Places &places)
     return places.app + "/" + kPendingMark;
 }
 
+bool write_mark(const Places &places, char state)
+{
+    return write_text(mark_path(places), std::string(1, state) + "\n");
+}
+
 void remove_mark(const Places &places)
 {
     if (unlink(mark_path(places).c_str()) == 0)
@@ -369,7 +374,7 @@ std::string stage(const Places &places, const Manifest &manifest, const std::fun
             synced = sync_folder(staged + "/" + folder) && synced;
         const Journal journal{Journal::State::staged, manifest.version, installed};
         // The mark last: it says there is something to finish.
-        if (!synced || !write_journal(places, "staged", journal) || !write_text(mark_path(places), "1\n"))
+        if (!synced || !write_journal(places, "staged", journal) || !write_mark(places, kMarkStaged))
             why = "cannot write";
     }
     if (why.empty())
@@ -395,7 +400,7 @@ std::string install(const Places &places)
     }
     if (journal.state != Journal::State::restoring)
     {
-        if (!write_text(mark_path(places), "1\n") || !write_journal(places, "swapping", journal))
+        if (!write_mark(places, kMarkSwapping) || !write_journal(places, "swapping", journal))
             return kNotReplaced;
         if (move_in(places) && write_journal(places, "done", journal))
         {
@@ -406,10 +411,16 @@ std::string install(const Places &places)
         }
         std::printf("[UPDATE] the swap to %s failed (%d)\n", journal.version.c_str(), errno);
         if (!write_journal(places, "restoring", journal))
+        {
+            write_mark(places, kMarkStaged); // Spot5 may open, and try again from there
             return "The update stopped half way. Open Spot5 again to finish it.";
+        }
     }
     if (!move_back(places))
+    {
+        write_mark(places, kMarkStaged);
         return "Spot5 could not be put back. Install it again by hand.";
+    }
     remove_mark(places);
     remove_tree(places.work);
     return kNotReplaced;
@@ -432,6 +443,8 @@ std::string recover(const Places &places)
         drop(places);
         return {};
     case Journal::State::done:
+        if (exists(mark_path(places))) // cut before the console's own copies were made
+            refresh_registered(places);
         remove_mark(places);
         return {};
     case Journal::State::damaged:

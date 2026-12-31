@@ -54,6 +54,8 @@ with zipfile.ZipFile(path) as z:
     for i in z.infolist():
         n = i.filename
         part = n.rstrip("/").split("/")
+        if len(n.encode()) > 512 or any(len(p.encode()) > 200 for p in part):
+            sys.exit(f"sign-release: the name {n} is too long")
         if (part[0] != "PPSA99061" or any(p in ("", ".", "..") for p in part) or "\\" in n or n in names
                 or len(part) > 17):
             sys.exit(f"sign-release: bad entry {n}")

@@ -148,6 +148,32 @@ void Updater::start(std::string version)
     pthread_attr_destroy(&attr);
 }
 
+bool Updater::must_close()
+{
+    const std::string mark = app::read_file(std::string(app::paths::kDataDir) + "/" + update::kPendingMark);
+    if (mark.empty() || mark[0] != update::kMarkSwapping)
+        return false;
+    json reply;
+    std::string error;
+    // Any build's core will do: one that is putting it in now, or one that will.
+    if (!ask({{"cmd", "status"}}, reply))
+    {
+        bool answered = false;
+        if (send_payload(kCore, error))
+            for (int attempt = 0; attempt < 50 && !answered; ++attempt) // about 10 s
+            {
+                hui::sys::sleep_us(200000);
+                answered = ask({{"cmd", "status"}}, reply);
+            }
+        if (!answered) // no loader, say: a mixed Spot5 is better than one that never opens
+        {
+            hui::sys::log("[APP] an update is half in, and no core to finish it: %s", error.c_str());
+            return false;
+        }
+    }
+    return text_of(reply, "state") == "ready";
+}
+
 void Updater::set(int mode)
 {
     std::scoped_lock guard(lock_);
@@ -354,7 +380,10 @@ void Updater::run()
             else if (command == Command::download_update)
                 download();
             else if (command == Command::cancel_update && following_)
+            {
+                downloaded = status().version; // Automatic does not begin again by itself
                 ask({{"cmd", "cancel"}}, reply);
+            }
         }
         if (ready && ready_at == 0)
             ready_at = now;

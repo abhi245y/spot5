@@ -179,7 +179,8 @@ void card_commands()
         assert(service::parse_card_command(good, command));
     assert(service::parse_card_command("sleep -1", command) && command.name == "sleep" && command.value == -1);
     assert(service::parse_card_command("jump " + id, command) && command.id == id);
-    assert(("jump " + id).size() <= 31);
+    assert(service::parse_card_command("jump " + id + " 2", command) && command.id == id && command.value == 2);
+    assert(("jump " + id + " 2").size() <= 31);
     for (const char *bad : {"", "stop", "play 1", "seek", "seek -1", "seek 1x", "volume 11", "volume -1", "shuffle 2",
                             "repeat", "quality 4", "quality -1", "sleep 1", "sleep 75", "sleep -15", "jump",
                             "jump short", "jump spotify:track:aaaaaaaa", "seek 99999999999999999999"})
@@ -216,8 +217,18 @@ void sleep_timer()
     // Skipped from the card in the last seconds: not the end.
     timer.set(-1, 0);
     timer.step(0, "a", 195000, 200000);
-    timer.skipped();
-    assert(!timer.step(0, "b", 0, 100000).pause && timer.choice() == -1);
+    timer.skipped(0);
+    assert(!timer.step(0, "a", 195100, 200000).pause); // the old one still sounds
+    assert(!timer.step(kSecond, "b", 0, 100000).pause && timer.choice() == -1);
+    // Sought back to the start in the last seconds, and heard to its end then.
+    timer.set(-1, 0);
+    timer.step(20 * kSecond, "a", 195000, 200000);
+    timer.sought(20 * kSecond);
+    assert(!timer.step(20 * kSecond, "a", 195100, 200000).pause && !timer.step(20 * kSecond, "a", 0, 200000).pause);
+    assert(!timer.step(22 * kSecond, "a", 2000, 200000).pause && timer.step(23 * kSecond, "a", 199900, 200000).pause);
+    // A song shorter than the last seconds: its start is not its end.
+    timer.set(-1, 0);
+    assert(!timer.step(30 * kSecond, "c", 0, 8000).pause && !timer.step(30 * kSecond, "c", 20, 8000).pause);
     // Nothing loaded: waits.
     assert(!timer.step(0, "", 0, 0).pause);
     timer.set(0, 0);
@@ -233,6 +244,9 @@ void shuffle_off()
     left = {"d", "b", "d", "a"}; // with a repeat behind it: a further round
     service::restore_order(left, list);
     assert((left == std::vector<std::string>{"a", "b", "d", "d"}));
+    left = {"d", "a", "c", "e"}; // "a" is there twice, and was heard once
+    service::restore_order(left, {"a", "b", "c", "d", "a", "e"});
+    assert((left == std::vector<std::string>{"c", "d", "a", "e"}));
     left = {"a", "x", "a"};
     service::restore_order(left, {"a", "x", "a"});
     assert((left == std::vector<std::string>{"a", "x", "a"}));

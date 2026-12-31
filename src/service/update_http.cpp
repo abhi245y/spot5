@@ -24,10 +24,15 @@ namespace
 class Stream
 {
   public:
-    void open(const std::string &host) { socket_.open(host, 443); }
+    void open(const std::string &host)
+    {
+        limit();
+        socket_.open(host, 443);
+    }
 
     bool send(const std::string &text)
     {
+        limit();
         for (std::size_t sent = 0; sent < text.size();)
         {
             const int now = static_cast<int>(socket_.write(
@@ -81,6 +86,7 @@ class Stream
     bool fill()
     {
         // A read that only times out must not spin for ever.
+        limit();
         const std::int64_t until = hui::sys::monotonic_us() + 30 * 1000000LL;
         char bytes[16384];
         while (hui::sys::monotonic_us() < until)
@@ -102,6 +108,9 @@ class Stream
         }
         return false;
     }
+
+    // Each step gets half a minute; the socket has no limit of its own.
+    void limit() { socket_.deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30); }
 
     bell::TLSSocket socket_;
     std::string buffer_;

@@ -184,7 +184,7 @@ const whole = ["progress", "shuffle", "previous", "play", "next", "repeat", "vol
   // Not running, before and after the first answer.
   dock();
   assert.equal(api.kind(), "off");
-  assert.ok(card().text.includes("Spot5 isn't running. Open Spot5 to play music."));
+  assert.ok(card().text.includes("Open Spot5 to play music."));
   assert.deepEqual(Object.keys(card().tap), ["note"]);
   assert.equal(dock().additionalAccessibilityLabel, "Not running");
   settle();
@@ -302,7 +302,7 @@ const whole = ["progress", "shuffle", "previous", "play", "next", "repeat", "vol
   assert.equal(w.focused, "spot5-volume");
   show({ ...playing, track: "", title: "" });
   c = card();
-  assert.ok(c.text.includes("Nothing playing. Choose music in Spot5."));
+  assert.ok(c.text.includes("Nothing playing. Pick a song in Spot5."));
   assert.deepEqual(Object.keys(c.tap), ["note", "stop"]);
   settle();
   assert.equal(w.focused, "spot5-note");
@@ -386,7 +386,7 @@ const whole = ["progress", "shuffle", "previous", "play", "next", "repeat", "vol
   show(playing, { ...upNext, from: "", songs: [] });
   settle();
   c = card();
-  assert.ok(c.text.includes("Up next") && c.text.includes("Nothing else in the queue"));
+  assert.ok(c.text.includes("Up next") && c.text.includes("No more songs queued"));
   assert.equal(w.focused, "spot5-play", "the focus does not stay on a row that went");
   assert.equal(c.tap.quality.focusCustomSettings.upCandidate, "spot5-play");
   // A title that is not there yet, and a broken second line.

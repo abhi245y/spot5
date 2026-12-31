@@ -55,7 +55,7 @@ constexpr float kBarPitch = 14.0f;
 constexpr float kWaveY = 836.0f; // the waveform's middle
 constexpr float kWaveH = 92.0f;  // its loudest bar
 constexpr float kStatusY = 944.0f;
-constexpr float kHandOver = 0.52f; // seconds "ready" stays before the hand-over
+constexpr float kHandOver = 0.42f; // seconds "ready" stays before the hand-over
 
 // ---- what moves on its own or when a button is pressed ----
 constexpr int kRipples = 6;
@@ -101,17 +101,17 @@ const char *step_name(Step step)
     switch (step)
     {
     case Step::certificates:
-        return "Checking certificates";
+        return "Checking security";
     case Step::login:
-        return "Reading your saved login";
+        return "Loading your sign-in details";
     case Step::connect:
         return "Connecting to Spotify";
     case Step::start:
         return "Getting ready to play";
     case Step::home:
-        return "Loading your Home";
+        return "Loading Home";
     case Step::artwork:
-        return "Fetching artwork";
+        return "Loading artwork";
     case Step::done:
         return "Ready";
     }
@@ -167,7 +167,8 @@ class Launch final : public Screen
         {
             step_ = step;
             step_age_ = 0.0f;
-            ripple(); // a step done
+            if (tap_.value < 0.02f) // the answer to a button stands alone
+                ripple(); // a step done
         }
         // Its words stay long enough to be read: a quick step may get none.
         said_age_ += dt;
@@ -239,7 +240,7 @@ class Launch final : public Screen
         quiet_.target = failed ? 0.0f : 1.0f;
         quiet_.update(dt, 7.0f);
         flash_.update(dt, 2.6f);
-        tap_.update(dt, 9.0f);
+        tap_.update(dt, 6.0f);
         deny_.update(dt, 9.0f);
         stage_fade_.update(dt);
     }
@@ -286,6 +287,7 @@ class Launch final : public Screen
 
     void collect_covers(const Model &model, float dt)
     {
+        covers_.fill(0); // another account's must not come back
         int n = 0;
         if (model.home && context_.art)
             for (const Shelf &shelf : model.home->shelves)
@@ -299,8 +301,7 @@ class Launch final : public Screen
                     covers_[at] = context_.art(card.image).texture; // every frame: it may be let go of
                 }
         for (std::size_t i = 0; i < covers_.size(); ++i)
-            if (covers_[i])
-                orbit_[i] = std::min(1.0f, orbit_[i] + dt / 0.7f);
+            orbit_[i] = covers_[i] ? std::min(1.0f, orbit_[i] + dt / 0.7f) : 0.0f;
     }
 
     // Specks rising through the light, faster for a moment after every ripple.
@@ -370,7 +371,7 @@ class Launch final : public Screen
             const float e = tween::cubic_out(p);
             list.ring(r.cx(), r.cy(), 120.0f + 330.0f * e, 3.0f - 2.0f * p, kGreen.with_alpha((0.28f + 0.6f * tap_.value) * (1.0f - p) * (1.0f - p)));
         }
-        list.glow(r.inset(60), 60, 130, kGreen.with_alpha(0.16f + 0.10f * ui::breathe(clock_, 3.0f) + 0.3f * flash_.value));
+        list.glow(r.inset(60), 60, 130, kGreen.with_alpha(0.16f + 0.10f * ui::breathe(clock_, 3.0f) + 0.3f * flash_.value + 0.35f * tap_.value));
         for (int i = 2; i >= 0; --i)
         {
             const float p = tween::clamp01((t - 0.1f - 0.16f * static_cast<float>(2 - i)) / 0.55f);

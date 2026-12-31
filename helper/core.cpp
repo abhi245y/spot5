@@ -404,6 +404,10 @@ class Core
         }
         if (!engine_)
             return false;
+        if (name == "seek")
+            sleep_.sought(hui::sys::monotonic_us());
+        else if (name == "play" || name == "jump" || name == "next" || name == "previous")
+            sleep_.skipped(hui::sys::monotonic_us());
         if (name == "play")
         {
             service::PlayList list;
@@ -453,14 +457,14 @@ class Core
             engine_->set_paused(name == "pause");
         else if (name == "next" || name == "previous")
         {
-            sleep_.skipped();
+            sleep_.skipped(hui::sys::monotonic_us());
             name == "next" ? engine_->next() : engine_->previous();
         }
         else if (name == "jump")
-            jump_to(command.id);
+            jump_to(command.id, command.value);
         else if (name == "seek")
         {
-            sleep_.skipped(); // back to the start is not the end of the song
+            sleep_.sought(hui::sys::monotonic_us()); // back to the start is not the end of the song
             engine_->seek(static_cast<std::uint32_t>(value));
         }
         else if (name == "volume")
@@ -484,15 +488,16 @@ class Core
         }
     }
 
-    // The first time the song comes after the playing one; by id, as the queue may have moved.
-    void jump_to(const std::string &id)
+    // The song after the playing one, with `skip` of the same before it; by id, as the queue may
+    // have moved.
+    void jump_to(const std::string &id, int skip)
     {
         int index = -1;
         const std::vector<std::string> queue = engine_->queue(index);
         for (std::size_t at = static_cast<std::size_t>(index + 1); at < queue.size(); ++at)
-            if (queue[at].ends_with(":" + id))
+            if (queue[at].ends_with(":" + id) && skip-- == 0)
             {
-                sleep_.skipped();
+                sleep_.skipped(hui::sys::monotonic_us());
                 engine_->jump(static_cast<int>(at));
                 return;
             }

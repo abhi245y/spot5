@@ -201,7 +201,7 @@ struct File
 
 std::string zip_of(const std::vector<File> &files)
 {
-    const auto put = [](std::string &out, std::uint32_t value, int bytes) {
+    const auto put = [](std::string &out, std::uint64_t value, int bytes) {
         for (int i = 0; i < bytes; ++i)
             out.push_back(static_cast<char>(value >> (8 * i)));
     };

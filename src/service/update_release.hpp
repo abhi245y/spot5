@@ -25,7 +25,9 @@ constexpr const char *kSignature = "update.sig";
 // link that carries the music. One command, one reply, close (core::frame).
 constexpr int kPort = 7867;
 // In the app folder while an update waits to go in: the app then wakes the core.
+// In the app folder while an update waits or is being put in; its first character says which.
 constexpr const char *kPendingMark = "update-pending";
+constexpr char kMarkStaged = '1', kMarkSwapping = '2'; // 2: old and new files side by side
 
 // "1.3.0". >0 when a is newer than b, 0 the same or either not a version, <0 older.
 int version_cmp(std::string_view a, std::string_view b);

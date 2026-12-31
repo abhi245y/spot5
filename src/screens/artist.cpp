@@ -145,8 +145,10 @@ class ArtistScreen final : public Screen
         if (!page)
             return;
         gfx::DrawList &list = frame.scene;
+        list.push_still();
         list.push_transform(1.0f, 0, 0, 0, -scroll_.value);
         draw_banner(list, *page);
+        list.pop_transform();
         list.pop_transform();
         list.push_fade(kNoTop, kNoTop, kFootFrom, kFootTo);
         list.push_transform(1.0f, 0, 0, 0, -scroll_.value);

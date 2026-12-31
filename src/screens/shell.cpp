@@ -553,7 +553,7 @@ void Shell::compose(gfx::Renderer &renderer, const Model &model)
         const float out = 1.0f - tween::smoothstep(t * 2.6f);
         const float in = tween::smoothstep((t - 0.16f) / 0.46f);
         record(old, previous_, model, out, 0.0f, 0.0f, 1.0f + 0.05f * tween::cubic_in(t * 2.0f));
-        record(now, current_, model, in, 0.0f, 60.0f * (1.0f - tween::glide((t - 0.2f) / 0.8f)), 1.0f);
+        record(now, current_, model, in, 0.0f, 0.0f, 1.0f); // its shelves rise by themselves
         const float e = tween::glide((t - 0.04f) / 0.9f);
         const gfx::Rect &a = kLaunchMark, &b = kNavMark;
         draw_logo(flight_list_, context_, {tween::lerp(a.x, b.x, e), tween::lerp(a.y, b.y, e), tween::lerp(a.w, b.w, e), tween::lerp(a.h, b.h, e)});
@@ -586,10 +586,9 @@ void Shell::compose(gfx::Renderer &renderer, const Model &model)
             draw_flight(model, t);
         }
         // The old words are gone before the new ones can be read.
-        // Tabs overlap a little, or the change blinks; a cover on its way back needs room to land.
         const bool tabs = is_tab(previous_) && is_tab(current_);
-        const float out = 1.0f - tween::smoothstep(t * (tabs ? 3.4f : 4.0f));
-        const float in = tween::smoothstep((t - (tabs ? 0.1f : flight_ && !deeper_ ? 0.28f : 0.13f)) / 0.38f);
+        const float out = 1.0f - tween::smoothstep(t * 4.2f);
+        const float in = tween::smoothstep((t - 0.13f) / 0.38f);
         const float way = calm ? 0.0f : deeper_ ? 1.0f : -1.0f;
         const float left = 1.0f - tween::glide(t); // of the way
         if (tabs)

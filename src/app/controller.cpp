@@ -1092,7 +1092,9 @@ void Controller::handle_request(const screens::Request &request)
         const std::string user = status().username;
         if (user.empty())
             break;
-        if (!profile_fetching_ && (profile_page_ms_ == 0 || now_ms() - profile_page_ms_ > kRetryGapMs))
+        // The page offers another try when nothing came.
+        const std::int64_t gap = profile_.top_songs.empty() && profile_.top_artists.empty() ? 15 * 1000 : kRetryGapMs;
+        if (!profile_fetching_ && (profile_page_ms_ == 0 || now_ms() - profile_page_ms_ > gap))
         {
             profile_fetching_ = true;
             profile_page_ms_ = now_ms();

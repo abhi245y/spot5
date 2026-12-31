@@ -244,10 +244,12 @@
     send("sleep " + v);
     emit();
   }
-  function jump(id) {
+  function jump(i) { // the same song can be there twice
+    var songs = model.queue.songs, id = songs[i].id;
+    var before = songs.slice(0, i).filter(function (s) { return s.id === id; }).length;
     dropSeek();
     change({ position: 0, paused: false });
-    send("jump " + id);
+    send("jump " + id + (before ? " " + before : ""));
     emit();
   }
   function press(id) {
@@ -433,10 +435,10 @@
       rows.push(V({ key: "from", height: 36, marginHorizontal: 32, justifyContent: "center" },
         T(queue.from ? "Up next \u00b7 " + queue.from : "Up next", 24, { color: DIM })));
       queue.songs.forEach(function (song, i) {
-        rows.push(tap("song" + i, "Play " + (song.title || "next song"), inset, mix(left, { onPress: function () { jump(song.id); } }),
+        rows.push(tap("song" + i, "Play " + (song.title || "next song"), inset, mix(left, { onPress: function () { jump(i); } }),
           T(song.title || "\u2026", 24), T(song.artist, 21, { color: DIM })));
       });
-      if (!queue.songs.length) rows.push(V(mix({ key: "none" }, inset), T("Nothing else in the queue", 24, { color: DIM })));
+      if (!queue.songs.length) rows.push(V(mix({ key: "none" }, inset), T("No more songs queued", 24, { color: DIM })));
     }
     var value = function (id, label, shown, by) {
       var i = ids.indexOf(id);
@@ -461,9 +463,9 @@
   }
 
   var SAYS = {
-    off: "Spot5 isn't running. Open Spot5 to play music.",
+    off: "Open Spot5 to play music.",
     out: "Signed out. Open Spot5 to sign in.",
-    idle: "Nothing playing. Choose music in Spot5."
+    idle: "Nothing playing. Pick a song in Spot5."
   };
   function messageView(view) {
     return [tap("note", SAYS[view], mix(ROW, { height: 150, marginTop: 28, marginHorizontal: 20, paddingHorizontal: 12 }), null,

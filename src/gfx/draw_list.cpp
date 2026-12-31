@@ -329,6 +329,12 @@ void DrawList::push_transform(float scale, float origin_x, float origin_y, float
     transform_ = next;
 }
 
+void DrawList::push_still()
+{
+    transforms_.push_back(transform_);
+    transform_ = {};
+}
+
 void DrawList::pop_transform()
 {
     if (!transforms_.empty())

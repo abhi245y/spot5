@@ -157,12 +157,11 @@ void init_playplay()
 
 // Ends the app the way the system expects: stop drawing, then ask it to close
 // the title (exit() would end in the crash reporter).
-[[noreturn]] void quit(ps5::Display &display, bool stop_music = true)
+[[noreturn]] void quit(ps5::Display &display)
 {
     sys::log("[APP] quit requested");
     display.close();
-    if (stop_music)
-        service::CoreEngine::stop_running(); // "The music stops and the app closes"
+    service::CoreEngine::stop_running(); // "The music stops and the app closes"
     sys::quit();
 }
 
@@ -500,6 +499,11 @@ class CardArt
 void App::run()
 {
     sys::log("[APP] start");
+    if (service::Updater::must_close())
+    {
+        sys::log("[APP] an update is being put in: closing");
+        sys::quit();
+    }
     bell::setDefaultLogger();
 
     const std::string detected_name = console_system_name();
@@ -700,14 +704,17 @@ void App::run()
         shell.update(model, input, dt, feedback, commands);
         for (screens::Command command : commands)
         {
-            if (command == screens::Command::quit)
+            // An update is put in by the core once the app is gone.
+            if (command == screens::Command::quit ||
+                (command == screens::Command::install_update && model.update.state == screens::Update::State::ready))
+            {
+                if (save_at != 0 || context.settings_changed)
+                    save_settings(settings);
                 quit(display);
+            }
             if (command == screens::Command::check_update || command == screens::Command::download_update ||
                 command == screens::Command::cancel_update)
                 updater.send(command);
-            // The core puts it in once the app is gone, and the music may go on meanwhile.
-            if (command == screens::Command::install_update && model.update.state == screens::Update::State::ready)
-                quit(display, false);
             if (command == screens::Command::clear_cache)
             {
                 card_art.clear();

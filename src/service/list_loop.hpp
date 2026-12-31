@@ -17,13 +17,22 @@ namespace service
 {
 
 // Shuffle turned off: `left` goes back into the order of `list`. A song that is there more
-// often than in the list (repeat) comes again in a further round; one that is not in it, last.
+// often than in the list (repeat) comes again in a further round, one that is there less often
+// was heard already at its first places; one that is not in it, last.
 inline void restore_order(std::vector<std::string> &left, const std::vector<std::string> &list)
 {
     std::map<std::string, std::vector<std::size_t>> places;
     for (std::size_t i = 0; i < list.size(); ++i)
         places[list[i]].push_back(i);
-    std::map<std::string, std::size_t> seen;
+    std::map<std::string, std::size_t> seen; // where the next copy goes, counted over the rounds
+    for (const std::string &uri : left)
+        ++seen[uri];
+    for (auto &[uri, count] : seen)
+        if (const auto found = places.find(uri); found != places.end())
+        {
+            const std::size_t times = found->second.size();
+            count = (count + times - 1) / times * times - count;
+        }
     std::vector<std::pair<std::size_t, std::string>> ranked;
     for (std::string &uri : left)
     {

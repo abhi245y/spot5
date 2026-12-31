@@ -281,7 +281,7 @@ class Playlist final : public Screen
             step = 1;
         else if (input.nav == Direction::up)
             step = -1;
-        if (step == 0)
+        if (step == 0 || (rows == 0 && step > 0)) // its songs are still on their way
             return;
         if (row_ + step < 0)
         {

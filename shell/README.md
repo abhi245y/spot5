@@ -81,7 +81,7 @@ The script asks with `console.log("[spot5] pull")`; before that call returns, th
 
 The script sends `console.log("[spot5] do <command>")`, at most 31 characters: `play`, `pause`, `next`,
 `previous`, `seek <ms>`, `volume <0-10>`, `shuffle <0|1>`, `repeat <0|1>`, `quality <0-3>`,
-`sleep <0|15|30|45|60|-1>`, `jump <id>`, `quit` (stop the music and end the core).
+`sleep <0|15|30|45|60|-1>`, `jump <id> [n]` (n songs with the same id come before it in the list), `quit` (stop the music and end the core).
 
 Shuffle moves only the songs after the playing one (and not one that is decoded already); turned off,
 what is left goes back into the list's order. A new list starts unshuffled.
