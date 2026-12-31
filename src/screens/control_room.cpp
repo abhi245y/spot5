@@ -1274,7 +1274,11 @@ class ControlRoom final : public Screen
 
     void draw_focus(gfx::DrawList &list) const
     {
-        list.push_opacity(tween::stagger(age_, 1, 0.04f, 0.3f));
+        // Never around a row that is not there yet: it comes with its text.
+        const float row = column_ == Column::rows
+                              ? tween::stagger(content_age_, (hero_height(category_) > 0.0f ? 1 : 0) + row_[category_], 0.012f, 0.24f)
+                              : 1.0f;
+        list.push_opacity(tween::stagger(age_, 1, 0.04f, 0.3f) * row);
         ring_.each([&](Rect r, float corner, float alpha) {
             r.x += ui::shake(refuse_.value, clock_, 9.0f, 9.0f);
             list.shadow({r.x, r.y + 12, r.w, r.h}, corner, 26, Color::rgb(0x000000, 0.35f * alpha));

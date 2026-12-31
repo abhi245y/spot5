@@ -276,6 +276,10 @@ void settings_of_a_wrong_type()
         std::remove((here + "/cspot-creds.json").c_str());
         app::restore_copies(kept, here); // the folder is not a fresh one
         assert(app::read_file(here + "/cspot-creds.json").empty());
+        app::write_file(kept + "/restoring", "1"); // the power went before the login was back
+        app::restore_copies(kept, here);
+        assert(app::read_file(here + "/cspot-creds.json") == "login" && app::read_file(kept + "/restoring").empty());
+        std::remove((here + "/cspot-creds.json").c_str());
         app::keep_copies(here, kept);
         std::remove((here + "/settings.json").c_str());
         app::restore_copies(kept, here);

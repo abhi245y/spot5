@@ -150,6 +150,14 @@ std::size_t named(std::string_view s, std::size_t &value)
         {"Episode name: ", "\n"},    {"Connect running as \"", "\"\n"},  {"reconnecting as \"", "\", background"},
         {"pairing: \"", "\" served"}, {"advertising \"", "\" on "},       {"spotify:user:", nullptr},
     };
+    constexpr std::string_view kNotice = "[APP] notice: "; // a title in quotes, in a sentence worth keeping
+    if (starts(s, kNotice))
+    {
+        const std::string_view line = s.substr(0, s.find('\n'));
+        const std::size_t first = line.find('"'), last = line.rfind('"');
+        value = first != last ? last - first - 1 : 0;
+        return value > 0 ? first + 1 : 0;
+    }
     for (const auto &line : kLines)
     {
         const std::size_t at = std::strlen(line.before);

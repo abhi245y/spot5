@@ -25,19 +25,10 @@ std::string read_file(const std::string &path)
     return text.str();
 }
 
-bool write_file(const std::string &path, const std::string &contents)
-{
-    std::ofstream file(path, std::ios::binary | std::ios::trunc);
-    file << contents;
-    file.close();
-    if (path == paths::kCredentials || path == paths::kSearches)
-        keep_copies();
-    return static_cast<bool>(file);
-}
-
 namespace
 {
 constexpr const char *kKept[] = {"/cspot-creds.json", "/settings.json", "/searches.json", "/config.json"};
+constexpr const char *kRestoring = "/restoring"; // among the copies: they are not all back yet
 
 // Written beside and renamed over: a cut never leaves half a login.
 bool copy_over(const std::string &path, const std::string &contents)
@@ -48,6 +39,20 @@ bool copy_over(const std::string &path, const std::string &contents)
     return file && std::rename((path + ".tmp").c_str(), path.c_str()) == 0;
 }
 } // namespace
+
+bool write_file(const std::string &path, const std::string &contents)
+{
+    if (path == paths::kCredentials || path == paths::kSearches)
+    {
+        if (!copy_over(path, contents))
+            return false;
+        keep_copies();
+        return true;
+    }
+    std::ofstream file(path, std::ios::binary | std::ios::trunc);
+    file << contents;
+    return static_cast<bool>(file);
+}
 
 void keep_copies(const std::string &from, const std::string &to)
 {
@@ -66,11 +71,17 @@ void keep_copies(const std::string &from, const std::string &to)
 
 void restore_copies(const std::string &from, const std::string &to)
 {
-    if (!read_file(to + kKept[0]).empty() || !read_file(to + kKept[1]).empty())
+    const bool fresh = read_file(to + kKept[0]).empty() && read_file(to + kKept[1]).empty();
+    if (!fresh && read_file(from + kRestoring).empty())
         return;
+    bool begun = false;
     for (const std::string name : kKept)
         if (const std::string kept = read_file(from + name); !kept.empty() && read_file(to + name).empty())
+        {
+            begun = begun || copy_over(from + kRestoring, "1");
             std::printf("[APP] %s %s\n", copy_over(to + name, kept) ? "put back" : "could not put back", name.c_str() + 1);
+        }
+    std::remove((from + kRestoring).c_str());
 }
 
 bool load_config(Config &config, std::string &error)

@@ -307,9 +307,11 @@ std::string plain_version(std::string text)
 }
 
 // The stores' notes about this copy, from the version before to the new one. Only a note that
-// says exactly the version before, in the form known here, is touched.
-void tell_stores(const Places &places, const Journal &journal)
+// says exactly the version before, in the form known here, is touched. False: one could not be
+// written.
+bool tell_stores(const Places &places, const Journal &journal)
 {
+    bool ok = true;
     const std::string tag = "v" + journal.version;
     const auto param = nlohmann::json::parse(read_small(places.app + "/sce_sys/param.json"), nullptr, false);
     const std::string content = text_of(param, "contentVersion");
@@ -324,24 +326,31 @@ void tell_stores(const Places &places, const Journal &journal)
         note["releaseTag"] = tag;
         if (journal.sha256.size() == 64)
             note["sha256"] = journal.sha256;
-        write_text(receipt, note.dump() + "\n");
-        std::printf("[UPDATE] ProsperoStore knows of %s\n", tag.c_str());
+        ok = write_text(receipt, note.dump() + "\n");
+        std::printf("[UPDATE] ProsperoStore %s of %s\n", ok ? "knows" : "could not be told", tag.c_str());
     }
 
-    // RecompStore: a note in the app folder, and one under the name it has for the app.
+    // RecompStore: a note in the app folder, and one under the name it has for the app: the one
+    // in the first note, or the title it moved it to. A cut can have left them different.
     const std::string marker = places.app + "/recompstore-install.json";
     note = nlohmann::ordered_json::parse(read_small(marker), nullptr, false);
-    const std::string app = text_of(note, "app");
-    if (plain_version(text_of(note, "version")) == journal.from)
+    const std::string version = plain_version(text_of(note, "version"));
+    if (version != journal.from && version != journal.version)
+        return ok;
+    if (version == journal.from)
     {
         note["version"] = tag;
-        write_text(marker, note.dump() + "\n");
+        ok = write_text(marker, note.dump() + "\n") && ok;
+    }
+    for (const std::string &app : {text_of(note, "app"), std::string("PPSA99061")})
+    {
         const std::string installed = places.recomp + "/installed/" + app + ".txt";
         if (!app.empty() && app.find('/') == std::string::npos && is_file(installed) &&
             plain_version(read_small(installed)) == journal.from)
-            write_text(installed, tag);
-        std::printf("[UPDATE] RecompStore knows of %s\n", tag.c_str());
+            ok = write_text(installed, tag) && ok;
     }
+    std::printf("[UPDATE] RecompStore %s of %s\n", ok ? "knows" : "could not be told", tag.c_str());
+    return ok;
 }
 
 const char *const kNotReplaced = "Spot5 could not be updated. Nothing was changed. Try again.";
@@ -457,8 +466,10 @@ namespace
 void finish(const Places &places, const Journal &journal)
 {
     refresh_registered(places);
-    tell_stores(places, journal);
+    const bool told = tell_stores(places, journal);
     remove_mark(places);
+    if (!told)
+        return; // the journal stays: the next start tries again
     unlink((places.work + "/journal").c_str());
     remove_tree(places.work);
 }

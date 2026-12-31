@@ -516,6 +516,18 @@ void stores()
     now = json::parse(read(marker));
     assert(now["version"] == "v1.3.0" && now["source"] == "github:abhi245y/spot5" && read(installed) == "v1.3.0");
 
+    // A cut between the two notes, and a store that moved its own to the title's name; then a
+    // note that cannot be written: tried again at the next start.
+    set_up();
+    write(marker, R"({"app":"gh-spot5","version":"v1.3.0"})");
+    write(installed, "v1.0.0");
+    write(p.recomp + "/installed/PPSA99061.txt", "1.2.1\n");
+    mkdir((p.recomp + "/installed/PPSA99061.txt.new").c_str(), 0777);
+    assert(update::install(p).empty() && there(p.work + "/journal") && !there(p.app + "/update-pending"));
+    rmdir((p.recomp + "/installed/PPSA99061.txt.new").c_str());
+    assert(update::recover(p).empty() && !there(p.work));
+    assert(read(p.recomp + "/installed/PPSA99061.txt") == "v1.3.0" && read(installed) == "v1.0.0");
+
     // A copy somewhere else, another version, a form not known here: left alone.
     for (const std::string &other : {receipt_of("01.002.001", "/mnt/usb0/homebrew").dump(),
                                      receipt_of("01.001.000", home).dump(), std::string("not json"), std::string("[1]")})

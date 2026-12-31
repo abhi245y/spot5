@@ -485,6 +485,7 @@ class Core
         else if (name == "sleep")
         {
             sleep_.set(value, hui::sys::monotonic_us());
+            seeks_ = engine_->now_playing().seeks; // those before do not count
             engine_->set_fade(1.0f);
         }
     }

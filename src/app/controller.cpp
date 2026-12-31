@@ -1152,7 +1152,10 @@ int Controller::row_now(int index, const std::string &uri)
 void Controller::set_recent_searches(std::vector<std::string> recent)
 {
     if (recent.empty())
+    {
         std::remove(paths::kSearches.c_str());
+        keep_copies();
+    }
     else if (!write_file(paths::kSearches, service::library::recents_to_json(recent)))
         hui::sys::log("[APP] note: could not save %s", paths::kSearches.c_str());
     std::scoped_lock guard(lock_);

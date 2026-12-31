@@ -42,6 +42,8 @@ void hiding()
     masked("signed in as user_31, not user_312", "signed in as <name>, not user_312");
     masked("the console living room is ab", "the console <name> is ab");
     masked("[APP] playing: Someone - Some Song\n[APP] next", "[APP] playing: <hidden>\n[APP] next");
+    masked("[APP] notice: Couldn't download \"A \"B\" C\". Try again.\nok", "[APP] notice: Couldn't download \"<hidden>\". Try again.\nok");
+    masked("[APP] notice: Try again.", "[APP] notice: Try again.");
     masked("Track name: Some Song", "Track name: <hidden>");
     masked("Spotify Connect running as \"Den \"x\" 5\"\nok", "Spotify Connect running as \"<hidden>\"\nok");
     masked("reconnecting as \"Den\", background play on", "reconnecting as \"<hidden>\", background play on");

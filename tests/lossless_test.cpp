@@ -164,7 +164,7 @@ void MercurySession::handlePacket(int) {
 uint64_t MercurySession::executeSubscription(RequestType,
                                              const std::string& uri,
                                              ResponseCallback callback,
-                                             ResponseCallback, DataParts&) {
+                                             ResponseCallback, DataParts&, bool) {
   std::vector<uint8_t> payload;
   {
     std::scoped_lock hookLock(gHookMutex);

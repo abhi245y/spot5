@@ -268,7 +268,9 @@ void Share::serve(int server, const Report &report, const std::string &code, int
                 continue;
             const int fd = wait[i].fd;
             bool head_only = false;
-            const std::string path = request(fd, head_only);
+            std::string path = request(fd, head_only);
+            if (turn != turn_ || now_ms() >= until) // ended while it was asking
+                path.clear();
             if (path == home || path == home + "/")
                 answer(fd, "200 OK", "Content-Type: text/html; charset=utf-8\r\n", page(report, code), head_only);
             else if (path == file)

@@ -365,19 +365,18 @@ std::shared_ptr<TrackPlayer> SpircHandler::getTrackPlayer() {
 }
 
 void SpircHandler::sendCmd(MessageType typ) {
-  // spot5: without a connection this would wait for the next one, and with it
-  // whoever pauses or quits. Hello brings the state then (subscribeToMercury).
-  if (!ctx->session->isConnected())
-    return;
   // Serialize current player state
   auto encodedFrame = playbackState->encodeCurrentFrame(typ);
 
   auto responseLambda = [=](MercurySession::Response& res) {
   };
   auto parts = MercurySession::DataParts({encodedFrame});
-  ctx->session->execute(MercurySession::RequestType::SEND,
-                        "hm://remote/user/" + ctx->config.username + "/",
-                        responseLambda, parts);
+  // spot5: not waiting for a lost connection, or whoever pauses or quits would
+  // wait too. Hello brings the state when it is back (subscribeToMercury).
+  ctx->session->executeSubscription(
+      MercurySession::RequestType::SEND,
+      "hm://remote/user/" + ctx->config.username + "/", responseLambda, nullptr,
+      parts, false);
 }
 void SpircHandler::setEventHandler(EventHandler handler) {
   this->eventHandler = handler;
