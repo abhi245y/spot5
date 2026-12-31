@@ -41,6 +41,7 @@
 
 #include "AccessKeyFetcher.h"
 #include "AdFetch.h"
+#include "AudioFilesFetcher.h"
 #include "BellLogger.h"
 #include "CDNAudioFile.h"
 #include "CSpotContext.h"
@@ -51,6 +52,7 @@
 #include "pplay/playplay_derive.h"
 #include "TrackQueue.h"
 #include "TrackReference.h"
+#include "Utils.h"
 #include "X509Bundle.h"
 #include "ConstantParameters.h"
 #include "pb_decode.h"
@@ -125,93 +127,6 @@ static std::pair<bool, std::string> mercuryGet(cspot::MercurySession& session,
 
 namespace probe {
 
-// A minimal protobuf wire reader: enough to walk the extended-metadata
-// reply without generating nanopb code for it.
-struct Wire {
-  const uint8_t* p;
-  size_t n;
-  size_t pos = 0;
-
-  Wire(const void* data, size_t size)
-      : p(static_cast<const uint8_t*>(data)), n(size) {}
-  Wire(const std::vector<uint8_t>& v) : p(v.data()), n(v.size()) {}
-
-  bool varint(uint64_t& out) {
-    uint64_t value = 0;
-    for (int shift = 0; pos < n && shift < 64; shift += 7) {
-      const uint8_t b = p[pos++];
-      value |= static_cast<uint64_t>(b & 0x7f) << shift;
-      if (!(b & 0x80)) {
-        out = value;
-        return true;
-      }
-    }
-    return false;
-  }
-
-  bool tag(uint32_t& field, uint32_t& type) {
-    uint64_t t = 0;
-    if (!varint(t))
-      return false;
-    field = static_cast<uint32_t>(t >> 3);
-    type = static_cast<uint32_t>(t & 7);
-    return true;
-  }
-
-  bool lengthDelimited(std::string_view& out) {
-    uint64_t len = 0;
-    if (!varint(len) || pos + len > n)
-      return false;
-    out = std::string_view(reinterpret_cast<const char*>(p + pos),
-                          static_cast<size_t>(len));
-    pos += static_cast<size_t>(len);
-    return true;
-  }
-
-  bool fixed32(uint32_t& out) {
-    if (pos + 4 > n)
-      return false;
-    out = static_cast<uint32_t>(p[pos]) |
-          (static_cast<uint32_t>(p[pos + 1]) << 8) |
-          (static_cast<uint32_t>(p[pos + 2]) << 16) |
-          (static_cast<uint32_t>(p[pos + 3]) << 24);
-    pos += 4;
-    return true;
-  }
-
-  bool fixedFloat(float& out) {
-    uint32_t bits = 0;
-    if (!fixed32(bits))
-      return false;
-    float f;
-    memcpy(&f, &bits, 4);
-    out = f;
-    return true;
-  }
-
-  // Skip one value of the given wire type (the tag was already read).
-  bool skip(uint32_t type) {
-    uint64_t v;
-    std::string_view s;
-    uint32_t f32;
-    switch (type) {
-      case 0:
-        return varint(v);
-      case 1:
-        if (pos + 8 > n)
-          return false;
-        pos += 8;
-        return true;
-      case 2:
-        return lengthDelimited(s);
-      case 5:
-        return fixed32(f32);
-      default:
-        return false;
-    }
-  }
-};
-
 inline const char* formatName(int format) {
   switch (format) {
     case 0:
@@ -249,16 +164,6 @@ inline const char* formatName(int format) {
   }
 }
 
-inline std::string hexOf(const std::string_view v) {
-  std::string hex;
-  for (char c : v) {
-    char pair[3];
-    std::snprintf(pair, sizeof(pair), "%02x", static_cast<unsigned char>(c));
-    hex += pair;
-  }
-  return hex;
-}
-
 }  // namespace probe
 
 int main(int argc, char** argv) {
@@ -270,6 +175,7 @@ int main(int argc, char** argv) {
   bool probe = false;
   bool adMode = false;
   bool audioFilesMode = false;
+  bool flacProof = false;
   int formatOverride = -1;
   std::string outPath;
   std::vector<std::string> positional;
@@ -284,6 +190,8 @@ int main(int argc, char** argv) {
       adMode = true;
     } else if (std::string(argv[i]) == "--audio-files") {
       audioFilesMode = true;
+    } else if (std::string(argv[i]) == "--flac-proof") {
+      flacProof = true;
     } else if (std::string(argv[i]) == "--out" && i + 1 < argc) {
       outPath = argv[++i];
     } else if (std::string(argv[i]) == "--format" && i + 1 < argc) {
@@ -401,246 +309,276 @@ int main(int argc, char** argv) {
         return 1;
       }
 
-      // BatchedEntityRequest { entity_request = 2 [ EntityRequest {
-      //   entity_uri = 1, query = 2 [ ExtensionQuery { extension_kind = 1 } ] } ] }
-      auto lp = [](int field, const std::string& payload) {
-        std::string out;
-        out.push_back(static_cast<char>((field << 3) | 2));
-        uint64_t len = payload.size();
-        do {
-          uint8_t b = len & 0x7f;
-          len >>= 7;
-          out.push_back(static_cast<char>(b | (len ? 0x80 : 0)));
-        } while (len);
-        out += payload;
-        return out;
-      };
-      const std::string query;  // ExtensionQuery { extension_kind = 5 }
-      std::string extQuery;
-      extQuery.push_back(static_cast<char>((1 << 3) | 0));  // field 1 varint
-      extQuery.push_back(5);                               // AUDIO_FILES
-      std::string entity = lp(1, uri);                     // entity_uri
-      entity += lp(2, extQuery);                           // query
-      const std::string body = lp(2, entity);              // entity_request
-
-      bell::HTTPClient::Headers headers = {
-          {"Authorization", "Bearer " + token},
-          {"Content-Type", "application/x-protobuf"},
-          {"Accept", "application/x-protobuf"},
-          {"User-Agent", cspot::userAgent},
-          {"App-Platform", "Linux"},
-          {"Spotify-App-Version", std::to_string(cspot::appVersionCode)},
-          {"Client-Token", client}};
-      auto response = bell::HTTPClient::post(
-          "https://spclient.wg.spotify.com/extended-metadata/v0/extended-metadata",
-          headers, std::vector<uint8_t>(body.begin(), body.end()));
-      std::printf("== extended-metadata -> HTTP %d, %zu bytes ==\n",
-                  response->statusCode(), response->body().size());
-      if (response->statusCode() == 200 && !outPath.empty()) {
+      cspot::AudioFilesFetcher fetcher(ctx);
+      std::vector<uint8_t> rawReply;
+      auto res = fetcher.fetch(
+          uri, token, client, []() { return true; },
+          cspot::AudioFilesFetcher::kDefaultMaxRetries,
+          outPath.empty() ? nullptr : &rawReply);
+      if (!outPath.empty() && !rawReply.empty()) {
         // --out saves the raw reply: the test golden for AudioFilesFetcher.
-        if (writeFile(outPath, std::string(response->body())))
-          std::printf("== saved to %s ==\n", outPath.c_str());
+        if (writeFile(outPath,
+                      std::string(rawReply.begin(), rawReply.end()))) {
+          std::printf("== saved to %s (%zu bytes) ==\n", outPath.c_str(),
+                      rawReply.size());
+        }
       }
-      if (response->statusCode() != 200) {
-        std::printf("== body head: %.300s ==\n",
-                    std::string(response->body()).c_str());
+      if (fetcher.lastOutcome() != cspot::AudioFilesFetcher::Outcome::Ok) {
+        std::printf("== extended-metadata failed: %s ==\n",
+                    cspot::AudioFilesFetcher::outcomeName(
+                        fetcher.lastOutcome()));
         return 2;
       }
 
-      struct Offer {
-        int format = -1;
-        std::string fileId;
-        long long bitrate = -1;
-      };
-      std::vector<Offer> offers;
-      std::vector<std::pair<float, float>> normParams;  // loudness, true peak
-
-      auto walkNormalization = [](probe::Wire& w) {
-        float loud = 0, peak = 0;
-        uint32_t f, t;
-        while (w.tag(f, t)) {
-          if (f == 1 && t == 5) {
-            w.fixedFloat(loud);
-          } else if (f == 2 && t == 5) {
-            w.fixedFloat(peak);
-          } else {
-            w.skip(t);
-          }
-        }
-        return std::pair<float, float>(loud, peak);
-      };
-
-      auto walkAudioFiles = [&](probe::Wire& w) {
-        uint32_t f, t;
-        while (w.tag(f, t)) {
-          if (f == 1 && t == 2) {  // ExtendedAudioFile
-            std::string_view eaf;
-            w.lengthDelimited(eaf);
-            probe::Wire ew(eaf.data(), eaf.size());
-            Offer offer;
-            uint32_t ef, et;
-            while (ew.tag(ef, et)) {
-              if (ef == 1 && et == 2) {  // AudioFile
-                std::string_view af;
-                ew.lengthDelimited(af);
-                probe::Wire aw(af.data(), af.size());
-                uint32_t afF, afT;
-                while (aw.tag(afF, afT)) {
-                  uint64_t v;
-                  if (afF == 1 && afT == 2) {  // file_id
-                    std::string_view id;
-                    aw.lengthDelimited(id);
-                    offer.fileId = probe::hexOf(id);
-                  } else if (afF == 2 && afT == 0) {  // format
-                    aw.varint(v);
-                    offer.format = static_cast<int>(v);
-                  } else {
-                    aw.skip(afT);
-                  }
-                }
-              } else if (ef == 4 && et == 0) {  // average_bitrate
-                uint64_t v;
-                ew.varint(v);
-                offer.bitrate = static_cast<long long>(v);
-              } else {
-                ew.skip(et);
-              }
-            }
-            offers.push_back(offer);
-          } else if (f == 2 && t == 2) {  // default_file_normalization_params
-            std::string_view np;
-            w.lengthDelimited(np);
-            probe::Wire nw(np.data(), np.size());
-            normParams.push_back(walkNormalization(nw));
-          } else if (f == 3 && t == 2) {  // default_album_normalization_params
-            std::string_view np;
-            w.lengthDelimited(np);
-            probe::Wire nw(np.data(), np.size());
-            normParams.push_back(walkNormalization(nw));
-          } else {
-            w.skip(t);
-          }
-        }
-      };
-
-      auto walkEntityData = [&](probe::Wire& w) {
-        std::string uriSeen, typeUrl;
-        std::string_view anyValue;
-        int statusCode = -1;
-        uint32_t f, t;
-        while (w.tag(f, t)) {
-          if (f == 1 && t == 2) {  // EntityExtensionDataHeader
-            std::string_view h;
-            w.lengthDelimited(h);
-            probe::Wire hw(h.data(), h.size());
-            uint32_t hf, ht;
-            while (hw.tag(hf, ht)) {
-              if (hf == 1 && ht == 0) {  // status_code
-                uint64_t v;
-                hw.varint(v);
-                statusCode = static_cast<int>(v);
-              } else {
-                hw.skip(ht);
-              }
-            }
-          } else if (f == 2 && t == 2) {  // entity_uri
-            std::string_view u;
-            w.lengthDelimited(u);
-            uriSeen = std::string(u);
-          } else if (f == 3 && t == 2) {  // google.protobuf.Any
-            std::string_view a;
-            w.lengthDelimited(a);
-            probe::Wire aw(a.data(), a.size());
-            uint32_t af, at;
-            while (aw.tag(af, at)) {
-              if (af == 1 && at == 2) {  // type_url
-                std::string_view tu;
-                aw.lengthDelimited(tu);
-                typeUrl = std::string(tu);
-              } else if (af == 2 && at == 2) {  // value
-                aw.lengthDelimited(anyValue);
-              } else {
-                aw.skip(at);
-              }
-            }
-          } else {
-            w.skip(t);
-          }
-        }
-        std::printf("== entity %s: status %d, %s ==\n", uriSeen.c_str(),
-                    statusCode, typeUrl.c_str());
-        if (!anyValue.empty()) {
-          probe::Wire vw(anyValue.data(), anyValue.size());
-          walkAudioFiles(vw);
-        }
-      };
-
-      const std::vector<uint8_t> respBody = response->bytes();
-      probe::Wire w(respBody);
-      uint32_t f, t;
-      while (w.tag(f, t)) {
-        if (f == 2 && t == 2) {  // EntityExtensionDataArray
-          std::string_view arr;
-          w.lengthDelimited(arr);
-          probe::Wire aw(arr.data(), arr.size());
-          int kind = -1;
-          uint32_t af, at;
-          while (aw.tag(af, at)) {
-            if (af == 1 && at == 2) {  // header
-              aw.skip(at);
-            } else if (af == 2 && at == 0) {  // extension_kind
-              uint64_t v;
-              aw.varint(v);
-              kind = static_cast<int>(v);
-            } else if (af == 3 && at == 2) {  // EntityExtensionData
-              std::string_view ed;
-              aw.lengthDelimited(ed);
-              probe::Wire ew(ed.data(), ed.size());
-              walkEntityData(ew);
-            } else {
-              aw.skip(at);
-            }
-          }
-          std::printf("-- extension kind %d ==\n", kind);
-        } else {
-          w.skip(t);
-        }
-      }
-
-      // The offers, best first, and the license test for the FLAC ones.
-      std::sort(offers.begin(), offers.end(), [](const Offer& a,
-                                                 const Offer& b) {
-        return a.format < b.format;
-      });
-      for (const auto& offer : offers) {
+      // the offers, sorted by format, and the license test for the FLAC ones.
+      std::sort(res.offers.begin(), res.offers.end(),
+                [](const cspot::AudioFilesFetcher::Offer& a,
+                   const cspot::AudioFilesFetcher::Offer& b) {
+                  return a.format < b.format;
+                });
+      for (const auto& offer : res.offers) {
+        const std::string hex = bytesToHexString(offer.fileId);
         std::printf("== offer: %-28s id=%s avg_bitrate=%lld ==\n",
-                    probe::formatName(offer.format), offer.fileId.c_str(),
-                    offer.bitrate);
+                    probe::formatName(offer.format), hex.c_str(),
+                    offer.averageBitrate);
       }
-      for (const auto& np : normParams) {
+      if (res.fileNormalization) {
         std::printf("== normalization: loudness=%.2f dB, true_peak=%.2f dB ==\n",
-                    np.first, np.second);
+                    res.fileNormalization->loudnessDb,
+                    res.fileNormalization->truePeakDb);
+      }
+      if (res.albumNormalization) {
+        std::printf("== normalization: loudness=%.2f dB, true_peak=%.2f dB ==\n",
+                    res.albumNormalization->loudnessDb,
+                    res.albumNormalization->truePeakDb);
       }
 
-      for (const auto& offer : offers) {
+      for (const auto& offer : res.offers) {
         if (offer.format != 16 && offer.format != 22)
           continue;
-        std::vector<uint8_t> fileId;
-        for (size_t i = 0; i + 1 < offer.fileId.size(); i += 2)
-          fileId.push_back(static_cast<uint8_t>(
-              std::stoul(offer.fileId.substr(i, 2), nullptr, 16)));
-        if (fileId.size() != 20)
+        if (offer.fileId.size() != 20)
           continue;
+        const std::string hex = bytesToHexString(offer.fileId);
         cspot::PlayPlayKeyFetcher pplayFetcher(ctx);
         auto cipher = pplayFetcher.fetchCipher(
-            fileId, keys.getAccessKey(), keys.getClientToken(),
+            offer.fileId, keys.getAccessKey(), keys.getClientToken(),
             []() { return true; });
         std::printf("== license %s (%s): %s (outcome %d) ==\n",
-                    offer.fileId.substr(0, 8).c_str(),
-                    probe::formatName(offer.format), cipher ? "granted" : "REFUSED",
+                    hex.substr(0, 8).c_str(),
+                    probe::formatName(offer.format),
+                    cipher ? "granted" : "REFUSED",
                     (int)pplayFetcher.lastOutcome());
         if (!cipher)
           break;  // one refusal answers the entitlement question
+      }
+
+      // --flac-proof: download the best FLAC offer through the real path
+      // (license -> storage-resolve -> CDNAudioFile + cipher) and inspect it:
+      // where "fLaC" sits, STREAMINFO's rate/channels/depth, whether a seek
+      // table rides in the head or the tail, and a full save for later tests.
+      if (flacProof) {
+        const cspot::AudioFilesFetcher::Offer* flacOffer = nullptr;
+        for (const auto& offer : res.offers) {
+          if (offer.format != 22 && offer.format != 16)
+            continue;
+          if (!flacOffer || offer.format > flacOffer->format)
+            flacOffer = &offer;
+        }
+        if (!flacOffer || flacOffer->fileId.size() != 20) {
+          std::printf("== flac-proof: no FLAC offer ==\n");
+          return 3;
+        }
+        cspot::PlayPlayKeyFetcher pplayFetcher(ctx);
+        auto cipher = pplayFetcher.fetchCipher(
+            flacOffer->fileId, keys.getAccessKey(), keys.getClientToken(),
+            []() { return true; });
+        if (!cipher) {
+          std::printf("== flac-proof: license refused for %s ==\n",
+                      probe::formatName(flacOffer->format));
+          return 3;
+        }
+        // storage-resolve v2 for the FLAC format, like the queue does.
+        std::vector<std::string> cdnUrls;
+        {
+          bell::HTTPClient::Headers sh = {
+              {"Authorization", "Bearer " + keys.getAccessKey()},
+              {"User-Agent", cspot::userAgent},
+              {"App-Platform", "Linux"},
+              {"Spotify-App-Version", std::to_string(cspot::appVersionCode)}};
+          const std::string ct = keys.getClientToken();
+          if (!ct.empty())
+            sh.push_back({"Client-Token", ct});
+          auto sr = bell::HTTPClient::get(
+              "https://spclient.wg.spotify.com/storage-resolve/v2/files/"
+              "audio/interactive/" +
+                  std::to_string(flacOffer->format) + "/" +
+                  bytesToHexString(flacOffer->fileId),
+              sh);
+          if (sr->statusCode() == 200) {
+            std::vector<uint8_t> body = sr->bytes();
+            StorageResolveResponse response = StorageResolveResponse_init_zero;
+            struct ResponseGuard {
+              StorageResolveResponse& msg;
+              ~ResponseGuard() { pb_release(StorageResolveResponse_fields, &msg); }
+            } responseGuard{response};
+            pb_istream_t stream =
+                pb_istream_from_buffer(body.data(), body.size());
+            if (pb_decode(&stream, StorageResolveResponse_fields, &response) &&
+                response.result == StorageResolveResponse_Result_CDN) {
+              for (pb_size_t i = 0; i < response.cdnurl_count &&
+                                     cdnUrls.size() < 8;
+                   i++) {
+                if (response.cdnurl[i] != nullptr &&
+                    cspot::AdFetch::isSafeHttpsUrl(response.cdnurl[i]))
+                  cdnUrls.emplace_back(response.cdnurl[i]);
+              }
+            }
+          }
+        }
+        std::printf("== flac-proof: %zu cdn urls, file id %s ==\n",
+                    cdnUrls.size(), bytesToHexString(flacOffer->fileId).c_str());
+        if (cdnUrls.empty())
+          return 3;
+
+        cspot::CDNAudioFile audio(cdnUrls, {}, std::move(cipher));
+        audio.openStream();
+        std::printf("== flac-proof: stream size %zu bytes ==\n",
+                    audio.getSize());
+
+        // Head scan: where does "fLaC" sit, and what do the metadata blocks
+        // say? (The 167-byte wrapper question answered here.)
+        std::vector<uint8_t> head(1024 * 1024);
+        size_t hn = audio.readBytes(head.data(), head.size());
+        size_t flacOff = hn;
+        for (size_t k = 0; k + 4 <= hn; k++) {
+          if (head[k] == 'f' && head[k + 1] == 'L' && head[k + 2] == 'a' &&
+              head[k + 3] == 'C') {
+            flacOff = k;
+            break;
+          }
+        }
+        // No magic in the head? Scan the whole file for it (and for OggS).
+        size_t flacAt = SIZE_MAX, oggAt = SIZE_MAX;
+        if (flacOff == hn) {
+          audio.seek(0);
+          std::vector<uint8_t> chunk(262144);
+          size_t filePos = 0;
+          while (filePos < audio.getSize()) {
+            const auto got = audio.readBytes(chunk.data(), chunk.size());
+            if (got == 0)
+              break;
+            for (size_t k = 0; k + 4 <= got; k++) {
+              const bool isFlac = chunk[k] == 'f' && chunk[k + 1] == 'L' &&
+                                 chunk[k + 2] == 'a' && chunk[k + 3] == 'C';
+              const bool isOgg = chunk[k] == 'O' && chunk[k + 1] == 'g' &&
+                                chunk[k + 2] == 'g' && chunk[k + 3] == 'S';
+              if (isFlac && flacAt == SIZE_MAX)
+                flacAt = filePos + k;
+              if (isOgg && oggAt == SIZE_MAX)
+                oggAt = filePos + k;
+            }
+            if (flacAt != SIZE_MAX && oggAt != SIZE_MAX)
+              break;
+            filePos += got;
+          }
+          std::printf("== flac-proof: full scan: fLaC at %zu, OggS at %zu "
+                      "(file %zu bytes) ==\n",
+                      flacAt, oggAt, audio.getSize());
+          if (flacAt == SIZE_MAX) {
+            std::printf("== flac-proof: NO fLaC anywhere; head hexdump ==\n");
+            for (size_t k = 0; k < 512 && k < hn; k += 16) {
+              std::printf("   %04zx: ", k);
+              for (size_t j = k; j < k + 16 && j < hn; j++)
+                std::printf("%02x ", head[j]);
+              for (size_t j = k; j < k + 16; j++) {
+                if (j >= hn)
+                  break;
+                const uint8_t c = head[j];
+                std::printf("%c", (c >= 0x20 && c < 0x7f) ? c : '.');
+              }
+              std::printf("\n");
+            }
+            return 3;
+          }
+          // The magic lives further in: re-read from there for the analysis.
+          audio.seek(flacAt);
+          std::vector<uint8_t> at(8192);
+          hn = audio.readBytes(at.data(), at.size());
+          head = std::move(at);
+          flacOff = 0;
+        }
+        std::printf("== flac-proof: fLaC at stream offset %zu ==\n", flacOff);
+
+        // Walk the metadata blocks from fLaC+4.
+        const uint8_t* blocks = head.data() + flacOff + 4;
+        const size_t blocksEnd = head.data() + hn - blocks;
+        size_t pos = 0;
+        bool last = false;
+        int blockCount = 0;
+        while (!last && pos + 4 <= blocksEnd && blockCount < 32) {
+          const uint8_t hdr = blocks[pos];
+          const int type = hdr & 0x7f;
+          last = (hdr & 0x80) != 0;
+          const size_t len = (static_cast<size_t>(blocks[pos + 1]) << 16) |
+                             (static_cast<size_t>(blocks[pos + 2]) << 8) |
+                             blocks[pos + 3];
+          if (pos + 4 + len > blocksEnd) {
+            std::printf("== flac-proof: block %d truncated at %zu ==\n", type,
+                        pos);
+            break;
+          }
+          if (type == 0 && len >= 18) {  // STREAMINFO
+            // min/max blocksize (2+2), min/max framesize (3+3), then the
+            // 20+3+5-bit rate/channels/depth field.
+            const uint8_t* si = blocks + pos + 4;
+            const unsigned rate = (static_cast<unsigned>(si[10]) << 12) |
+                                 (static_cast<unsigned>(si[11]) << 4) |
+                                 (si[12] >> 4);
+            const int channels = ((si[12] >> 1) & 7) + 1;
+            const int depth = ((si[12] & 1) << 4) | (si[13] >> 4);
+            std::printf("== flac-proof: STREAMINFO rate=%u Hz channels=%d "
+                        "depth=%d bit, blocks so far=%d ==\n",
+                        rate, channels, depth, blockCount);
+          } else if (type == 3) {  // SEEKTABLE
+            std::printf("== flac-proof: SEEKTABLE at stream offset %zu, "
+                        "%zu bytes (%zu seek points) ==\n",
+                        flacOff + 4 + pos, len, len / 18);
+          } else {
+            std::printf("== flac-proof: metadata block type %d, %zu bytes ==\n",
+                        type, len);
+          }
+          pos += 4 + len;
+          blockCount++;
+        }
+        if (!last)
+          std::printf("== flac-proof: metadata continues past the head "
+                      "buffer (last block not seen) ==\n");
+
+        // A mid-stream read, to be sure the whole stream decrypts.
+        audio.seek(audio.getSize() / 2);
+        std::vector<uint8_t> mid(4096);
+        const auto mn = audio.readBytes(mid.data(), mid.size());
+        std::printf("== flac-proof: mid-track read %zu bytes (sanity) ==\n",
+                    mn);
+
+        // The full save for later tests (--out).
+        if (!outPath.empty()) {
+          audio.seek(0);
+          std::ofstream out(outPath, std::ios::binary);
+          std::vector<uint8_t> chunk(262144);
+          size_t total = 0;
+          while (out) {
+            const auto got = audio.readBytes(chunk.data(), chunk.size());
+            if (got == 0)
+              break;
+            out.write(reinterpret_cast<const char*>(chunk.data()),
+                     static_cast<std::streamsize>(got));
+            total += got;
+          }
+          std::printf("== flac-proof: saved %zu bytes to %s ==\n", total,
+                      outPath.c_str());
+        }
+        return 0;
       }
       return 0;
     }
