@@ -55,7 +55,7 @@ constexpr float kBarPitch = 14.0f;
 constexpr float kWaveY = 836.0f; // the waveform's middle
 constexpr float kWaveH = 92.0f;  // its loudest bar
 constexpr float kStatusY = 944.0f;
-constexpr float kHandOver = 0.7f; // seconds "ready" stays before the hand-over
+constexpr float kHandOver = 0.52f; // seconds "ready" stays before the hand-over
 
 // ---- what moves on its own or when a button is pressed ----
 constexpr int kRipples = 6;
@@ -165,11 +165,18 @@ class Launch final : public Screen
         const int step = static_cast<int>(model.step);
         if (step != step_)
         {
-            previous_step_ = step_;
             step_ = step;
             step_age_ = 0.0f;
-            stage_fade_.start(0.3f);
             ripple(); // a step done
+        }
+        // Its words stay long enough to be read: a quick step may get none.
+        said_age_ += dt;
+        if (said_ != step_ && (said_age_ > 0.9f || failed || model.step == Step::done))
+        {
+            said_before_ = said_;
+            said_ = step_;
+            said_age_ = 0.0f;
+            stage_fade_.start(0.3f);
         }
         step_age_ += dt;
         const float share = 1.0f / static_cast<float>(kStepCount);
@@ -315,7 +322,7 @@ class Launch final : public Screen
     // Home's covers on a flat circle round the mark; `front`: the half nearer to the viewer.
     void draw_orbit(gfx::DrawList &list, bool front) const
     {
-        const float leave = ready_ ? tween::clamp01((ready_age_ - 0.2f) / 0.45f) : 0.0f;
+        const float leave = ready_ ? tween::clamp01((ready_age_ - 0.24f) / 0.5f) : 0.0f;
         for (int i = 0; i < kOrbit; ++i)
         {
             const float in = orbit_[static_cast<std::size_t>(i)];
@@ -361,7 +368,7 @@ class Launch final : public Screen
             if (p >= 1.0f || reduced)
                 continue;
             const float e = tween::cubic_out(p);
-            list.ring(r.cx(), r.cy(), 120.0f + 330.0f * e, 3.0f - 2.0f * p, kGreen.with_alpha((0.4f + 0.4f * tap_.value) * (1.0f - p) * (1.0f - p)));
+            list.ring(r.cx(), r.cy(), 120.0f + 330.0f * e, 3.0f - 2.0f * p, kGreen.with_alpha((0.28f + 0.6f * tap_.value) * (1.0f - p) * (1.0f - p)));
         }
         list.glow(r.inset(60), 60, 130, kGreen.with_alpha(0.16f + 0.10f * ui::breathe(clock_, 3.0f) + 0.3f * flash_.value));
         for (int i = 2; i >= 0; --i)
@@ -476,7 +483,7 @@ class Launch final : public Screen
         const Color tone = failed ? kDanger : kGreen;
         const float rest = tween::lerp(0.16f, 1.0f, quiet_.value); // a failure lets the bars drop
         // Done: they leap once, from the middle out, and settle into a line.
-        const float settle = ready_ ? tween::smoothstep((ready_age_ - 0.2f) / 0.45f) : 0.0f;
+        const float settle = ready_ ? tween::smoothstep((ready_age_ - 0.24f) / 0.5f) : 0.0f;
         for (int i = 0; i < kBars; ++i)
         {
             const float at = static_cast<float>(i);
@@ -517,11 +524,11 @@ class Launch final : public Screen
         {
             const float f = stage_fade_.progress();
             // One after the other: two lines over each other cannot be read.
-            draw_status(list, model, previous_step_, 1.0f - tween::smoothstep(f * 2.5f), 0.0f);
-            draw_status(list, model, step_, tween::smoothstep(f * 2.0f - 1.0f), 0.0f);
+            draw_status(list, model, said_before_, 1.0f - tween::smoothstep(f * 2.5f), 0.0f);
+            draw_status(list, model, said_, tween::smoothstep(f * 2.0f - 1.0f), 0.0f);
         }
         else
-            draw_status(list, model, step_, 1.0f, 0.0f);
+            draw_status(list, model, said_, 1.0f, 0.0f);
         // The error, in words: what happened and what to do.
         if (failed)
         {
@@ -675,7 +682,8 @@ class Launch final : public Screen
     bool failed_ = false;
 
     int step_ = 0;
-    int previous_step_ = 0;
+    int said_ = 0, said_before_ = 0; // the steps whose words are shown
+    float said_age_ = 0.0f;
     float step_age_ = 0.0f;
     tween::Timer stage_fade_;
     tween::Spring bar_;

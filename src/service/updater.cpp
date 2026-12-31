@@ -148,11 +148,10 @@ void Updater::start(std::string version)
     pthread_attr_destroy(&attr);
 }
 
-void Updater::set(int mode, const std::string &skipped)
+void Updater::set(int mode)
 {
     std::scoped_lock guard(lock_);
     mode_ = mode;
-    skipped_ = skipped;
 }
 
 void Updater::app_ready()
@@ -339,14 +338,12 @@ void Updater::run()
     for (;; hui::sys::sleep_us(200000))
     {
         std::deque<Command> commands;
-        std::string skipped;
         int mode = 0;
         bool ready = false;
         {
             std::scoped_lock guard(lock_);
             commands.swap(commands_);
             mode = mode_;
-            skipped = skipped_;
             ready = ready_;
         }
         const std::int64_t now = hui::sys::monotonic_us();
@@ -369,7 +366,7 @@ void Updater::run()
             if (!following_)
                 check(false);
         }
-        if (mode == 2 && !following_ && status().state == State::available && release_.version != skipped &&
+        if (mode == 2 && !following_ && status().state == State::available &&
             release_.version != downloaded)
         {
             downloaded = release_.version;

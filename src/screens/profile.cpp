@@ -109,11 +109,11 @@ class ProfilePage final : public Screen
             choose(model, feedback);
         if (input.is_pressed(Action::menu) && row_ == kSongs)
             context_.song_pick = Context::SongPick{profile_->top_songs[static_cast<std::size_t>(at_[kSongs])],
-                                                   ring_.value()};
+                                                   focus_rect()};
 
         // ---- animation ----
         scroll_.target = row_ == kActions ? 0.0f : 250.0f + kShelfPitch * static_cast<float>(place(row_));
-        scroll_.update(dt, calm ? 40.0f : 10.0f);
+        scroll_.update(dt, calm ? 40.0f : 13.0f);
         for (int r = kSongs; r < kRows; ++r)
         {
             const float start = item_x(r, at_[r]) - kMargin;
@@ -122,7 +122,9 @@ class ProfilePage final : public Screen
         }
         for (int r = kSongs; r < kRows; ++r)
             lifts_[r].update(r == row_ ? at_[r] : -1, dt, calm);
-        ring_.follow(row_ * 1000L + at_[row_], focus_rect(), dt, calm, row_ == kActions ? 0.0f : -slides_[row_].offset(), 0.0f, row_ == kActions);
+        const Rect place = row_ == kActions ? focus_rect() : focus_rect().inset(-6.0f);
+        ring_.follow(row_ * 1000L + at_[row_], row_, place, row_ == kActions ? place.h * 0.5f : row_ == kArtists ? place.w * 0.5f : 26.0f,
+                     dt, calm, row_ == kActions ? 0.0f : -slides_[row_].offset());
         nudge_.update(dt, 9.0f);
         press_.update(dt, 10.0f);
         music_.target = model.has_track && !model.paused ? 1.0f : 0.0f;
@@ -153,6 +155,7 @@ class ProfilePage final : public Screen
         list.push_transform(1.0f, 0, 0, 0, -scroll_.value);
         draw_head(list, model);
         draw_shelves(list, model);
+        draw_outline(list);
         list.pop_transform();
         list.pop_fade();
         draw_hints(list, model);
@@ -191,7 +194,6 @@ class ProfilePage final : public Screen
             return has_songs() ? 2 : 1;
         return row == kSongs ? (profile_ ? static_cast<int>(profile_->top_songs.size()) : 0) : static_cast<int>(cards(row).size());
     }
-    bool card_flies() const { return row_ != kActions && row_ != kSongs && context_.flies(cards(row_)[static_cast<std::size_t>(at_[row_])].uri); }
     bool has_songs() const { return profile_ && !profile_->top_songs.empty(); }
     bool has_more() const { return count(kSongs) + count(kArtists) + count(kRecent) + count(kPlaylists) > 0; }
 
@@ -374,7 +376,7 @@ class ProfilePage final : public Screen
         const ui::Fonts &fonts = context_.fonts;
         const bool calm = context_.settings.reduced_motion;
         const float in = tween::stagger(age_, 0, 0.07f, 0.6f);
-        const float gone = tween::clamp01(1.0f - scroll_.value / 200.0f);
+        const float gone = tween::clamp01(1.0f - scroll_.value / 110.0f);
         if (gone <= 0.01f)
             return;
         list.push_opacity(gone);
@@ -460,12 +462,20 @@ class ProfilePage final : public Screen
         const Rect settings = action_rect(1);
         list.bordered_rect(settings, settings.h * 0.5f, kWhite.with_alpha(0.1f), 1.5f, kWhite.with_alpha(0.28f));
         ui::text(list, fonts.semibold, "Settings", settings.cx(), settings.cy() + 9, 25, kWhite, gfx::Align::center);
-        if (row_ == kActions)
-        {
-            Rect ring = ring_.value().inset(3.0f * press_.value);
-            ring.x += ui::shake(nudge_.value, clock_, 9.0f);
-            list.bordered_rect(ring, ring.h * 0.5f, kClear, 3.5f, kWhite);
-        }
+        list.pop_opacity();
+    }
+
+    void draw_outline(gfx::DrawList &list) const
+    {
+        const bool card = row_ != kActions && row_ != kSongs;
+        const float landed = card ? context_.landed(cards(row_)[static_cast<std::size_t>(at_[row_])].uri) : 1.0f;
+        list.push_opacity(landed * (row_ == kActions ? tween::stagger(age_, 3, 0.07f, 0.6f)
+                                                     : more_.value * tween::stagger(age_, 4 + place(row_), 0.07f, 0.6f)));
+        ring_.each([&](const Rect &r, float corner, float alpha) {
+            Rect ring = r.inset((row_ == kActions ? 3.0f : 5.0f) * press_.value);
+            ring.x += ui::shake(nudge_.value, clock_, row_ == kActions ? 9.0f : 12.0f);
+            list.bordered_rect(ring, corner, kClear, 3.5f, kWhite.with_alpha(alpha));
+        });
         list.pop_opacity();
     }
 
@@ -513,10 +523,6 @@ class ProfilePage final : public Screen
             if (r == row_)
             {
                 draw_item(list, r, at_[r], item_rect(r, at_[r]).inset(5.0f * press_.value), true, now, model.paused);
-                Rect ring = ring_.value().inset(5.0f * press_.value - 6.0f);
-                ring.x += ui::shake(nudge_.value, clock_, 12.0f);
-                if (!card_flies())
-                    list.bordered_rect(ring, r == kArtists ? ring.w * 0.5f : 26.0f, kClear, 3.5f, kWhite.with_alpha(ring_.alpha()));
             }
             list.pop_transform();
             list.pop_opacity();

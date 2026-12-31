@@ -256,12 +256,12 @@ void Shell::update(const Model &model, const InputFrame &input, float dt, ui::Fe
         {
             feedback.play(audio::Cue::launch);
             feedback.rumble(0.5f, 0.12f);
-            go(next, Move::arrive, 0.95f, model);
+            go(next, Move::arrive, 0.85f, model);
         }
         else if (next == Id::launch)
             go(next, Move::black, 0.9f, model);
         else
-            go(next, Move::slide, 0.56f, model);
+            go(next, Move::slide, 0.5f, model);
     }
 
     // The touchpad, on any screen: a tap (released within kTapSeconds)
@@ -377,7 +377,7 @@ void Shell::update(const Model &model, const InputFrame &input, float dt, ui::Fe
     // ---- top bar: now-playing bar and the status pill ----
     const bool hub = is_tab(current_) || current_ == Id::page || current_ == Id::artist;
     mini_.target = hub && model.has_track && !menu_open_ ? 1.0f : 0.0f;
-    mini_.update(dt, 9.0f);
+    mini_.update(dt, mini_.target < 0.5f ? 24.0f : 9.0f); // away at once: its cover has left it
     // Only a hub screen moves it; Now Playing and Settings just fade it out
     // where it is.
     if (hub)
@@ -394,7 +394,7 @@ void Shell::update(const Model &model, const InputFrame &input, float dt, ui::Fe
         nav_plate_.snap(nav_target());
         nav_ring_.snap(tab_ == kTabCount - 1 ? 1.0f : 0.0f);
     }
-    nav_shown_.update(dt, calm ? 40.0f : 11.0f);
+    nav_shown_.update(dt, calm ? 40.0f : nav_shown_.target < 0.5f ? 22.0f : 11.0f);
     // The plate glides from name to name; to the picture is another matter: it fades, a ring comes.
     nav_ring_.target = tab_ == kTabCount - 1 ? 1.0f : 0.0f;
     if (nav_ring_.target < 0.5f && nav_ring_.value > 0.9f)
@@ -453,7 +453,9 @@ void Shell::consider_notes(const Model &model, const InputFrame &input, float dt
     const bool ready = update.state == Update::State::ready;
     // "+" marks the second note about a version: that it can go in now.
     const std::string news = update.version + (ready ? "+" : "");
-    if ((ready || update.state == Update::State::available) && settings.updates != 0 && settings.update_skipped != news)
+    // Automatic fetches it without a word: only "ready" is news then.
+    const bool out = update.state == Update::State::available && settings.updates == 1;
+    if ((ready || out) && settings.updates != 0 && settings.update_skipped != news)
     {
         note_.show("Spot5 " + update.version + (ready ? " is ready" : " is out"),
                    ready ? "Install it from Settings." : "See what's new in Settings.", "Open", "", 14.0f);
@@ -549,7 +551,7 @@ void Shell::compose(gfx::Renderer &renderer, const Model &model)
     {
         // The launch screen dissolves as its lights turn into Home's; the mark goes on ahead.
         const float out = 1.0f - tween::smoothstep(t * 2.6f);
-        const float in = tween::smoothstep((t - 0.28f) / 0.5f);
+        const float in = tween::smoothstep((t - 0.16f) / 0.46f);
         record(old, previous_, model, out, 0.0f, 0.0f, 1.0f + 0.05f * tween::cubic_in(t * 2.0f));
         record(now, current_, model, in, 0.0f, 60.0f * (1.0f - tween::glide((t - 0.2f) / 0.8f)), 1.0f);
         const float e = tween::glide((t - 0.04f) / 0.9f);
@@ -580,14 +582,17 @@ void Shell::compose(gfx::Renderer &renderer, const Model &model)
         if (flight_)
         {
             context_.flying = flight_->uri;
+            context_.flown = t;
             draw_flight(model, t);
         }
         // The old words are gone before the new ones can be read.
-        const float out = 1.0f - tween::smoothstep(t * 5.0f);
-        const float in = tween::smoothstep((t - 0.15f) / 0.32f);
+        // Tabs overlap a little, or the change blinks; a cover on its way back needs room to land.
+        const bool tabs = is_tab(previous_) && is_tab(current_);
+        const float out = 1.0f - tween::smoothstep(t * (tabs ? 3.4f : 4.0f));
+        const float in = tween::smoothstep((t - (tabs ? 0.1f : flight_ && !deeper_ ? 0.28f : 0.13f)) / 0.38f);
         const float way = calm ? 0.0f : deeper_ ? 1.0f : -1.0f;
         const float left = 1.0f - tween::glide(t); // of the way
-        if (is_tab(previous_) && is_tab(current_))
+        if (tabs)
         {
             record(old, previous_, model, out, -way * kSlide * (1.0f - left), 0.0f, 1.0f);
             record(now, current_, model, in, way * kSlide * left, 0.0f, 1.0f);

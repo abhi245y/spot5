@@ -296,7 +296,7 @@ struct Settings
     // Kept with the settings, not shown among them ("Reset all settings" leaves them).
     int starts = 0;               // times the app was opened, up to 99
     bool star_asked = false;      // the "star Spot5 on GitHub" note was shown once
-    std::string update_skipped;   // the version the user said "Not now" to
+    std::string update_skipped;   // the version the last note was about (Shell::consider_notes)
 };
 
 // Facts for Control Room's About page.

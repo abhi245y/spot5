@@ -403,7 +403,7 @@ class ControlRoom final : public Screen
         scroll_.target = scroll_goal();
         scroll_.update(dt, calm ? 60.0f : 13.0f);
         const long at = (column_ == Column::rail ? 0 : 1000) + category_ * 100 + (column_ == Column::rail ? 0 : row_[category_]);
-        ring_.follow(at, target_rect(), dt, calm, 0.0f, column_ == Column::rail ? 0.0f : -scroll_.value, column_ == Column::rail);
+        ring_.follow(at, column_ == Column::rail ? -1 : at, target_rect(), kRadius, dt, calm, 0.0f, column_ == Column::rail ? 0.0f : -scroll_.value);
         for (int i = 0; i < 4; ++i)
         {
             light_[i].target(light(&model, i));
@@ -731,8 +731,8 @@ class ControlRoom final : public Screen
         change_direction_ = next > category_ ? 1.0f : -1.0f;
         category_ = next;
         scroll_.snap(column_ == Column::rows ? scroll_goal() : 0.0f);
-        leave_.start(context_.settings.reduced_motion ? 0.1f : 0.14f);
-        content_age_ = -0.03f;
+        leave_.start(context_.settings.reduced_motion ? 0.1f : 0.09f);
+        content_age_ = -0.08f; // after the old rows
         feedback.play(audio::Cue::tab, 1.1f - 0.045f * as_float(next),
                       ui::pan_for_x(rail_rect(next).cx()));
     }
@@ -1150,13 +1150,13 @@ class ControlRoom final : public Screen
 
     void draw_rail(gfx::DrawList &list) const
     {
-        const float in = tween::stagger(age_, 0, 0.06f, 0.5f);
+        const float in = tween::stagger(age_, 0, 0.04f, 0.3f);
         list.push_opacity(in);
         ui::text(list, context_.fonts.semibold, "Settings", kMargin - 3, 150 - 14.0f * (1.0f - in) * travel(), 60, kInk);
         list.pop_opacity();
         // Which page is open, while the rows have the focus.
         list.rounded_rect({kMargin, marker_.value, kRailW, kRailH}, kRadius,
-                          kInk.with_alpha(0.08f * tween::stagger(age_, 1, 0.05f, 0.45f)));
+                          kInk.with_alpha(0.08f * tween::stagger(age_, 1, 0.03f, 0.3f)));
     }
 
     void draw_rail_labels(gfx::DrawList &list) const
@@ -1164,7 +1164,7 @@ class ControlRoom final : public Screen
         const ui::Fonts &fonts = context_.fonts;
         for (int i = 0; i < kCategoryCount; ++i)
         {
-            const float in = tween::stagger(age_, 1 + i, 0.05f, 0.45f);
+            const float in = tween::stagger(age_, i, 0.015f, 0.3f);
             const Rect r = rail_rect(i);
             const bool active = i == category_;
             const float x = r.x - 28.0f * (1.0f - in) * travel();
@@ -1219,11 +1219,12 @@ class ControlRoom final : public Screen
 
     void draw_focus(gfx::DrawList &list) const
     {
-        Rect r = ring_.value();
-        r.x += ui::shake(refuse_.value, clock_, 9.0f, 9.0f);
-        list.push_opacity(tween::stagger(age_, 1, 0.06f, 0.4f));
-        list.shadow({r.x, r.y + 12, r.w, r.h}, kRadius, 26, Color::rgb(0x000000, 0.35f));
-        style::focus_plate(list, r, kRadius, ring_.alpha());
+        list.push_opacity(tween::stagger(age_, 1, 0.04f, 0.3f));
+        ring_.each([&](Rect r, float corner, float alpha) {
+            r.x += ui::shake(refuse_.value, clock_, 9.0f, 9.0f);
+            list.shadow({r.x, r.y + 12, r.w, r.h}, corner, 26, Color::rgb(0x000000, 0.35f * alpha));
+            style::focus_plate(list, r, corner, alpha);
+        });
         list.pop_opacity();
     }
 
@@ -1631,7 +1632,7 @@ class ControlRoom final : public Screen
         const ui::Fonts &fonts = context_.fonts;
         const ui::GlyphStyle glyphs = style::hint_style();
         const ui::HintLayout layout = style::hint_layout();
-        const float in = tween::stagger(age_, 9, 0.07f, 0.5f);
+        const float in = tween::stagger(age_, 2, 0.05f, 0.3f);
         gfx::DrawList &list = hint_list(frame, hints_shown_);
         gfx::DrawList &old_list = hint_list(frame, hints_previous_);
         ui::Hint now[5];

@@ -366,7 +366,7 @@ class Playlist final : public Screen
     {
         if (context_.flies(page.card.uri))
             return;
-        const float in = tween::clamp01(tween::stagger(age_, 0, 0.08f, 0.6f));
+        const float in = tween::clamp01(tween::stagger(age_, 0, 0.045f, 0.42f));
         const float breathe = context_.settings.reduced_motion ? 0.0f : breath_.value * 0.012f * ui::breathe(clock_, 3.2f);
         const float radius = page.card.round ? kCover.w * 0.5f : 28.0f;
         list.push_opacity(in);
@@ -386,7 +386,7 @@ class Playlist final : public Screen
     void draw_header(gfx::DrawList &list, const PlaylistPage &page) const
     {
         const ui::Fonts &fonts = context_.fonts;
-        const float in = tween::stagger(age_, 1, 0.08f, 0.6f);
+        const float in = tween::stagger(age_, 1, 0.045f, 0.42f);
         const float x = kColumnX + 30.0f * (1.0f - in);
         list.push_opacity(in);
         // "Playlist · Spotify": the type as the label, the owner in the line below.
@@ -435,7 +435,7 @@ class Playlist final : public Screen
     void draw_actions(gfx::DrawList &list) const
     {
         const ui::Fonts &fonts = context_.fonts;
-        const float in = tween::stagger(age_, 2, 0.08f, 0.6f);
+        const float in = tween::stagger(age_, 2, 0.045f, 0.42f);
         list.push_opacity(in);
         // Spotify's green Play, then Shuffle.
         const Rect play = action_rect(0);
@@ -446,10 +446,12 @@ class Playlist final : public Screen
         list.bordered_rect(shuffle, shuffle.h * 0.5f, kWhite.with_alpha(0.1f), 2, kWhite.with_alpha(0.35f));
         draw_shuffle_glyph(list, shuffle.cx() - 2, shuffle.cy(), kWhite);
         // The focus ring lives on the actions while they are focused.
-        if (zone_ == Zone::actions)
+        const bool here = zone_ == Zone::actions;
+        const float shown = here ? tween::lerp(0.45f, 1.0f, tween::clamp01(zone_age_ / 0.1f)) : 1.0f - zone_age_ / 0.08f;
+        if (shown > 0.0f)
         {
-            const Rect ring = pill_.value();
-            list.bordered_rect(ring, ring.h * 0.5f, Color::rgb(0x000000, 0.0f), 3.5f, kWhite);
+            const Rect ring = here ? pill_.value() : action_rect(action_).inset(-6);
+            list.bordered_rect(ring, ring.h * 0.5f, Color::rgb(0x000000, 0.0f), 3.5f, kWhite.with_alpha(shown));
         }
         list.pop_opacity();
     }
@@ -468,7 +470,7 @@ class Playlist final : public Screen
     void draw_tracks(gfx::DrawList &list, const Model &model, const PlaylistPage &page) const
     {
         const ui::Fonts &fonts = context_.fonts;
-        const float in = tween::stagger(age_, 3, 0.08f, 0.6f);
+        const float in = tween::stagger(age_, 3, 0.045f, 0.42f);
         list.push_opacity(in);
         list.rounded_rect({kColumnX, kListTop - 26, kColumnW, 1.5f}, 0, kWhite.with_alpha(0.14f));
         if (page.loading || page.tracks.empty())
@@ -487,7 +489,7 @@ class Playlist final : public Screen
         list.push_fade(kListTop - 12.0f - 60.0f * (1.0f - above), kListTop + 14.0f - 60.0f * (1.0f - above), kListBottom - 34.0f, kListBottom + 14.0f);
         if (zone_ == Zone::list)
         {
-            style::focus_plate(list, pill_.value(), 16, tween::clamp01(zone_age_ / 0.14f));
+            style::focus_plate(list, pill_.value(), 16, tween::lerp(0.45f, 1.0f, tween::clamp01(zone_age_ / 0.1f)));
         }
         const int first = std::max(0, static_cast<int>(scroll_.value) - 1);
         const int last = std::min(static_cast<int>(page.tracks.size()), first + visible_rows() + 3);
@@ -535,7 +537,7 @@ class Playlist final : public Screen
         style::hint_fade(list); // content scrolled down there fades out before the hints
         if (context_.song_menu_open)
             return;
-        list.push_opacity(tween::stagger(age_, 5, 0.08f, 0.5f));
+        list.push_opacity(tween::stagger(age_, 4, 0.05f, 0.4f));
         const char *play = zone_ == Zone::list ? "Play from here" : action_ == 1 ? "Shuffle" : "Play";
         ui::Hint hints[6];
         int count = 0;

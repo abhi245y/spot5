@@ -509,7 +509,7 @@ void App::run()
     screens::Settings settings = load_settings(paths::kSettings, default_device);
     // Before anything that can stop the app: an update cut half way is finished from here.
     static service::Updater updater;
-    updater.set(settings.updates, settings.update_skipped);
+    updater.set(settings.updates);
     updater.start(app_version());
     static constexpr int kModes[3][2] = {{1920, 1080}, {2560, 1440}, {3840, 2160}};
     const int *mode = kModes[std::clamp(settings.resolution, 0, 2)];
@@ -721,7 +721,7 @@ void App::run()
         {
             context.settings_changed = false;
             controller.apply(settings);
-            updater.set(settings.updates, settings.update_skipped);
+            updater.set(settings.updates);
             save_at = now + 750000;
         }
         // After the settings: a request can depend on them (lyrics).

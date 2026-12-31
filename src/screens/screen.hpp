@@ -12,6 +12,7 @@
 #include <string>
 #include <vector>
 
+#include "core/tween.hpp"
 #include "core/input.hpp"
 #include "gfx/backdrop_spec.hpp"
 #include "gfx/draw_list.hpp"
@@ -92,7 +93,10 @@ struct Context
     // Set by the shell while it draws a cover (or the mark) on its way between two screens: neither
     // of them draws its own then.
     std::string flying; // its uri ("now": the playing song's cover)
+    float flown = 1.0f; // how much of its way it has behind it
     bool flies(const std::string &uri) const { return !flying.empty() && uri == flying; }
+    // How much of the outline round `uri` is there: it comes with the cover's last steps.
+    float landed(const std::string &uri) const { return flies(uri) ? hui::tween::smoothstep((flown - 0.45f) / 0.3f) : 1.0f; }
     bool open_settings = false; // a screen's Settings button; the shell takes it
     bool settings_at_updates = false; // Settings opens on its update row the next time
     bool logo_flying = false;

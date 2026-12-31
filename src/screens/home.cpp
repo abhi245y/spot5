@@ -134,7 +134,7 @@ class Home final : public Screen
         for (ui::SpringColor &colour : palette_)
             colour.update(dt, 4.0f);
         row_position_.target = static_cast<float>(row_);
-        row_position_.update(dt, 11.0f);
+        row_position_.update(dt, 13.5f);
         for (int r = 0; r < static_cast<int>(rows_.size()); ++r)
         {
             Row &row = rows_[static_cast<std::size_t>(r)];
@@ -149,7 +149,12 @@ class Home final : public Screen
         if (!shelves().empty())
         {
             const Row &row = rows_[static_cast<std::size_t>(row_)];
-            ring_.follow(row_ * 1000L + row.index, focus_rect(row_, row.index), dt, calm, -row.scroll.offset(), row_top(0));
+            const Card *card = focused_card();
+            Rect place = focus_rect(row_, row.index);
+            if (!is_grid(row_))
+                place = place.inset(-6);
+            ring_.follow(row_ * 1000L + row.index, row_, place, is_grid(row_) ? 14.0f : card && card->round ? place.w * 0.5f : 28.0f, dt, calm,
+                         -row.scroll.offset(), row_top(0));
         }
         nudge_.update(dt, 9.0f);
         dialog_.target = refreshing_ ? 1.0f : 0.0f;
@@ -492,11 +497,11 @@ class Home final : public Screen
         list.push_opacity(in);
         if (hero_.running)
         {
-            // The lights and the art cross over; the old words are gone before the new ones come.
+            // The lights cross over; the old art and words are all but gone before the new ones come.
             const float t = hero_.progress();
-            draw_hero_item(list, previous_, 1.0f - tween::smoothstep(t * 1.8f), 1.0f - tween::smoothstep(t * 5.0f), 0.0f);
+            draw_hero_item(list, previous_, 1.0f - tween::smoothstep(t * 3.2f), 1.0f - tween::smoothstep(t * 5.0f), 0.0f);
             const float arrive = tween::clamp01((t - 0.18f) / 0.82f);
-            draw_hero_item(list, shown_, tween::smoothstep(t * 1.6f), tween::smoothstep(arrive * 2.0f),
+            draw_hero_item(list, shown_, tween::smoothstep((t - 0.17f) / 0.42f), tween::smoothstep(arrive * 2.0f),
                            26.0f * (1.0f - tween::quint_out(arrive)));
         }
         else
@@ -586,13 +591,14 @@ class Home final : public Screen
         }
 
         const Card *card = focused_card();
-        if (!card || (context_.flies(card->uri) && !is_grid(row_)))
+        if (!card)
             return;
-        Rect ring = ring_.value();
-        ring.x += nudge;
-        const float corner = is_grid(row_) ? 14.0f : card->round ? ring.w * 0.5f + 6.0f : 28.0f;
+        const float landed = is_grid(row_) ? 1.0f : context_.landed(card->uri);
         list.push_opacity(tween::stagger(age_, 3 + std::min(row_, 4), 0.09f, 0.6f));
-        list.bordered_rect(is_grid(row_) ? ring : ring.inset(-6), corner, Color::rgb(0x000000, 0.0f), 3, kWhite);
+        ring_.each([&](Rect ring, float corner, float alpha) {
+            ring.x += nudge;
+            list.bordered_rect(ring, corner, Color::rgb(0x000000, 0.0f), 3, kWhite.with_alpha(alpha * landed));
+        });
         list.pop_opacity();
     }
 

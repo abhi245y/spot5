@@ -24,8 +24,8 @@ class Updater
     // Starts the thread, for good. `version` is this app's ("1.2.1"). Call it first
     // thing: an update a power cut left half done is finished through here.
     void start(std::string version);
-    // Settings::updates and update_skipped.
-    void set(int mode, const std::string &skipped);
+    // Settings::updates.
+    void set(int mode);
     // Spot5 is up: the start's check follows a few seconds later.
     void app_ready();
     // check_update, download_update or cancel_update.
@@ -52,7 +52,6 @@ class Updater
     screens::Update status_;
     std::deque<screens::Command> commands_;
     int mode_ = 1;
-    std::string skipped_;
     bool ready_ = false;
 };
 

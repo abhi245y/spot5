@@ -16,25 +16,29 @@ namespace screens
 
 using namespace hui;
 
-// The outline. It leaves its last place and lands on the new one, wherever that has moved to;
-// both places ride along with what scrolls under them, so it never dives or lags behind.
+// The outline. Along a row it leaves its last place and lands on the new one, wherever that has
+// moved to; both ride along with what scrolls under them, so it never dives or lags behind.
+// To another row it does not travel (that would cross headings and empty space, against the
+// scroll): it goes out where it was and comes up on the new place, moving with it.
 class Outline
 {
   public:
-    // `at` names what has the focus; `live` is where that is now; (x, y): where the scrolling
-    // content's origin is now. `apart`: it stands apart from the rest (another column, a button
-    // of another shape): to and from there the outline fades over, it does not stretch.
-    void follow(long at, const gfx::Rect &live, float dt, bool calm, float x = 0.0f, float y = 0.0f, bool apart = false)
+    // `at` names what has the focus, `group` its row; `live` is where that is now and `corner`
+    // its radius; (x, y): where the scrolling content's origin is now.
+    void follow(long at, long group, const gfx::Rect &live, float corner, float dt, bool calm, float x = 0.0f, float y = 0.0f)
     {
         if (!placed_ || at != at_)
         {
-            const gfx::Rect left = placed_ ? now_ : live;
-            from_ = {left.x - x_, left.y - y_, left.w, left.h};
+            const bool other = placed_ && group != group_;
+            const Place left = placed_ ? now_ : Place{live, corner};
+            from_ = {{left.r.x - x_, left.r.y - y_, left.r.w, left.r.h}, left.corner};
+            if (other)
+                gone_ = {{left.r.x, left.r.y - y_, left.r.w, left.r.h}, left.corner};
             go_.start(calm ? 0.08f : 0.30f);
-            if (!placed_ || apart != apart_ || calm)
+            if (!placed_ || other || calm)
                 go_.running = false;
-            age_ = apart != apart_ && placed_ ? 0.0f : 1.0f;
-            apart_ = apart;
+            age_ = other ? 0.0f : 1.0f;
+            group_ = group;
             at_ = at;
             placed_ = true;
         }
@@ -43,20 +47,32 @@ class Outline
         y_ = y;
         go_.update(dt);
         const float e = go_.running ? tween::glide(go_.progress()) : 1.0f;
-        now_ = {tween::lerp(from_.x + x, live.x, e), tween::lerp(from_.y + y, live.y, e), tween::lerp(from_.w, live.w, e),
-                tween::lerp(from_.h, live.h, e)};
+        now_ = {{tween::lerp(from_.r.x + x, live.x, e), tween::lerp(from_.r.y + y, live.y, e), tween::lerp(from_.r.w, live.w, e),
+                 tween::lerp(from_.r.h, live.h, e)},
+                tween::lerp(from_.corner, corner, e)};
     }
     void forget() { placed_ = false; } // the next place is taken without a journey
-    const gfx::Rect &value() const { return now_; }
-    float alpha() const { return tween::smoothstep(age_ / 0.16f); }
+
+    // draw(rect, corner, alpha) for each outline there is: the one that goes, the one that is.
+    template <typename Draw> void each(const Draw &draw) const
+    {
+        if (const float left = 1.0f - age_ / 0.08f; left > 0.0f)
+            draw(gfx::Rect{gone_.r.x, gone_.r.y + y_, gone_.r.w, gone_.r.h}, gone_.corner, left);
+        draw(now_.r, now_.corner, tween::lerp(0.45f, 1.0f, tween::smoothstep(age_ / 0.1f))); // never out of sight
+    }
 
   private:
-    gfx::Rect from_{}, now_{};
+    struct Place
+    {
+        gfx::Rect r{};
+        float corner = 0.0f;
+    };
+    Place from_, now_, gone_;
     float x_ = 0.0f, y_ = 0.0f;
     tween::Timer go_;
-    long at_ = 0;
-    float age_ = 1.0f; // since it faded over
-    bool placed_ = false, apart_ = false;
+    long at_ = 0, group_ = 0;
+    float age_ = 1.0f; // since it changed rows
+    bool placed_ = false;
 };
 
 // How far each card of a shelf has risen: 1 for the one in focus, on its way for those around it.
