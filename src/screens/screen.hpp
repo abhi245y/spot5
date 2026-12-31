@@ -54,7 +54,7 @@ struct Art
 };
 
 // Long-lived things every screen needs.
-struct Clip // a picture of it
+struct Clip // a picture of a Canvas
 {
     std::uint32_t texture = 0;
     float w = 0.0f, h = 0.0f;
@@ -89,6 +89,22 @@ struct Context
     };
     std::optional<SongPick> song_pick;
     bool song_menu_open = false; // set by the shell: screens leave their hints to the menu
+    // Set by the shell while it draws a cover (or the mark) on its way between two screens: neither
+    // of them draws its own then.
+    std::string flying; // its uri ("now": the playing song's cover)
+    bool flies(const std::string &uri) const { return !flying.empty() && uri == flying; }
+    bool open_settings = false; // a screen's Settings button; the shell takes it
+    bool settings_at_updates = false; // Settings opens on its update row the next time
+    bool logo_flying = false;
+};
+
+// The cover a screen is about: when the next screen is about the same thing, it flies there.
+struct KeyCover
+{
+    std::string uri;
+    gfx::Rect rect;
+    float radius = 0.0f;
+    std::uint32_t texture = 0;
 };
 
 // The Spot5 mark filling the square r.
@@ -112,6 +128,7 @@ class Screen
                         ui::Feedback &feedback, std::vector<Command> &commands) = 0;
     // Must not change state (it can be drawn twice in a transition).
     virtual void draw(const Model &model, Frame &frame) const = 0;
+    virtual std::optional<KeyCover> key_cover(const Model &) const { return std::nullopt; }
 };
 
 } // namespace screens

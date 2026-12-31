@@ -61,6 +61,14 @@ inline float expo_out(float t)
     t = clamp01(t);
     return t >= 1.0f ? 1.0f : 1.0f - std::pow(2.0f, -10.0f * t);
 }
+// Leaves and arrives like something with weight (a critically damped spring let go at 0): for
+// things that travel across the screen.
+inline float glide(float t)
+{
+    t = clamp01(t);
+    constexpr float k = 8.5f;
+    return (1.0f - (1.0f + k * t) * std::exp(-k * t)) / (1.0f - (1.0f + k) * std::exp(-k));
+}
 // Overshoots slightly before settling (card pops, star bursts).
 inline float back_out(float t)
 {

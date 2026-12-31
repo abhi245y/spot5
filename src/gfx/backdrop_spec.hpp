@@ -26,6 +26,8 @@ enum class BackdropMode : int
     dots = 9,     // dot matrix with a travelling pulse: c0/c1 base, c2 dots
     vista = 10,   // parallax ridges under a sky, a stand-in game world: c0 sky,
                   // c1 horizon haze, c2 far ridge, c3 near ridge; p0 scroll speed
+    stage = 11,   // a dark room lit by a cover: c0 floor, c1 haze from above, c2 key light at
+                  // (p1, p2), c3 light from below left; p0 0..1 how strongly the key light swells
     // Post overlays, blended over the finished frame:
     scanlines = 20, // CRT lines and vignette: p0 line strength, p1 vignette
     vignette = 21,  // darkened corners: c0 tint, p0 strength

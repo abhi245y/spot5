@@ -280,10 +280,8 @@ class NowPlaying final : public Screen
 
     void draw(const Model &, Frame &frame) const override
     {
-        frame.backdrop.mode = gfx::BackdropMode::aurora; // as Home and the pages
-        for (int i = 0; i < 4; ++i)
-            frame.backdrop.colors[i] = palette_[i].value();
-        frame.backdrop.time = drift_;
+        const Rect art = art_rect();
+        style::light_stage(frame.backdrop, palette_, drift_, art.cx() / gfx::kVirtualWidth, art.cy() / gfx::kVirtualHeight);
 
         gfx::DrawList &list = frame.scene;
         list.gradient_rect({0, 540, gfx::kVirtualWidth, 540}, 0, kClear, Color::rgb(0x000000, 0.45f));
@@ -295,6 +293,15 @@ class NowPlaying final : public Screen
         draw_transport(list);
         draw_focus_ring(list, false);
         draw_hints(frame.overlay);
+    }
+
+    std::optional<KeyCover> key_cover(const Model &model) const override
+    {
+        if (canvas_in_.value > 0.5f)
+            return std::nullopt; // a moving picture of another shape has the cover's place
+        const Rect art = art_rect();
+        const float size = art.w * tween::lerp(kPausedScale, 1.0f, play_.value);
+        return KeyCover{"now", {art.cx() - size * 0.5f, art.cy() - size * 0.5f, size, size}, kArtRadius, model.track.art};
     }
 
     bool uses_back() const
@@ -322,7 +329,7 @@ class NowPlaying final : public Screen
         return queue_ptr_ ? queue_ptr_->playing : -1;
     }
 
-    float appear(int order) const { return tween::stagger(age_, order, 0.07f, 0.55f); }
+    float appear(int order) const { return tween::stagger(age_, order, 0.04f, 0.4f); }
 
     float slide(float in, float distance) const
     {
@@ -856,6 +863,8 @@ class NowPlaying final : public Screen
 
     void draw_artwork(gfx::DrawList &list) const
     {
+        if (context_.flies("now"))
+            return;
         const bool reduced = context_.settings.reduced_motion;
         const float in = appear(1);
         const float live = play_.value;

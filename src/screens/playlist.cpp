@@ -28,7 +28,7 @@ using namespace style;
 const Color kWhite = Color::rgb(0xffffff);
 const Color kBlack = Color::rgb(0x0b0d16);
 
-const Rect kCover{kMargin, 150, 620, 620};
+constexpr Rect kCover = kPageCover;
 constexpr float kColumnX = 800.0f;
 constexpr float kColumnW = kRight - kColumnX;
 constexpr float kActionsY = 452.0f; // top of the action row
@@ -180,6 +180,14 @@ class Playlist final : public Screen
                                                           std::max(0.0f, static_cast<float>(rows - visible_rows())))
                                              : 0.0f;
         scroll_.update(dt, 13.0f);
+        // Between the buttons and the list the focus fades over: they are too unlike to stretch.
+        zone_age_ += dt;
+        if (zone_ != pill_zone_)
+        {
+            pill_zone_ = zone_;
+            zone_age_ = 0.0f;
+            pill_.snap(focus_rect(*page));
+        }
         pill_.target(focus_rect(*page));
         pill_.update(dt, 22.0f);
         apply_palette(*page);
@@ -204,10 +212,7 @@ class Playlist final : public Screen
 
     void draw(const Model &model, Frame &frame) const override
     {
-        frame.backdrop.mode = gfx::BackdropMode::aurora;
-        for (int i = 0; i < 4; ++i)
-            frame.backdrop.colors[i] = palette_[i].value();
-        frame.backdrop.time = context_.settings.reduced_motion ? 0.0f : clock_;
+        light_stage(frame.backdrop, palette_, context_.settings.reduced_motion ? 0.0f : clock_, 0.22f, 0.38f);
         const PlaylistPage *page = model.page.get();
         if (!page)
             return;
@@ -217,6 +222,14 @@ class Playlist final : public Screen
         draw_actions(list);
         draw_tracks(list, model, *page);
         draw_hints(list, model, *page);
+    }
+
+    std::optional<KeyCover> key_cover(const Model &model) const override
+    {
+        if (!model.page)
+            return std::nullopt;
+        return KeyCover{model.page->card.uri, kPageCover, model.page->card.round ? kPageCover.w * 0.5f : kPageCoverRadius,
+                        cover_art(*model.page).texture};
     }
 
   private:
@@ -351,7 +364,9 @@ class Playlist final : public Screen
 
     void draw_cover(gfx::DrawList &list, const PlaylistPage &page) const
     {
-        const float in = tween::stagger(age_, 0, 0.08f, 0.6f);
+        if (context_.flies(page.card.uri))
+            return;
+        const float in = tween::clamp01(tween::stagger(age_, 0, 0.08f, 0.6f));
         const float breathe = context_.settings.reduced_motion ? 0.0f : breath_.value * 0.012f * ui::breathe(clock_, 3.2f);
         const float radius = page.card.round ? kCover.w * 0.5f : 28.0f;
         list.push_opacity(in);
@@ -468,10 +483,11 @@ class Playlist final : public Screen
             return;
         }
 
-        list.push_clip({kColumnX - 40, kListTop - 10, kColumnW + 80, kListBottom - kListTop + 20});
+        const float above = tween::clamp01(scroll_.value);
+        list.push_fade(kListTop - 12.0f - 60.0f * (1.0f - above), kListTop + 14.0f - 60.0f * (1.0f - above), kListBottom - 34.0f, kListBottom + 14.0f);
         if (zone_ == Zone::list)
         {
-            style::focus_plate(list, pill_.value(), 16, 1.0f);
+            style::focus_plate(list, pill_.value(), 16, tween::clamp01(zone_age_ / 0.14f));
         }
         const int first = std::max(0, static_cast<int>(scroll_.value) - 1);
         const int last = std::min(static_cast<int>(page.tracks.size()), first + visible_rows() + 3);
@@ -510,7 +526,7 @@ class Playlist final : public Screen
                 ui::text(list, fonts.mono, clock_text(row.duration_ms), kRight - 6, cy + 8, 22,
                          kWhite.with_alpha(0.62f), gfx::Align::right);
         }
-        list.pop_clip();
+        list.pop_fade();
         list.pop_opacity();
     }
 
@@ -557,6 +573,8 @@ class Playlist final : public Screen
     float clock_ = 0.0f;
     tween::Spring scroll_;
     ui::SpringRect pill_;
+    Zone pill_zone_ = Zone::actions;
+    float zone_age_ = 1.0f; // seconds since the focus came to it
     ui::SpringColor palette_[4];
     tween::Spring breath_;
     HeldStep pages_{Action::page_prev, Action::page_next};

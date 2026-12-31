@@ -14,7 +14,6 @@
 #include "core/tween.hpp"
 #include "screens/parts.hpp"
 #include "screens/style.hpp"
-#include "screens/top_bar.hpp"
 #include "ui/components/keyboard.hpp"
 #include "ui/glyphs.hpp"
 #include "ui/motion.hpp"
@@ -30,8 +29,8 @@ using gfx::Rect;
 using namespace style;
 
 const Color kWhite = Color::rgb(0xffffff);
-// A calm, near-black backdrop.
-const Color kBackdrop[4] = {Color::rgb(0x0b0b0d), Color::rgb(0x111114), Color::rgb(0x1c1c20), Color::rgb(0x232328)};
+// Calm, so that the results have the colours: a night blue.
+const Color kBackdrop[4] = {Color::rgb(0x06080d), Color::rgb(0x0d1420), Color::rgb(0x1d3550), Color::rgb(0x1a2440)};
 
 constexpr float kSearchWait = 0.4f;   // seconds after the last key
 constexpr std::size_t kShortest = 2;  // characters worth searching for
@@ -122,7 +121,8 @@ class SearchScreen final : public Screen
 
     void enter() override
     {
-        age_ = 0.0f;
+        age_ = entered_ ? 10.0f : 0.2f; // the entrance plays once: coming back is quick
+        entered_ = true;
         fresh_ = true;
     }
 
@@ -199,29 +199,25 @@ class SearchScreen final : public Screen
 
     void draw(const Model &model, Frame &frame) const override
     {
-        frame.backdrop.mode = gfx::BackdropMode::aurora;
+        frame.backdrop.mode = gfx::BackdropMode::stage;
+        frame.backdrop.params[1] = 0.3f;
+        frame.backdrop.params[2] = -0.1f;
         for (int i = 0; i < 4; ++i)
             frame.backdrop.colors[i] = kBackdrop[i];
         frame.backdrop.time = context_.settings.reduced_motion ? 0.0f : clock_ * 0.5f;
 
         gfx::DrawList &list = frame.scene;
-        draw_top_bar(list, context_, model, Tab::search, tween::stagger(age_, 0, 0.05f, 0.5f));
         const float in = tween::stagger(age_, 1, 0.07f, 0.5f);
         list.push_opacity(in);
         draw_field(list);
+        list.push_fade(kNoTop, kNoTop, kFootFrom, kFootTo);
         list.push_clip({0, kViewTop - 8, gfx::kVirtualWidth, gfx::kVirtualHeight - kViewTop + 8});
         list.push_transform(1.0f, 0, 0, 0, kViewTop - scroll_.value);
         draw_body(list, model);
         list.pop_transform();
         list.pop_clip();
+        list.pop_fade();
         list.pop_opacity();
-        // The shelf peeking in at the bottom fades out under the hints.
-        if (!open_ && wanted().size() >= kShortest)
-        {
-            list.gradient_rect({0, 925, gfx::kVirtualWidth, 65}, 0, kBackdrop[1].with_alpha(0.0f),
-                               kBackdrop[1].with_alpha(0.96f));
-            list.rounded_rect({0, 990, gfx::kVirtualWidth, 90}, 0, kBackdrop[1].with_alpha(0.96f));
-        }
         draw_hints(list, model);
         if (open_)
         {
@@ -788,7 +784,6 @@ class SearchScreen final : public Screen
             hints[count++] = {ui::Button::circle, zone_ == Zone::field ? "Home" : "Search field"};
             if (model.has_track)
                 hints[count++] = {ui::Button::triangle, "Now Playing"};
-            hints[count++] = {ui::Button::l1, "Library"};
             hints[count++] = {ui::Button::touchpad, "Settings \xC2\xB7 Hold to quit"};
         }
         ui::draw_hints(list, context_.fonts, style::hint_style(), hints, count, kRight, true, style::hint_layout());
@@ -806,6 +801,7 @@ class SearchScreen final : public Screen
     Zone zone_ = Zone::field;
     Zone ringed_ = Zone::field; // the ring's zone last frame
     int index_[kZones] = {};
+    bool entered_ = false;
     float age_ = 0.0f;
     float clock_ = 0.0f;
     tween::Spring scroll_;

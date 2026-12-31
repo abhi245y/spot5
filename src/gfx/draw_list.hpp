@@ -99,8 +99,9 @@ struct Instance
     float border_color[4]; // rgba
     float params[4];       // radius|range|start angle, border|thickness, softness|font slot, shape
     float extra[4];        // uv rect, segment endpoints, rotation or sweep (per shape)
+    float fade[4];         // y where it starts and is all there, y where it goes and is gone
 };
-static_assert(sizeof(Instance) == 96);
+static_assert(sizeof(Instance) == 112);
 
 // One vertex of a filled polygon mesh.
 struct MeshVertex
@@ -137,6 +138,11 @@ class DrawList
     // Horizontal gradient (left to right).
     void gradient_rect_h(const Rect &r, float radius, Color left, Color right);
     void bordered_rect(const Rect &r, float radius, Color fill, float border, Color border_color);
+    // What is drawn until pop_fade melts away towards the top (gone at `top`, whole from
+    // `whole_from`) and the bottom (whole until `whole_to`, gone at `bottom`), pixel by pixel:
+    // scrolled content needs no bars painted over a moving backdrop. Meshes are not faded.
+    void push_fade(float top, float whole_from, float whole_to, float bottom);
+    void pop_fade();
     // Rectangle whose corners are cut at 45 degrees by `cut` pixels (sci-fi
     // panels, tags). border > 0 adds an inner border like bordered_rect.
     void chamfer_rect(const Rect &r, float cut, Color fill, float border = 0.0f,
@@ -165,6 +171,10 @@ class DrawList
     // images that fade out need no cover-up rectangle.
     void image_gradient(std::uint32_t texture, const Rect &r, const Rect &uv, Color top,
                         Color bottom, float radius = 0.0f);
+    // Its left part (`left` of the width) and lower part (`below` of the height) melt into what
+    // is behind, pixel by pixel.
+    void image_melt(std::uint32_t texture, const Rect &r, const Rect &uv, Color tint, float left,
+                    float below);
     // The blurred copy of what is behind r (see gfx::Renderer), for frosted
     // panels. texture is the frame's glass texture.
     void glass(std::uint32_t texture, const Rect &r, float radius, Color tint);
@@ -231,6 +241,12 @@ class DrawList
     std::vector<Rect> clips_;
     std::vector<Transform> transforms_;
     std::vector<float> opacities_;
+    struct Fade
+    {
+        float y[4] = {-2e6f, -1e6f, 1e6f, 2e6f};
+    };
+    std::vector<Fade> fades_;
+    Fade fade_;
     Transform transform_;
     float opacity_ = 1.0f;
     std::vector<GlyphQuad> glyph_scratch_;

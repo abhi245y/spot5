@@ -59,9 +59,18 @@ grep -E 'src/screens.*warning|host/.*warning' -A4 "$build/build.log" | head -40 
 output=${1:-"$root/build/preview"}
 mkdir -p "$output"
 run_preview() {
-    EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe \
-        "$build/spt_preview" "$root/assets" "$output"
+    local i shards=${PREVIEW_SHARDS:-4} pids=()
+    for ((i = 0; i < shards; i++)); do
+        PREVIEW_SHARD=$i/$shards EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe \
+            LP_NUM_THREADS=3 "$build/spt_preview" "$root/assets" "$output" &
+        pids+=($!)
+    done
+    for i in "${pids[@]}"; do wait "$i"; done
 }
+if [[ -n ${PREVIEW_VIDEO:-} ]]; then # one film of every frame in place of pictures
+    EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe "$build/spt_preview" "$root/assets" "$output"
+    exit
+fi
 run_preview
 # Home covers the fixture lacks: fetch them (public CDN), then render again.
 missing="$root/tests/home-fixture/missing-covers.txt"

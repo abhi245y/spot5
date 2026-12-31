@@ -1,11 +1,10 @@
 // spot5 - Control Room: the app's settings, opened with the touchpad.
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// Adapted from ps5-homebrew-ui src/concepts/settings.cpp (GPL-3.0-or-later,
-// BlackBearReloaded): one spring focus between rail and rows, slider /
-// stepper / toggle drawn from shapes and springs, footer and hint
-// cross-fades, the frosted confirm dialog, the "Saved" toast. Added: an info
-// row, a name row that opens the kit keyboard in a sheet, three dialogs.
+// Rows stand on the lit stage of the other screens. The one in focus opens and
+// says what it does; the page scrolls to keep it in view. The controls (slider,
+// stepper, toggle), the frosted dialog and the "Saved" toast started as
+// ps5-homebrew-ui src/concepts/settings.cpp (GPL-3.0-or-later, BlackBearReloaded).
 
 #include "screens/control_room.hpp"
 
@@ -17,6 +16,9 @@
 #include <string>
 
 #include "core/tween.hpp"
+#include "screens/focus.hpp"
+#include "screens/links.hpp"
+#include "screens/qr.hpp"
 #include "screens/style.hpp"
 #include "screens/timezones.hpp"
 #include "ui/components/keyboard.hpp"
@@ -34,41 +36,48 @@ namespace
 using gfx::Color;
 using gfx::Rect;
 
-// ---- the design language (settings.cpp, accent turned toward the app's green) ----
+// ---- the look ----
 
-const Color kInk = Color::rgb(0xe9f3ef);
-const Color kAccent = Color::rgb(0x45e0a0);
-const Color kDanger = Color::rgb(0xff8f8f);
-const Color kDeep = Color::rgb(0x08170f);
-const Color kSurface = Color::rgb(0x11241b);
-const Color kClear = Color::rgb(0x000000, 0.0f);
+const Color kInk = style::kInk;
+const Color kAccent = style::kGreen;
+const Color kDanger = style::kDanger;
+const Color kDeep = Color::rgb(0x070d0a);
+const Color kSurface = Color::rgb(0x151b19);
+const Color kClear = style::kClear;
 
 constexpr float kPi = 3.14159265f;
 constexpr float kMargin = 96.0f;
-constexpr float kRadius = 18.0f;
+constexpr float kRadius = 20.0f;
 constexpr float kPanelRadius = 28.0f;
 
-constexpr float kRailW = 372.0f;
-constexpr float kRailY = 236.0f;
-constexpr float kRailH = 72.0f;
-constexpr float kRailPitch = 84.0f;
+constexpr float kTop = 226.0f; // both columns start here
+constexpr float kRailW = 340.0f;
+constexpr float kRailH = 68.0f;
+constexpr float kRailPitch = 78.0f;
 
-constexpr Rect kPanel{504.0f, 236.0f, 1320.0f, 692.0f};
-constexpr float kPanelPad = 24.0f;
-constexpr float kRowPad = 28.0f;
-constexpr float kRowsY = kPanel.y + 104.0f;
-constexpr float kRowH = 72.0f;
-constexpr float kRowPitch = 80.0f;
-constexpr float kFooterY = kPanel.y + kPanel.h - 84.0f;
-constexpr float kTileH = 150.0f; // About: two lines of tiles above two action rows
-constexpr float kTileGap = 16.0f;
+constexpr float kRowsX = 520.0f;
+constexpr float kRowsW = style::kRight - kRowsX;
+constexpr float kRowPad = 32.0f;
+constexpr float kRowH = 78.0f; // closed; open, its help stands below
+constexpr float kRowGap = 12.0f;
+constexpr float kHelpSize = 24.0f;
+constexpr float kHelpLine = 34.0f;
+constexpr float kHelpW = 1060.0f;
+constexpr float kViewBottom = 936.0f; // rows in use stay above the hints
+
+// What stands above a page's rows.
+constexpr float kDeviceH = 132.0f;
+constexpr float kAccountH = 150.0f;
+constexpr float kAboutH = 312.0f;
+constexpr float kHeroGap = 30.0f;
 
 constexpr float kSliderW = 440.0f;
 constexpr float kToggleW = 84.0f;
 constexpr float kToggleH = 44.0f;
 constexpr float kStepperW = 300.0f;
 
-constexpr Rect kDialog{560.0f, 348.0f, 800.0f, 384.0f};
+constexpr float kDialogW = 840.0f;
+constexpr int kDialogLines = 9;
 constexpr Rect kSheet{360.0f, 300.0f, 1200.0f, 600.0f};
 constexpr Rect kPicker{510.0f, 170.0f, 900.0f, 740.0f};
 constexpr float kPickerRowH = 62.0f;
@@ -92,12 +101,13 @@ enum class Field : std::uint8_t
     canvas,
     share,
     device_name,
-    account,
     forget,
     reduce_motion,
     resolution,
     timezone,
     song_menu,
+    updates,
+    check_update,
     clear_cache,
     reset,
     quit,
@@ -113,13 +123,13 @@ enum class Kind : std::uint8_t
     action,  // confirm asks first (dialog)
     name,    // shows a name; confirm opens the keyboard
     choose,  // shows a value; confirm opens a list to pick from
-    info,    // shows a value; nothing to do
+    update,  // shows how far the update is; confirm does what comes next
 };
 
 struct Row
 {
     const char *label;
-    const char *description;
+    const char *help; // the style of docs: 2 to 4 short sentences, plain words
     Kind kind;
     Field field;
 };
@@ -127,80 +137,113 @@ struct Row
 struct Category
 {
     const char *name;
-    const char *summary;
     const Row *rows;
     int count;
 };
 
+// Audio quality says what this account can have.
+constexpr const char *kQualityFree =
+    "Higher sounds better and uses more data. Free accounts go up to 160 kbps. You need Spotify Premium for "
+    "320 kbps. Changes take effect on the next song or the one after.";
+constexpr const char *kQualityPremium =
+    "Higher sounds better and uses more data. You can choose up to 320 kbps. Lossless needs a plan that "
+    "includes it. Changes take effect on the next song or the one after.";
+
 constexpr Row kPlaybackRows[] = {
-    {"Audio quality", "Higher sounds better and uses more data. Applies from the next track.",
+    {"Audio quality",
+     "Higher sounds better and uses more data. Lossless gives you the highest quality and uses the most data. "
+     "Changes take effect on the next song or the one after.",
      Kind::stepper, Field::quality},
-    {"Volume", "This console's own level, on top of the volume set on your phone.", Kind::slider,
-     Field::volume},
-    {"Phone controls volume", "The volume buttons on your phone also turn this console up and down.",
+    {"Console volume",
+     "How loud music plays on this PS5, from 0 to 10. At 0 you hear nothing. At 10 you hear the full volume "
+     "set on your phone.",
+     Kind::slider, Field::volume},
+    {"Phone volume buttons",
+     "Use your phone's volume buttons in Spotify to turn this PS5 up or down. Turn this off to keep the "
+     "console volume separate.",
      Kind::toggle, Field::phone_volume},
-    {"Background play", "Music goes on in games and after you close Spot5. Needs an ELF loader. A change stops the song.",
+    {"Background play",
+     "Music keeps playing in games and after you close Spot5. You need an ELF loader running on your PS5. "
+     "Changing this setting stops the song.",
      Kind::toggle, Field::background},
-    {"Control Center card", "With Background play on, press PS for music controls. Not there? Restart the PS5.",
+    {"Control Center card",
+     "Press the PS button to see Spot5's music controls in the Control Center. Background play needs to be on. "
+     "If the card doesn't appear, restart your PS5.",
      Kind::toggle, Field::card},
-    {"Lyrics", "Sends title, artist, length and album to LRCLIB; Lastwave Lyrics may get all but album.",
+    {"Lyrics",
+     "Shows lyrics on Now Playing. Spot5 sends the song title, artist, length and album to LRCLIB. It may also "
+     "send the title, artist and length to Lastwave Lyrics.",
      Kind::toggle, Field::lyrics},
 };
+constexpr Row kDisplayRows[] = {
+    {"Resolution",
+     "How sharp Spot5's menus and text look. Choose the resolution that matches your TV. Changes take effect "
+     "the next time you start Spot5.",
+     Kind::stepper, Field::resolution},
+    {"Reduce motion",
+     "Uses short fades instead of slides and zooms. Backgrounds stay still and Canvas videos don't play.",
+     Kind::toggle, Field::reduce_motion},
+    {"Canvas",
+     "Some songs have a short video that plays on a loop. Show it in place of the album cover. Canvas stays "
+     "off while Reduce motion is on.",
+     Kind::toggle, Field::canvas},
+    {"Song menu",
+     "How the menu opens when you press the Options button on a song. Side panel opens on the right of the "
+     "screen. Pop-up opens next to the song.",
+     Kind::stepper, Field::song_menu},
+};
 constexpr Row kDeviceRows[] = {
-    {"Name", "How this console appears in Spotify's device list. Reconnects to apply.", Kind::name,
-     Field::device_name},
-    {"Time zone", "Shapes Home's morning and evening shelves. Applies when Home next refreshes.",
+    {"Device name", "The name you see for this PS5 in Spotify's device list. Spot5 reconnects when you change it.",
+     Kind::name, Field::device_name},
+    {"Time zone",
+     "Decides which morning and evening shelves you see on Home. Automatic uses your PS5's time zone. Changes "
+     "take effect the next time Home refreshes.",
      Kind::choose, Field::timezone},
 };
 constexpr Row kAccountRows[] = {
-    {"Signed in as", "The Spotify account this console plays for.", Kind::info, Field::account},
-    {"Forget this login", "Deletes the saved login from this console. You will need to sign in again.",
-     Kind::action, Field::forget},
-    {"Song note", "Keeps a small note of the current song on this console, for other apps to show.",
+    {"Share current song",
+     "Keeps a small file on this PS5 with the song you're playing. Other homebrew apps can use it to show what "
+     "you're listening to.",
      Kind::toggle, Field::share},
-};
-constexpr Row kDisplayRows[] = {
-    {"Resolution", "How sharp everything is drawn. 4K matches a 4K TV. Applies the next time the app starts.",
-     Kind::stepper, Field::resolution},
-    {"Reduce motion", "Replaces slides, zooms and overshoot with short fades.", Kind::toggle,
-     Field::reduce_motion},
-    {"Canvas", "Plays the short Spotify video some songs have as their cover. Off while Reduce motion is on.",
-     Kind::toggle, Field::canvas},
-    {"Song menu", "How Options on a song opens its menu: a panel from the right edge, or a pop-up at the song.",
-     Kind::stepper, Field::song_menu},
+    {"Forget this login",
+     "Deletes your saved login from this PS5. You'll need to sign in again. Spotify on your phone stays signed in.",
+     Kind::action, Field::forget},
 };
 constexpr Row kAboutRows[] = {
-    {"Clear cache", "Deletes saved covers, Home and Library; they download again as you browse.",
+    {"Updates",
+     "Off never checks. Ask first checks when Spot5 starts and tells you if there's an update. Automatic also "
+     "downloads it. You choose when to install it.",
+     Kind::stepper, Field::updates},
+    {"Check now",
+     "Looks for a new version of Spot5 now. Spot5 checks the developer's signature on every update before "
+     "installing it.",
+     Kind::update, Field::check_update},
+    {"Clear cache",
+     "Deletes saved album covers and saved copies of Home and Your Library. Spot5 downloads them again as you "
+     "browse. Your login and settings stay.",
      Kind::action, Field::clear_cache},
-    {"Reset all settings", "Returns every option on these pages to its default value.",
-     Kind::action, Field::reset},
+    {"Reset all settings", "Returns every setting to its original value. You stay signed in.", Kind::action,
+     Field::reset},
 };
 constexpr Row kQuitRows[] = {
-    {"Quit Spot5", "The music stops and the app closes.",
-     Kind::action, Field::quit},
+    {"Quit Spot5", "Stops the music and closes Spot5. You can also hold the touchpad to quit.", Kind::action,
+     Field::quit},
 };
 
+constexpr int kDevice = 2;
+constexpr int kAccount = 3;
 constexpr int kAbout = 4;
 constexpr int kQuit = 5;
 constexpr Category kCategories[] = {
-    {"Playback", "Sound quality and how loud this console plays.", kPlaybackRows, 6},
-    {"Device", "How this console shows up in Spotify, and its local time.", kDeviceRows, 2},
-    {"Account", "Who is signed in, and what other apps may see.", kAccountRows, 3},
-    {"Display", "How sharp and how calm the interface is, and how menus open.", kDisplayRows, 4},
-    {"About", "What this app is built from, its saved data, and the way back to its defaults.", kAboutRows, 2},
-    {"Quit", "Close the app.", kQuitRows, 1},
+    {"Playback", kPlaybackRows, 6}, {"Display", kDisplayRows, 4}, {"Device", kDeviceRows, 2},
+    {"Account", kAccountRows, 2},   {"About", kAboutRows, 4},     {"Quit", kQuitRows, 1},
 };
 constexpr int kCategoryCount = 6;
 
 constexpr const char *kQualities[] = {"96 kbps", "160 kbps", "320 kbps", "Lossless"};
 constexpr const char *kResolutions[] = {"1080p", "1440p", "4K"};
 constexpr const char *kSongMenus[] = {"Side panel", "Pop-up"};
-constexpr const char *kMotionNotes[] = {
-    "Screens fade instead of sliding",
-    "Backdrops and glows hold still",
-    "No overshoot on switches and dialogs",
-    "Sounds and focus work as before",
-};
+constexpr const char *kUpdates[] = {"Off", "Ask first", "Automatic"};
 
 enum class HintMode : std::uint8_t
 {
@@ -212,7 +255,6 @@ enum class HintMode : std::uint8_t
     action,
     name,
     choose,
-    info,
     dialog,
     keyboard,
     picker,
@@ -225,6 +267,9 @@ enum class Ask : std::uint8_t
     clear,
     reset,
     quit,
+    download,
+    stop,
+    install,
 };
 
 struct Control
@@ -236,6 +281,7 @@ struct Control
     tween::Bounce thumb;
     tween::Timer change;
     ui::Pulse press;
+    tween::Spring open; // 1: its row shows the help
 };
 
 float as_float(int value)
@@ -245,15 +291,22 @@ float as_float(int value)
 
 Rect rail_rect(int category)
 {
-    return {kMargin, kRailY + as_float(category) * kRailPitch, kRailW, kRailH};
+    return {kMargin, kTop + as_float(category) * kRailPitch, kRailW, kRailH};
 }
 
-Rect row_rect(int category, int row)
+float hero_height(int category)
 {
-    float y = kRowsY + as_float(row) * kRowPitch;
-    if (category == kAbout)
-        y += 2.0f * (kTileH + kTileGap) + 8.0f; // the action sits under the fact tiles
-    return {kPanel.x + kPanelPad, y, kPanel.w - 2.0f * kPanelPad, kRowH};
+    switch (category)
+    {
+    case kDevice:
+        return kDeviceH + kHeroGap;
+    case kAccount:
+        return kAccountH + kHeroGap;
+    case kAbout:
+        return kAboutH + kHeroGap;
+    default:
+        return 0.0f;
+    }
 }
 
 float centred(float cy, float size)
@@ -273,9 +326,9 @@ class ControlRoom final : public Screen
             control.level.snap(as_float(control.seen));
             control.thumb.snap(as_float(control.seen));
         }
-        focus_.snap(rail_rect(0));
         marker_.snap(rail_rect(0).y);
-        footer_shown_ = footer_previous_ = footer_text();
+        for (int i = 0; i < 4; ++i)
+            light_[i].snap(light(nullptr, i));
 
         keyboard_.style.theme = keyboard_theme(kAccent, kDeep, kSurface);
         keyboard_.style.bindings = ui::KeyboardBindings::standard();
@@ -307,6 +360,15 @@ class ControlRoom final : public Screen
         picker_open_ = false;
         close_ = false;
         column_ = Column::rail;
+        scroll_.snap(0.0f);
+        if (context_.settings_at_updates) // a note said there is something to see
+        {
+            category_ = previous_ = kAbout;
+            row_[kAbout] = 1;
+            column_ = Column::rows;
+            context_.settings_at_updates = false;
+        }
+        ring_.forget();
     }
 
     void update(const Model &model, const InputFrame &input, float dt, ui::Feedback &feedback,
@@ -322,19 +384,31 @@ class ControlRoom final : public Screen
             drift_ += dt;
 
         if (ask_ != Ask::none)
-            update_dialog(input, feedback, commands);
+            update_dialog(model, input, feedback, commands);
         else if (sheet_open_)
             update_sheet(input, feedback);
         else if (picker_open_)
             update_picker(input, feedback);
         else
-            update_screen(input, feedback);
+            update_screen(model, input, feedback, commands);
         update_toast(dt, feedback);
 
         animate_controls(dt, calm);
-        focus_.target(column_ == Column::rail ? rail_rect(category_)
-                                              : row_rect(category_, row_[category_]));
-        focus_.update(dt, calm ? 36.0f : 20.0f);
+        for (std::size_t i = 0; i < kFieldCount; ++i)
+        {
+            const bool open = column_ == Column::rows && focused_row().field == static_cast<Field>(i);
+            controls_[i].open.target = open ? 1.0f : 0.0f;
+            controls_[i].open.update(dt, calm ? 60.0f : 19.0f);
+        }
+        scroll_.target = scroll_goal();
+        scroll_.update(dt, calm ? 60.0f : 13.0f);
+        const long at = (column_ == Column::rail ? 0 : 1000) + category_ * 100 + (column_ == Column::rail ? 0 : row_[category_]);
+        ring_.follow(at, target_rect(), dt, calm, 0.0f, column_ == Column::rail ? 0.0f : -scroll_.value, column_ == Column::rail);
+        for (int i = 0; i < 4; ++i)
+        {
+            light_[i].target(light(&model, i));
+            light_[i].update(dt, 2.0f);
+        }
         marker_.target = rail_rect(category_).y;
         marker_.update(dt, calm ? 36.0f : 16.0f);
         refuse_.update(dt, 9.0f);
@@ -359,13 +433,6 @@ class ControlRoom final : public Screen
         toast_.target = toast_left_ > 0.0f ? 1.0f : 0.0f;
         toast_.update(dt, calm ? 40.0f : 13.0f);
 
-        if (const char *wanted = footer_text(); wanted != footer_shown_)
-        {
-            footer_previous_ = footer_shown_;
-            footer_shown_ = wanted;
-            footer_.start(calm ? 0.12f : 0.24f);
-        }
-        footer_.update(dt);
         if (const HintMode wanted = hint_mode(); wanted != hints_shown_)
         {
             hints_previous_ = hints_shown_;
@@ -377,20 +444,15 @@ class ControlRoom final : public Screen
 
     void draw(const Model &model, Frame &frame) const override
     {
-        frame.backdrop.mode = gfx::BackdropMode::dots;
-        frame.backdrop.colors[0] = Color::rgb(0x061109);
-        frame.backdrop.colors[1] = Color::rgb(0x0c2a1c);
-        frame.backdrop.colors[2] = Color::rgb(0x2f8f62);
-        frame.backdrop.time = drift_;
+        style::light_stage(frame.backdrop, light_, drift_, 0.1f, 0.12f);
 
         gfx::DrawList &list = frame.scene;
         const float back = std::max({dialog_.value, sheet_.value, picker_.value});
         list.push_transform(1.0f - 0.03f * back * travel(), 960, 540, 0, 0);
-        draw_header(list);
         draw_rail(list);
-        draw_panel(list);
         draw_focus(list);
         draw_rail_labels(list);
+        list.push_fade(style::kNoTop, style::kNoTop, style::kFootFrom + 40.0f, style::kFootTo + 6.0f);
         if (leave_.running)
         {
             const float t = leave_.progress();
@@ -398,8 +460,9 @@ class ControlRoom final : public Screen
                           -change_direction_ * 18.0f * tween::cubic_in(t) * travel(), 10.0f);
         }
         draw_category(list, model, category_, 1.0f, 0.0f, content_age_);
-        draw_footer(list);
+        list.pop_fade();
         list.pop_transform();
+        style::hint_fade(list);
         if (back > 0.01f)
             list.rounded_rect({0, 0, gfx::kVirtualWidth, gfx::kVirtualHeight}, 0,
                               kDeep.with_alpha(0.6f * back));
@@ -407,7 +470,7 @@ class ControlRoom final : public Screen
         if (dialog_.value > 0.01f)
         {
             frame.glass = true;
-            draw_dialog(frame.overlay, frame.glass_texture);
+            draw_dialog(frame.overlay, frame.glass_texture, model);
         }
         if (sheet_.value > 0.01f)
         {
@@ -461,6 +524,8 @@ class ControlRoom final : public Screen
             return s.resolution;
         case Field::song_menu:
             return s.song_menu;
+        case Field::updates:
+            return s.updates;
         default:
             return 0;
         }
@@ -475,6 +540,7 @@ class ControlRoom final : public Screen
         case Field::quality:
             return lossless_capable_ ? 3 : (premium_ ? 2 : 1);
         case Field::resolution:
+        case Field::updates:
             return 2;
         default:
             return 1;
@@ -520,6 +586,9 @@ class ControlRoom final : public Screen
         case Field::song_menu:
             s.song_menu = next;
             break;
+        case Field::updates:
+            s.updates = next;
+            break;
         default:
             return;
         }
@@ -552,19 +621,66 @@ class ControlRoom final : public Screen
         return context_.settings.reduced_motion ? 0.0f : 1.0f;
     }
 
-    const char *footer_text() const
+    // What a row says when it is open.
+    std::string help(const Row &row, const Model *model) const
+    {
+        if (row.field == Field::quality)
+            return !premium_ ? kQualityFree : !lossless_capable_ ? kQualityPremium : row.help;
+        if (row.field == Field::check_update && model && model->update.state == Update::State::failed && !model->update.message.empty())
+            return model->update.message;
+        return row.help;
+    }
+
+    float help_height(const Row &row) const
+    {
+        const std::string text = help(row, nullptr);
+        const std::size_t lines = context_.fonts.regular.font->wrap(text, kHelpSize, kHelpW).size();
+        return kHelpLine * as_float(static_cast<int>(lines)) + 14.0f;
+    }
+
+    Rect row_rect(int category, int row) const
+    {
+        const Row *rows = kCategories[category].rows;
+        float y = kTop + hero_height(category) - (category == category_ ? scroll_.value : previous_scroll_);
+        for (int i = 0; i < row; ++i)
+            y += kRowH + kRowGap + open_height(rows[i]);
+        return {kRowsX, y, kRowsW, kRowH + open_height(rows[row])};
+    }
+    float open_height(const Row &row) const
+    {
+        const float open = control(row.field).open.value;
+        return open > 0.001f ? open * help_height(row) : 0.0f;
+    }
+
+    // Far enough down that the open row, and a bit of the next, stand above the hints.
+    float scroll_goal() const
     {
         if (column_ == Column::rail)
-            return kCategories[category_].summary;
-        const Row &row = focused_row();
-        if (row.field == Field::quality)
+            return 0.0f;
+        const int row = row_[category_];
+        const bool last = row + 1 == kCategories[category_].count;
+        const float bottom = kTop + hero_height(category_) + as_float(row) * (kRowH + kRowGap) + kRowH +
+                             help_height(focused_row()) + (last ? 0.0f : kRowGap + kRowH * 0.6f);
+        return std::max(0.0f, bottom - kViewBottom);
+    }
+
+    Rect target_rect() const
+    {
+        return column_ == Column::rail ? rail_rect(category_) : row_rect(category_, row_[category_]);
+    }
+
+    // The light: the playing cover's colours, else the app's own green.
+    static Color light(const Model *model, int i)
+    {
+        if (model && model->has_track && model->track.has_palette)
         {
-            if (!premium_)
-                return "Up to 160 kbps on free accounts. 320 kbps requires Spotify Premium.";
-            if (!lossless_capable_)
-                return "Higher sounds better and uses more data. Lossless is a Premium Platinum quality.";
+            const style::AlbumPalette &p = model->track.palette;
+            const Color colours[4] = {gfx::mix(p.dark, Color::rgb(0x05060c), 0.65f), gfx::mix(p.dark, p.mid, 0.12f),
+                                      gfx::mix(p.mid, p.dark, 0.35f), gfx::mix(p.mid, p.accent, 0.12f)};
+            return colours[i];
         }
-        return row.description;
+        const Color own[4] = {Color::rgb(0x040807), Color::rgb(0x0a1a16), gfx::mix(kAccent, style::kDeep, 0.78f), Color::rgb(0x0e3f4a)};
+        return own[i];
     }
 
     HintMode hint_mode() const
@@ -590,8 +706,8 @@ class ControlRoom final : public Screen
             return HintMode::name;
         case Kind::choose:
             return HintMode::choose;
-        case Kind::info:
-            return HintMode::info;
+        case Kind::update:
+            return HintMode::action;
         default:
             return HintMode::action;
         }
@@ -611,10 +727,12 @@ class ControlRoom final : public Screen
     void show_category(int next, ui::Feedback &feedback)
     {
         previous_ = category_;
+        previous_scroll_ = scroll_.value;
         change_direction_ = next > category_ ? 1.0f : -1.0f;
         category_ = next;
+        scroll_.snap(column_ == Column::rows ? scroll_goal() : 0.0f);
         leave_.start(context_.settings.reduced_motion ? 0.1f : 0.14f);
-        content_age_ = -0.06f;
+        content_age_ = -0.03f;
         feedback.play(audio::Cue::tab, 1.1f - 0.045f * as_float(next),
                       ui::pan_for_x(rail_rect(next).cx()));
     }
@@ -628,7 +746,7 @@ class ControlRoom final : public Screen
             show_category(next, feedback);
     }
 
-    void update_screen(const InputFrame &input, ui::Feedback &feedback)
+    void update_screen(const Model &model, const InputFrame &input, ui::Feedback &feedback, std::vector<Command> &commands)
     {
         if (input.is_pressed(Action::jump_prev))
             step_category(-1, input, feedback);
@@ -637,7 +755,7 @@ class ControlRoom final : public Screen
         else if (column_ == Column::rail)
             update_rail(input, feedback);
         else
-            update_rows(input, feedback);
+            update_rows(model, input, feedback, commands);
     }
 
     void update_rail(const InputFrame &input, ui::Feedback &feedback)
@@ -674,7 +792,7 @@ class ControlRoom final : public Screen
         if (column_ == Column::rows)
             return;
         column_ = Column::rows;
-        feedback.play(cue, 1.0f, ui::pan_for_x(kPanel.cx()));
+        feedback.play(cue, 1.0f, ui::pan_for_x(kRowsX + kRowsW * 0.5f));
     }
 
     void leave_rows(ui::Feedback &feedback, audio::Cue cue)
@@ -683,7 +801,7 @@ class ControlRoom final : public Screen
         feedback.play(cue, 1.0f, ui::pan_for_x(rail_rect(category_).cx()));
     }
 
-    void update_rows(const InputFrame &input, ui::Feedback &feedback)
+    void update_rows(const Model &model, const InputFrame &input, ui::Feedback &feedback, std::vector<Command> &commands)
     {
         const Category &category = kCategories[category_];
         int &row = row_[category_];
@@ -702,7 +820,7 @@ class ControlRoom final : public Screen
             }
             row = next;
             feedback.play(audio::Cue::focus, 1.04f - 0.03f * as_float(next),
-                          ui::pan_for_x(kPanel.cx()));
+                          ui::pan_for_x(kRowsX + kRowsW * 0.5f));
             break;
         }
         case Direction::left:
@@ -721,7 +839,7 @@ class ControlRoom final : public Screen
             break;
         }
         if (input.is_pressed(Action::confirm))
-            activate(category.rows[row], feedback);
+            activate(model, category.rows[row], input, feedback, commands);
         if (input.is_pressed(Action::back))
             leave_rows(feedback, audio::Cue::back);
     }
@@ -745,7 +863,16 @@ class ControlRoom final : public Screen
             feedback.play(audio::Cue::slider, 0.94f + 0.06f * as_float(next), pan);
     }
 
-    void activate(const Row &row, ui::Feedback &feedback)
+    void ask(Ask what, ui::Feedback &feedback)
+    {
+        ask_ = last_ask_ = what;
+        // Cancel first where something is lost; what is good for the user is ready to press.
+        choice_ = what == Ask::download || what == Ask::install ? 1 : 0;
+        choice_position_.snap(as_float(choice_));
+        feedback.play(audio::Cue::modal_open);
+    }
+
+    void activate(const Model &model, const Row &row, const InputFrame &input, ui::Feedback &feedback, std::vector<Command> &commands)
     {
         switch (row.kind)
         {
@@ -769,14 +896,34 @@ class ControlRoom final : public Screen
             break;
         }
         case Kind::action:
-            ask_ = row.field == Field::forget        ? Ask::forget
-                   : row.field == Field::clear_cache ? Ask::clear
-                   : row.field == Field::reset       ? Ask::reset
-                                                     : Ask::quit;
-            last_ask_ = ask_;
-            choice_ = 0; // the safe choice
-            choice_position_.snap(0.0f);
-            feedback.play(audio::Cue::modal_open);
+            ask(row.field == Field::forget        ? Ask::forget
+                : row.field == Field::clear_cache ? Ask::clear
+                : row.field == Field::reset       ? Ask::reset
+                                                  : Ask::quit,
+                feedback);
+            break;
+        case Kind::update:
+            switch (model.update.state)
+            {
+            case Update::State::available:
+                ask(Ask::download, feedback);
+                break;
+            case Update::State::downloading:
+                ask(Ask::stop, feedback);
+                break;
+            case Update::State::ready:
+                ask(Ask::install, feedback);
+                break;
+            case Update::State::checking:
+            case Update::State::verifying:
+                refuse(input, feedback);
+                break;
+            default:
+                feedback.play(audio::Cue::select);
+                control(row.field).press.trigger();
+                commands.push_back(Command::check_update);
+                break;
+            }
             break;
         case Kind::name:
             sheet_open_ = true;
@@ -793,7 +940,6 @@ class ControlRoom final : public Screen
             feedback.play(audio::Cue::modal_open);
             break;
         case Kind::slider:
-        case Kind::info:
             break;
         }
     }
@@ -868,7 +1014,7 @@ class ControlRoom final : public Screen
         return std::string(kTimeZones[index].city) + " \xC2\xB7 " + utc_label(kTimeZones[index].minutes);
     }
 
-    void update_dialog(const InputFrame &input, ui::Feedback &feedback,
+    void update_dialog(const Model &model, const InputFrame &input, ui::Feedback &feedback,
                        std::vector<Command> &commands)
     {
         if (input.nav == Direction::left || input.nav == Direction::right)
@@ -911,12 +1057,25 @@ class ControlRoom final : public Screen
                 fresh.device_name = context_.default_device_name;
                 fresh.starts = context_.settings.starts;
                 fresh.star_asked = context_.settings.star_asked;
+                fresh.update_skipped = context_.settings.update_skipped;
                 context_.settings = fresh;
                 mark_changed("Defaults restored");
                 break;
             }
             case Ask::quit:
                 commands.push_back(Command::quit);
+                break;
+            case Ask::download: // each only while it still makes sense
+                if (model.update.state == Update::State::available)
+                    commands.push_back(Command::download_update);
+                break;
+            case Ask::stop:
+                if (model.update.state == Update::State::downloading)
+                    commands.push_back(Command::cancel_update);
+                break;
+            case Ask::install:
+                if (model.update.state == Update::State::ready)
+                    commands.push_back(Command::install_update);
                 break;
             case Ask::none:
                 break;
@@ -979,7 +1138,7 @@ class ControlRoom final : public Screen
 
     float control_x(const Row &row, int at) const
     {
-        const float right = control_right(row_rect(category_, row_[category_]));
+        const float right = control_right(target_rect());
         if (row.kind == Kind::slider)
             return right - 76.0f - kSliderW + kSliderW * as_float(at) / 10.0f;
         if (row.kind == Kind::stepper)
@@ -989,27 +1148,15 @@ class ControlRoom final : public Screen
 
     // ---- drawing ----
 
-    void draw_header(gfx::DrawList &list) const
-    {
-        const ui::Fonts &fonts = context_.fonts;
-        const float in = tween::stagger(age_, 0, 0.06f, 0.5f);
-        const float lift = 14.0f * (1.0f - in) * travel();
-        list.push_opacity(in);
-        ui::text(list, fonts.semibold, "Settings", kMargin - 3, 186 - lift, 64, kInk);
-        list.pop_opacity();
-    }
-
     void draw_rail(gfx::DrawList &list) const
     {
-        const float in = tween::stagger(age_, 1, 0.05f, 0.45f);
-        const Rect plate{kMargin, marker_.value, kRailW, kRailH};
-        list.rounded_rect(plate, kRadius, kInk.with_alpha(0.06f * in));
-        const float note_in = tween::stagger(age_, 8, 0.07f, 0.5f);
-        list.push_opacity(note_in);
-        list.circle(kMargin + 6, 866, 4, kAccent);
-        ui::paragraph(list, context_.fonts.regular, "Settings are saved. A few apply later, as noted.",
-                      kMargin + 24, 874, 22, kRailW - 40, 32, kInk.with_alpha(0.55f), 2);
+        const float in = tween::stagger(age_, 0, 0.06f, 0.5f);
+        list.push_opacity(in);
+        ui::text(list, context_.fonts.semibold, "Settings", kMargin - 3, 150 - 14.0f * (1.0f - in) * travel(), 60, kInk);
         list.pop_opacity();
+        // Which page is open, while the rows have the focus.
+        list.rounded_rect({kMargin, marker_.value, kRailW, kRailH}, kRadius,
+                          kInk.with_alpha(0.08f * tween::stagger(age_, 1, 0.05f, 0.45f)));
     }
 
     void draw_rail_labels(gfx::DrawList &list) const
@@ -1025,13 +1172,11 @@ class ControlRoom final : public Screen
                               : active             ? kAccent
                                                    : kInk.with_alpha(0.6f);
             list.push_opacity(in);
-            draw_icon(list, i, x + 46, r.cy(), ink);
-            ui::text(list, active ? fonts.semibold : fonts.regular, kCategories[i].name, x + 88,
+            draw_icon(list, i, x + 42, r.cy(), ink);
+            ui::text(list, active ? fonts.semibold : fonts.regular, kCategories[i].name, x + 80,
                      centred(r.cy(), 28), 28, kInk.with_alpha(active ? 1.0f : 0.68f));
             list.pop_opacity();
         }
-        list.rounded_rect({kMargin + 8, marker_.value + 20, 4, kRailH - 40}, 2,
-                          kAccent.with_alpha(tween::stagger(age_, 1, 0.05f, 0.45f)));
     }
 
     static void draw_icon(gfx::DrawList &list, int category, float cx, float cy, Color ink)
@@ -1047,20 +1192,20 @@ class ControlRoom final : public Screen
             list.arc(cx - 1, cy, 16, 2.5f, kPi * 0.22f, kPi * 0.56f, ink);
             break;
         }
-        case 1: // a console standing up, with its light strip
+        case kDevice: // a console standing up, with its light strip
             list.bordered_rect({cx - 8, cy - 16, 16, 32}, 5, kClear, 2.5f, ink);
             list.line(cx - 2, cy - 10, cx - 2, cy + 10, 2.0f, ink);
             break;
-        case 2: // a person in a circle
+        case kAccount: // a person in a circle
             list.ring(cx, cy, 16, 2.5f, ink);
             list.circle(cx, cy - 4, 5, ink);
             list.arc(cx, cy + 14, 10, 2.5f, -kPi * 0.35f, kPi * 0.7f, ink);
             break;
-        case 3: // screen on a stand
+        case 1: // screen on a stand
             list.bordered_rect({cx - 16, cy - 13, 32, 21}, 4, kClear, 2.5f, ink);
             list.line(cx - 7, cy + 13, cx + 7, cy + 13, 2.5f, ink);
             break;
-        case 4: // "i" in a circle
+        case kAbout: // "i" in a circle
             list.ring(cx, cy, 16, 2.5f, ink);
             list.circle(cx, cy - 7, 2.2f, ink);
             list.line(cx, cy - 1, cx, cy + 8, 3.0f, ink);
@@ -1072,32 +1217,13 @@ class ControlRoom final : public Screen
         }
     }
 
-    void draw_panel(gfx::DrawList &list) const
-    {
-        const float in = tween::stagger(age_, 3, 0.06f, 0.55f);
-        list.push_opacity(in);
-        list.shadow({kPanel.x, kPanel.y + 18, kPanel.w, kPanel.h}, kPanelRadius, 44,
-                    Color::rgb(0x000000, 0.4f));
-        list.gradient_rect(kPanel, kPanelRadius, kSurface.with_alpha(0.94f),
-                           gfx::mix(kSurface, kDeep, 0.35f).with_alpha(0.94f));
-        list.bordered_rect(kPanel, kPanelRadius, kClear, 1.5f, kInk.with_alpha(0.09f));
-        list.rounded_rect({kPanel.x + kPanelPad, kFooterY, kPanel.w - 2 * kPanelPad, 1.5f}, 0,
-                          kInk.with_alpha(0.1f));
-        list.pop_opacity();
-    }
-
     void draw_focus(gfx::DrawList &list) const
     {
-        Rect r = focus_.value();
+        Rect r = ring_.value();
         r.x += ui::shake(refuse_.value, clock_, 9.0f, 9.0f);
-        const float breath = context_.settings.reduced_motion ? 0.5f : ui::breathe(drift_);
-        const bool danger = column_ == Column::rows && focused_row().kind == Kind::action;
-        const Color tone = danger ? kDanger : kAccent;
-        list.push_opacity(tween::stagger(age_, 4, 0.06f, 0.4f));
-        list.shadow({r.x, r.y + 10, r.w, r.h}, kRadius, 24, Color::rgb(0x000000, 0.4f));
-        list.glow(r, kRadius, 18, tone.with_alpha(0.14f + 0.1f * breath));
-        list.rounded_rect(r, kRadius, gfx::mix(kSurface, tone, 0.17f));
-        list.bordered_rect(r, kRadius, kClear, 2.0f, tone);
+        list.push_opacity(tween::stagger(age_, 1, 0.06f, 0.4f));
+        list.shadow({r.x, r.y + 12, r.w, r.h}, kRadius, 26, Color::rgb(0x000000, 0.35f));
+        style::focus_plate(list, r, kRadius, ring_.alpha());
         list.pop_opacity();
     }
 
@@ -1106,69 +1232,60 @@ class ControlRoom final : public Screen
     {
         if (alpha <= 0.01f)
             return;
-        const ui::Fonts &fonts = context_.fonts;
         const Category &category = kCategories[index];
         const bool current = index == category_ && alpha >= 1.0f;
         const float rise = 18.0f * travel();
         list.push_opacity(alpha);
-
-        const float title_in = tween::stagger(clock, 0, 0.05f, 0.3f);
-        list.push_opacity(title_in);
-        ui::text(list, fonts.semibold, category.name, kPanel.x + kPanelPad + kRowPad,
-                 kPanel.y + 66 + slide + rise * (1.0f - title_in), 36, kInk);
-        list.pop_opacity();
-
-        const int first = index == kAbout ? 3 : 1;
-        for (int i = 0; i < category.count; ++i)
+        const float hero = hero_height(index);
+        if (hero > 0.0f)
         {
-            const float in = tween::stagger(clock, first + i, 0.05f, 0.32f);
-            Rect r = row_rect(index, i);
-            r.y += slide + rise * (1.0f - in);
+            const float in = tween::stagger(clock, 0, 0.05f, 0.36f);
+            const float y = kTop - (index == category_ ? scroll_.value : previous_scroll_) + slide + rise * (1.0f - in);
             list.push_opacity(in);
-            draw_row(list, model, category.rows[i], r,
-                     current && column_ == Column::rows && i == row_[index]);
+            if (index == kDevice)
+                draw_device(list, y);
+            else if (index == kAccount)
+                draw_account(list, model, y);
+            else
+                draw_about(list, model, y);
             list.pop_opacity();
         }
-
-        const float extra_in =
-            tween::stagger(clock, index == kAbout ? 1 : category.count + 1, 0.05f, 0.36f);
-        const float y = slide + rise * (1.0f - extra_in);
-        list.push_opacity(extra_in);
-        switch (index)
+        for (int i = 0; i < category.count; ++i)
         {
-        case 0: // its rows fill the page
-            break;
-        case 1:
-            draw_device_card(list, y);
-            break;
-        case 2:
-            draw_account_card(list, y);
-            break;
-        case 3:
-            draw_motion_card(list, y);
-            break;
-        case 4:
-            draw_facts(list, model, y);
-            break;
-        default:
-            draw_quit_card(list, y);
-            break;
+            const float in = tween::stagger(clock, (hero > 0.0f ? 1 : 0) + i, 0.025f, 0.28f);
+            Rect r = row_rect(index, i);
+            r.y += slide + rise * (1.0f - in);
+            if (r.y > gfx::kVirtualHeight)
+                break;
+            list.push_opacity(in);
+            draw_row(list, model, category.rows[i], r, current && column_ == Column::rows && i == row_[index]);
+            list.pop_opacity();
         }
-        list.pop_opacity();
         list.pop_opacity();
     }
 
-    void draw_row(gfx::DrawList &list, const Model &model, const Row &row, const Rect &r,
-                  bool focused) const
+    void draw_row(gfx::DrawList &list, const Model &model, const Row &row, const Rect &whole, bool focused) const
     {
         const ui::Fonts &fonts = context_.fonts;
-        if (!focused)
-            list.rounded_rect(r, kRadius, kInk.with_alpha(0.035f));
-        const bool danger = row.kind == Kind::action && (row.field == Field::forget ||
-                                                         row.field == Field::quit);
-        ui::text(list, focused ? fonts.semibold : fonts.regular, row.label, r.x + kRowPad,
-                 centred(r.cy(), 28), 28,
-                 (danger ? kDanger : kInk).with_alpha(focused ? 1.0f : 0.84f));
+        list.rounded_rect(whole, kRadius, kInk.with_alpha(0.055f));
+        const Rect r{whole.x, whole.y, whole.w, kRowH}; // the control's line
+        const bool danger = row.field == Field::forget || row.field == Field::quit;
+        const Update::State update = model.update.state;
+        const char *label = row.kind != Kind::update                    ? row.label
+                            : update == Update::State::available        ? "Download update"
+                            : update == Update::State::ready            ? "Install update"
+                            : update == Update::State::downloading      ? "Stop download"
+                                                                        : row.label;
+        ui::text(list, focused ? fonts.semibold : fonts.regular, label, r.x + kRowPad, centred(r.cy(), 29), 29,
+                 (danger ? kDanger : kInk).with_alpha(focused ? 1.0f : 0.86f));
+        const float open = control(row.field).open.value;
+        if (open > 0.02f)
+        {
+            list.push_clip(whole);
+            ui::paragraph(list, fonts.regular, help(row, &model), r.x + kRowPad, r.y + kRowH + 18 - 10.0f * (1.0f - open) * travel(),
+                          kHelpSize, kHelpW, kHelpLine, kInk.with_alpha(0.72f * tween::smoothstep(open * 3.0f - 2.0f)));
+            list.pop_clip();
+        }
         switch (row.kind)
         {
         case Kind::slider:
@@ -1181,20 +1298,70 @@ class ControlRoom final : public Screen
             draw_toggle(list, row.field, r, focused);
             break;
         case Kind::action:
-            draw_action(list, r, focused);
+            draw_chevron(list, r, focused);
             break;
         case Kind::name:
-            draw_value(list, r, context_.settings.device_name, focused, true);
+            draw_value(list, r, context_.settings.device_name, focused);
             break;
         case Kind::choose:
-            draw_value(list, r, timezone_label(), focused, true);
+            draw_value(list, r, timezone_label(), focused);
             break;
-        case Kind::info:
-        {
-            const std::string &account = !model.display_name.empty() ? model.display_name : model.username;
-            draw_value(list, r, account.empty() ? "Not signed in" : account, focused, false);
+        case Kind::update:
+            draw_update(list, model, r, whole, focused);
             break;
         }
+    }
+
+    // How far the update is, with a line that fills while it downloads.
+    void draw_update(gfx::DrawList &list, const Model &model, const Rect &r, const Rect &whole, bool focused) const
+    {
+        const Update &update = model.update;
+        const float done = update.total_mb > 0 ? tween::clamp01(as_float(update.done_mb) / as_float(update.total_mb)) : 0.0f;
+        std::string text;
+        switch (update.state)
+        {
+        case Update::State::idle:
+            text = "Version " + model.about.version;
+            break;
+        case Update::State::checking:
+            text = "Checking\xE2\x80\xA6";
+            break;
+        case Update::State::current:
+            text = "Up to date";
+            break;
+        case Update::State::available:
+            text = update.version + " available";
+            break;
+        case Update::State::downloading:
+            text = "Downloading " + std::to_string(static_cast<int>(done * 100.0f)) + "%";
+            break;
+        case Update::State::verifying:
+            text = "Checking signature\xE2\x80\xA6";
+            break;
+        case Update::State::ready:
+            text = update.version + " ready to install";
+            break;
+        case Update::State::failed:
+            text = "Update failed";
+            break;
+        }
+        const bool news = update.state == Update::State::available || update.state == Update::State::ready;
+        const bool busy = update.state == Update::State::checking || update.state == Update::State::downloading ||
+                          update.state == Update::State::verifying;
+        const float right = control_right(r);
+        const Color ink = update.state == Update::State::failed ? kDanger : news ? kAccent : kInk;
+        const float w = context_.fonts.semibold.measure(text, 27);
+        ui::text(list, context_.fonts.semibold, text, right - 34, centred(r.cy(), 27), 27, ink.with_alpha(focused ? 1.0f : 0.84f),
+                 gfx::Align::right);
+        if (busy) // a turning arc before the words
+            list.arc(right - 34 - w - 34, r.cy(), 12, 3.0f, context_.settings.reduced_motion ? 0.0f : clock_ * 5.0f, kPi * 1.3f, kAccent);
+        else
+            draw_chevron(list, r, focused);
+        if (update.state == Update::State::downloading)
+        {
+            const Rect track{whole.x + kRowPad, whole.y + whole.h - 10, whole.w - 2 * kRowPad, 4};
+            list.rounded_rect(track, 2, kInk.with_alpha(0.14f));
+            list.rounded_rect({track.x, track.y, std::max(4.0f, track.w * done), track.h}, 2, kAccent);
         }
     }
 
@@ -1244,7 +1411,7 @@ class ControlRoom final : public Screen
         const float x = pill.x + 22.0f + (kToggleW - 44.0f) * state.thumb.value;
         if (focused)
             list.glow(pill, kToggleH * 0.5f, 12, kAccent.with_alpha(0.18f + 0.3f * on));
-        list.bordered_rect(pill, kToggleH * 0.5f, gfx::mix(Color::rgb(0x2f4a3c), kAccent, on), 1.5f,
+        list.bordered_rect(pill, kToggleH * 0.5f, gfx::mix(Color::rgb(0x39413e), kAccent, on), 1.5f,
                            gfx::mix(kInk.with_alpha(0.3f), kAccent, on));
         const Rect thumb{x - 17 - stretch * 0.5f, pill.cy() - 17, 34 + stretch, 34};
         list.shadow({thumb.x, thumb.y + 2, thumb.w, thumb.h}, 17, 8, Color::rgb(0x000000, 0.45f));
@@ -1287,6 +1454,7 @@ class ControlRoom final : public Screen
             list.rounded_rect({cx - kStepperW * 0.5f + 34, cy - 24, kStepperW - 68, 48}, 14,
                               kDeep.with_alpha(0.35f));
         const char *const *names = field == Field::resolution  ? kResolutions
+                                   : field == Field::updates   ? kUpdates
                                    : field == Field::song_menu ? kSongMenus
                                                                : kQualities;
         draw_changing(list, fonts.semibold, state, names[std::clamp(state.previous, 0, limit(field))],
@@ -1305,151 +1473,90 @@ class ControlRoom final : public Screen
                  centred(cy, 32) - 1, 32, tint.with_alpha(right_alpha), gfx::Align::center);
     }
 
-    void draw_action(gfx::DrawList &list, const Rect &r, bool focused) const
+    void draw_chevron(gfx::DrawList &list, const Rect &r, bool focused) const
     {
         const float right = control_right(r);
         const float cy = r.cy();
-        const Color ink = focused ? kDanger : kInk.with_alpha(0.6f);
-        ui::text(list, context_.fonts.regular, "Asks before it does anything", right - 34,
-                 centred(cy, 24), 24, kInk.with_alpha(focused ? 0.8f : 0.55f), gfx::Align::right);
+        const Color ink = focused ? kInk : kInk.with_alpha(0.5f);
         list.line(right - 12, cy - 9, right - 3, cy, 3.0f, ink);
         list.line(right - 12, cy + 9, right - 3, cy, 3.0f, ink);
     }
 
-    // A value on the right of a row; with a chevron when confirm edits it.
-    void draw_value(gfx::DrawList &list, const Rect &r, const std::string &text, bool focused,
-                    bool editable) const
+    // A value on the right of a row that confirm edits.
+    void draw_value(gfx::DrawList &list, const Rect &r, const std::string &text, bool focused) const
     {
-        const float right = control_right(r);
-        const float cy = r.cy();
-        const float x = editable ? right - 34 : right;
-        ui::text(list, context_.fonts.semibold, context_.fonts.semibold.font->fit(text, 28, 600), x,
-                 centred(cy, 28), 28, focused ? kInk : kInk.with_alpha(0.84f), gfx::Align::right);
-        if (editable)
-        {
-            const Color ink = focused ? kAccent : kInk.with_alpha(0.6f);
-            list.line(right - 12, cy - 9, right - 3, cy, 3.0f, ink);
-            list.line(right - 12, cy + 9, right - 3, cy, 3.0f, ink);
-        }
+        ui::text(list, context_.fonts.semibold, context_.fonts.semibold.font->fit(text, 27, 600), control_right(r) - 34,
+                 centred(r.cy(), 27), 27, focused ? kInk : kInk.with_alpha(0.84f), gfx::Align::right);
+        draw_chevron(list, r, focused);
     }
 
-    Rect draw_card(gfx::DrawList &list, int index, float dy, const char *title) const
-    {
-        const Rect last = row_rect(index, kCategories[index].count - 1);
-        const float top = last.y + last.h + 24.0f;
-        const Rect card{last.x, top + dy, last.w, kFooterY - 24.0f - top};
-        list.bordered_rect(card, kRadius, kDeep.with_alpha(0.32f), 1.5f, kInk.with_alpha(0.06f));
-        ui::text(list, context_.fonts.semibold, title, card.x + kRowPad, card.y + 42, 16,
-                 kInk.with_alpha(0.5f), gfx::Align::left, 3.5f);
-        return card;
-    }
+    // ---- what stands above a page's rows ----
 
-    // Device: how the name looks in the phone's list.
-    void draw_device_card(gfx::DrawList &list, float dy) const
+    // Device: how this console looks in the phone's list.
+    void draw_device(gfx::DrawList &list, float y) const
     {
         const ui::Fonts &fonts = context_.fonts;
-        const Rect card = draw_card(list, 1, dy, "IN YOUR PHONE'S DEVICE LIST");
-        const Rect item{card.x + kRowPad, card.y + 80, 620, 96};
-        list.rounded_rect(item, 16, kInk.with_alpha(0.06f));
-        // A speaker glyph, then the name and "Spotify Connect".
-        list.circle(item.x + 48, item.cy(), 26, kAccent.with_alpha(0.18f));
-        list.ring(item.x + 48, item.cy(), 14, 3, kAccent);
-        list.circle(item.x + 48, item.cy(), 5, kAccent);
-        ui::text(list, fonts.semibold, fonts.semibold.font->fit(context_.settings.device_name, 30, 480),
-                 item.x + 96, item.cy() - 2, 30, kInk);
-        ui::text(list, fonts.regular, "Spotify Connect", item.x + 96, item.cy() + 30, 22,
-                 kInk.with_alpha(0.6f));
+        const float cy = y + kDeviceH * 0.5f;
+        const float cx = kRowsX + 58;
+        list.circle(cx, cy, 52, kAccent.with_alpha(0.16f));
+        for (int i = 0; i < 2; ++i) // sound leaving it
+        {
+            const float p = context_.settings.reduced_motion ? 0.3f : std::fmod(clock_ * 0.4f + 0.5f * as_float(i), 1.0f);
+            list.ring(cx, cy, 16 + 34 * p, 3, kAccent.with_alpha(0.7f * (1.0f - p)));
+        }
+        list.circle(cx, cy, 9, kAccent);
+        ui::text(list, fonts.semibold, fonts.semibold.font->fit(context_.settings.device_name, 44, 1040), kRowsX + 140, cy + 4, 44, kInk);
+        ui::text(list, fonts.regular, "Spotify Connect", kRowsX + 142, cy + 42, 25, kInk.with_alpha(0.62f));
     }
 
-    void draw_account_card(gfx::DrawList &list, float dy) const
+    void draw_account(gfx::DrawList &list, const Model &model, float y) const
     {
-        const Rect card = draw_card(list, 2, dy, "WHERE THE LOGIN LIVES");
-        ui::paragraph(list, context_.fonts.regular,
-                      "Your saved login is stored on this console, next to the app. Forgetting it "
-                      "deletes it; Spotify on your phone keeps working as before.",
-                      card.x + kRowPad, card.y + 96, 25, card.w - 2 * kRowPad, 38,
-                      kInk.with_alpha(0.75f), 3);
+        const ui::Fonts &fonts = context_.fonts;
+        const float cy = y + kAccountH * 0.5f;
+        const std::string &who = !model.display_name.empty() ? model.display_name : model.username;
+        list.shadow({kRowsX, cy - 52, 128, 128}, 64, 28, Color::rgb(0x000000, 0.4f));
+        draw_avatar(list, context_, model, kRowsX + 64, cy, 64);
+        ui::text(list, fonts.semibold, who.empty() ? "Not signed in" : fonts.semibold.font->fit(who, 44, 1000), kRowsX + 164, cy + 4, 44, kInk);
+        if (!who.empty())
+            ui::text(list, fonts.regular, model.lossless_capable ? "Signed in \xC2\xB7 Premium with Lossless" : premium_ ? "Signed in \xC2\xB7 Premium" : "Signed in \xC2\xB7 Free",
+                     kRowsX + 166, cy + 42, 25, kInk.with_alpha(0.62f));
     }
 
-    void draw_motion_card(gfx::DrawList &list, float dy) const
+    // About: the app, and two codes for the phone: a chai for the author, a star for the project.
+    void draw_about(gfx::DrawList &list, const Model &model, float y) const
     {
-        const Rect card = draw_card(list, 3, dy, "WITH REDUCE MOTION ON");
-        const float on = tween::clamp01(control(Field::reduce_motion).level.value);
-        // Two columns: the card is short under Display's four rows.
+        const ui::Fonts &fonts = context_.fonts;
+        constexpr float kGap = 20.0f;
+        constexpr float kCodeW = 344.0f;
+        const auto tile = [&](const Rect &r) { list.bordered_rect(r, kPanelRadius, kInk.with_alpha(0.055f), 1.5f, kInk.with_alpha(0.07f)); };
+        const Rect app{kRowsX, y, kRowsW - 2 * (kCodeW + kGap), kAboutH};
+        tile(app);
+        const float x = app.x + 36;
+        draw_logo(list, context_, {x - 6, app.y + 34, 88, 88});
+        ui::text(list, fonts.semibold, "Spot5", x + 104, app.y + 82, 46, kInk);
+        ui::text(list, fonts.regular, "Unofficial Spotify client", x + 106, app.y + 116, 23, kInk.with_alpha(0.62f));
+        const std::string facts[][2] = {{"Version", model.about.version},
+                                        {"Engine", "cspot " + model.about.engine},
+                                        {"Address", model.about.address.empty() ? "Unknown" : model.about.address},
+                                        {"Licence", "GPL-3.0"}};
         for (int i = 0; i < 4; ++i)
         {
-            const float x = card.x + kRowPad + as_float(i % 2) * card.w * 0.5f;
-            const float y = card.y + 80 + as_float(i / 2) * 38;
-            list.circle(x + 6, y - 9, 5, gfx::mix(kInk.with_alpha(0.3f), kAccent, on));
-            ui::text(list, context_.fonts.regular, kMotionNotes[i], x + 30, y, 25,
-                     kInk.with_alpha(0.68f + 0.26f * on));
+            const float line = app.y + 174 + 34.0f * as_float(i);
+            ui::text(list, fonts.regular, facts[i][0], x, line, 23, kInk.with_alpha(0.55f));
+            ui::text(list, fonts.regular, fonts.regular.font->fit(facts[i][1], 23, app.w - 72 - 116), x + 116, line, 23, kInk.with_alpha(0.9f));
         }
-    }
-
-    void draw_facts(gfx::DrawList &list, const Model &model, float dy) const
-    {
-        const ui::Fonts &fonts = context_.fonts;
-        const std::string version = "Version " + model.about.version;
-        const char *labels[] = {"APPLICATION", "ENGINE", "THIS CONSOLE", "LICENCES"};
-        const std::string values[] = {"Spot5", "cspot " + model.about.engine,
-                                      model.about.address.empty() ? "Unknown" : model.about.address,
-                                      "GPL-3.0"};
-        const char *notes[] = {version.c_str(), "Spotify Connect, login5, verified TLS",
-                               "On your local network",
-                               "mbedTLS: Apache-2.0  \xC2\xB7  libwebp: BSD  \xC2\xB7  fonts: OFL"};
-        const Rect area = row_rect(0, 0);
-        const float w = (area.w - kTileGap) * 0.5f;
-        for (int i = 0; i < 4; ++i)
+        const struct
         {
-            const Rect tile{area.x + as_float(i % 2) * (w + kTileGap),
-                            kRowsY + as_float(i / 2) * (kTileH + kTileGap) + dy, w, kTileH};
-            list.bordered_rect(tile, kRadius, kDeep.with_alpha(0.32f), 1.5f,
-                               kInk.with_alpha(0.06f));
-            ui::text(list, fonts.semibold, labels[i], tile.x + kRowPad, tile.y + 40, 16,
-                     kInk.with_alpha(0.5f), gfx::Align::left, 3.5f);
-            // The application's name follows its mark.
-            const float name_x = tile.x + kRowPad + (i == 0 ? 56.0f : 0.0f);
-            if (i == 0)
-                draw_logo(list, context_, {tile.x + kRowPad - 4, tile.y + 46, 50, 50});
-            ui::text(list, i == 2 ? fonts.mono : fonts.semibold,
-                     fonts.semibold.font->fit(values[i], 34, w - 2 * kRowPad), name_x,
-                     tile.y + 87, 34, kInk);
-            ui::text(list, fonts.regular, fonts.regular.font->fit(notes[i], 22, w - 2 * kRowPad),
-                     tile.x + kRowPad, tile.y + 124, 22, kInk.with_alpha(0.6f));
+            const Qr &code;
+            const char *title;
+        } codes[] = {{donate_, "Buy me a chai"}, {project_, "Star on GitHub"}};
+        for (int i = 0; i < 2; ++i)
+        {
+            const Rect r{app.x + app.w + kGap + as_float(i) * (kCodeW + kGap), y, kCodeW, kAboutH};
+            tile(r);
+            codes[i].code.draw(list, r.cx() - 111, r.y + 22, 222);
+            ui::text(list, fonts.semibold, codes[i].title, r.cx(), r.y + 281, 27, kInk, gfx::Align::center);
         }
-    }
-
-    void draw_quit_card(gfx::DrawList &list, float dy) const
-    {
-        const Rect card = draw_card(list, kQuit, dy, "CLOSING");
-        ui::paragraph(list, context_.fonts.regular,
-                      "Quitting stops the music on this console. Your phone keeps the queue, so "
-                      "you can pick another device and carry on.",
-                      card.x + kRowPad, card.y + 96, 25, card.w - 2 * kRowPad, 38,
-                      kInk.with_alpha(0.75f), 3);
-    }
-
-    void draw_footer(gfx::DrawList &list) const
-    {
-        const ui::Fonts &fonts = context_.fonts;
-        const float in = tween::stagger(age_, 7, 0.07f, 0.5f);
-        const float x = kPanel.x + kPanelPad + kRowPad;
-        const float cy = kFooterY + 42;
-        const float width = kPanel.w - 2 * (kPanelPad + kRowPad) - 44;
-        list.push_opacity(in);
-        list.ring(x + 13, cy, 13, 2, kAccent.with_alpha(0.8f));
-        list.circle(x + 13, cy - 5.5f, 1.8f, kAccent);
-        list.line(x + 13, cy - 0.5f, x + 13, cy + 6, 2.4f, kAccent);
-        const float t = footer_.running ? footer_.progress() : 1.0f;
-        if (t < 1.0f)
-            ui::text(list, fonts.regular, fonts.regular.font->fit(footer_previous_, 24, width),
-                     x + 44, centred(cy, 24), 24,
-                     kInk.with_alpha(0.74f * (1.0f - tween::smoothstep(t * 2.0f))));
-        const float arrive = tween::smoothstep((t - 0.45f) / 0.55f);
-        ui::text(list, fonts.regular, fonts.regular.font->fit(footer_shown_, 24, width),
-                 x + 44 + 12.0f * (1.0f - arrive) * travel(), centred(cy, 24), 24,
-                 kInk.with_alpha(0.74f * arrive));
-        list.pop_opacity();
     }
 
     static gfx::DrawList &hint_list(Frame &frame, HintMode mode)
@@ -1496,9 +1603,6 @@ class ControlRoom final : public Screen
             break;
         case HintMode::choose:
             hints[count++] = {ui::Button::cross, "Change"};
-            hints[count++] = back;
-            break;
-        case HintMode::info:
             hints[count++] = back;
             break;
         case HintMode::picker:
@@ -1566,73 +1670,87 @@ class ControlRoom final : public Screen
         list.pop_opacity();
     }
 
-    static Rect dialog_button(float position)
+    struct Question
     {
-        constexpr float kPad = 48.0f;
-        constexpr float kGap = 24.0f;
-        const float w = (kDialog.w - 2 * kPad - kGap) * 0.5f;
-        return {kDialog.x + kPad + position * (w + kGap), kDialog.y + kDialog.h - kPad - 68, w, 68};
+        std::string title, body;
+        const char *yes;
+        bool loses; // something is gone after it: drawn in the danger colour
+    };
+
+    static Question question(Ask ask, const Model &model)
+    {
+        switch (ask)
+        {
+        case Ask::forget:
+            return {"Forget this login?", "You'll need to sign in again on this PS5. Spotify on your phone stays signed in.", "Forget", true};
+        case Ask::clear:
+            return {"Clear cache?",
+                    "Spot5 will download covers, Home and Your Library again as you browse. Your login and settings stay.", "Clear", true};
+        case Ask::reset:
+            return {"Reset all settings?", "Every setting will go back to its original value. You'll stay signed in.", "Reset", true};
+        case Ask::download:
+        {
+            std::string notes;
+            for (const std::string &note : model.update.notes)
+                notes += (notes.empty() ? "\xE2\x80\xA2 " : "\n\xE2\x80\xA2 ") + note;
+            return {"Download Spot5 " + model.update.version + "?", notes, "Download", false};
+        }
+        case Ask::stop:
+            return {"Stop downloading?", "You can download the update again from Settings.", "Stop", true};
+        case Ask::install:
+            return {"Install Spot5 " + model.update.version + "?",
+                    "Music stops and Spot5 closes to install the update. This takes less than a minute. Open Spot5 again from "
+                    "the home screen.",
+                    "Install", false};
+        default:
+            return {"Quit Spot5?", "The music will stop and Spot5 will close.", "Quit", true};
+        }
     }
 
-    void draw_dialog(gfx::DrawList &list, std::uint32_t glass) const
+    void draw_dialog(gfx::DrawList &list, std::uint32_t glass, const Model &model) const
     {
         const ui::Fonts &fonts = context_.fonts;
         const float t = dialog_.value;
         // What is being asked stays readable while the dialog leaves.
-        const Ask shown = ask_ != Ask::none ? ask_ : last_ask_;
-        const char *title = shown == Ask::forget ? "Forget this login?"
-                            : shown == Ask::clear ? "Clear the cache?"
-                            : shown == Ask::reset ? "Reset all settings?"
-                                                  : "Quit Spot5?";
-        const char *body =
-            shown == Ask::forget
-                ? "The saved login is deleted from this console. To play here again you will need "
-                  "to pair it with your phone."
-            : shown == Ask::clear
-                ? "Saved covers, Home and Library are deleted and download again. Your login and "
-                  "settings stay."
-            : shown == Ask::reset
-                ? "Every option on these pages goes back to how it was when the app first started, "
-                  "time zone included."
-                : "The music stops and the app closes.";
-        const char *yes = shown == Ask::forget  ? "Forget"
-                          : shown == Ask::clear ? "Clear"
-                          : shown == Ask::reset ? "Reset"
-                                                : "Quit";
+        const Question asked = question(ask_ != Ask::none ? ask_ : last_ask_, model);
+        const int lines = asked.body.empty() ? 0
+                                             : std::min(kDialogLines, static_cast<int>(fonts.regular.font->wrap(asked.body, 26, kDialogW - 96).size()));
+        const float height = 296.0f + 38.0f * as_float(lines);
+        const Rect box{960.0f - kDialogW * 0.5f, 540.0f - height * 0.5f, kDialogW, height};
+        const auto button = [&](float position) {
+            const float w = (box.w - 2 * 48.0f - 24.0f) * 0.5f;
+            return Rect{box.x + 48.0f + position * (w + 24.0f), box.y + box.h - 48.0f - 68, w, 68};
+        };
         list.push_opacity(tween::clamp01(t * 1.5f));
         list.push_transform(1.0f - 0.06f * (1.0f - t) * travel(), 960, 540, 0,
                             26.0f * (1.0f - t) * travel());
-        list.shadow({kDialog.x, kDialog.y + 24, kDialog.w, kDialog.h}, kPanelRadius, 60,
+        list.shadow({box.x, box.y + 24, box.w, box.h}, kPanelRadius, 60,
                     Color::rgb(0x000000, 0.55f));
-        list.glass(glass, kDialog, kPanelRadius, Color::rgb(0xffffff));
-        list.gradient_rect(kDialog, kPanelRadius,
-                           gfx::mix(kSurface, kAccent, 0.08f).with_alpha(0.5f),
+        list.glass(glass, box, kPanelRadius, Color::rgb(0xffffff));
+        list.gradient_rect(box, kPanelRadius,
+                           kSurface.with_alpha(0.5f),
                            kDeep.with_alpha(0.62f));
-        list.bordered_rect(kDialog, kPanelRadius, kClear, 1.5f, kInk.with_alpha(0.24f));
+        list.bordered_rect(box, kPanelRadius, kClear, 1.5f, kInk.with_alpha(0.24f));
 
-        const float x = kDialog.x + 48;
-        list.ring(x + 24, kDialog.y + 78, 24, 3, kDanger);
-        list.line(x + 24, kDialog.y + 67, x + 24, kDialog.y + 81, 3.5f, kDanger);
-        list.circle(x + 24, kDialog.y + 90, 2.4f, kDanger);
-        ui::text(list, fonts.semibold, title, x + 68, kDialog.y + 92, 40, kInk);
-        ui::paragraph(list, fonts.regular, body, x, kDialog.y + 164, 26, kDialog.w - 96, 38,
-                      kInk.with_alpha(0.86f), 2);
+        const float x = box.x + 48;
+        ui::text(list, fonts.semibold, asked.title, x - 1, box.y + 86, 42, kInk);
+        ui::paragraph(list, fonts.regular, asked.body, x, box.y + 142, 26, box.w - 96, 38, kInk.with_alpha(0.86f), kDialogLines);
 
         const float position = choice_position_.value;
-        Rect lit = dialog_button(position);
+        Rect lit = button(position);
         lit.x += ui::shake(refuse_.value, clock_, 8.0f, 9.0f);
-        const Color fill = gfx::mix(kInk, kDanger, tween::clamp01(position));
+        const Color fill = gfx::mix(kInk, asked.loses ? kDanger : kAccent, tween::clamp01(position));
         list.glow(lit, 34, 16, fill.with_alpha(0.3f));
         list.rounded_rect(lit, 34, fill);
-        const char *names[] = {"Cancel", yes};
+        const char *names[] = {asked.loses ? "Cancel" : "Not now", asked.yes};
         for (int i = 0; i < 2; ++i)
         {
-            const Rect r = dialog_button(as_float(i));
+            const Rect r = button(as_float(i));
             const bool focused = i == choice_;
             if (!focused)
                 list.bordered_rect(r, 34, kInk.with_alpha(0.06f), 1.5f, kInk.with_alpha(0.2f));
             ui::text(list, fonts.semibold, names[i], r.cx(), centred(r.cy(), 28), 28,
-                     focused ? kDeep : (i == 1 ? kDanger : kInk.with_alpha(0.9f)),
+                     focused ? kDeep : (i == 1 && asked.loses ? kDanger : kInk.with_alpha(0.9f)),
                      gfx::Align::center);
         }
         list.pop_transform();
@@ -1650,7 +1768,7 @@ class ControlRoom final : public Screen
         list.shadow({kSheet.x, kSheet.y + 24, kSheet.w, kSheet.h}, kPanelRadius, 60,
                     Color::rgb(0x000000, 0.55f));
         list.glass(glass, kSheet, kPanelRadius, Color::rgb(0xffffff));
-        list.gradient_rect(kSheet, kPanelRadius, gfx::mix(kSurface, kAccent, 0.06f).with_alpha(0.55f),
+        list.gradient_rect(kSheet, kPanelRadius, kSurface.with_alpha(0.55f),
                            kDeep.with_alpha(0.7f));
         list.bordered_rect(kSheet, kPanelRadius, kClear, 1.5f, kInk.with_alpha(0.24f));
         ui::text(list, fonts.semibold, "DEVICE NAME", kSheet.x + 60, kSheet.y + 70, 18, kAccent,
@@ -1686,7 +1804,7 @@ class ControlRoom final : public Screen
         list.push_transform(1.0f - 0.04f * (1.0f - t) * travel(), 960, 540, 0, 30.0f * (1.0f - t) * travel());
         list.shadow({kPicker.x, kPicker.y + 24, kPicker.w, kPicker.h}, kPanelRadius, 60, Color::rgb(0x000000, 0.55f));
         list.glass(glass, kPicker, kPanelRadius, Color::rgb(0xffffff));
-        list.gradient_rect(kPicker, kPanelRadius, gfx::mix(kSurface, kAccent, 0.06f).with_alpha(0.55f),
+        list.gradient_rect(kPicker, kPanelRadius, kSurface.with_alpha(0.55f),
                            kDeep.with_alpha(0.72f));
         list.bordered_rect(kPicker, kPanelRadius, kClear, 1.5f, kInk.with_alpha(0.24f));
         ui::text(list, fonts.semibold, "TIME ZONE", kPicker.x + 56, kPicker.y + 70, 18, kAccent, gfx::Align::left,
@@ -1760,8 +1878,12 @@ class ControlRoom final : public Screen
     Column column_ = Column::rail;
     int category_ = 0;
     std::array<int, kCategoryCount> row_{};
-    ui::SpringRect focus_;
     tween::Spring marker_;
+    Outline ring_;
+    tween::Spring scroll_;
+    float previous_scroll_ = 0.0f; // of the page that is leaving
+    ui::SpringColor light_[4];
+    Qr donate_{links::kDonate}, project_{links::kProject};
     ui::Pulse refuse_;
 
     int previous_ = 0;
@@ -1771,9 +1893,6 @@ class ControlRoom final : public Screen
 
     std::array<Control, kFieldCount> controls_;
 
-    const char *footer_shown_ = "";
-    const char *footer_previous_ = "";
-    tween::Timer footer_;
     HintMode hints_shown_ = HintMode::rail;
     HintMode hints_previous_ = HintMode::rail;
     tween::Timer hints_;

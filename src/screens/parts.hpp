@@ -65,6 +65,33 @@ inline void draw_cover(gfx::DrawList &list, const ui::Fonts &fonts, const Card &
              white.with_alpha(0.25f * alpha), gfx::Align::center);
 }
 
+// The user's picture in a circle; their initial until it is here, or when there is none.
+inline void draw_avatar(gfx::DrawList &list, const Context &context, const Model &model, float cx, float cy,
+                        float radius, float alpha = 1.0f)
+{
+    const gfx::Rect r{cx - radius, cy - radius, 2 * radius, 2 * radius};
+    const Art art = model.profile && !model.profile->image.empty() && context.art ? context.art(model.profile->image) : Art{};
+    if (art.texture)
+    {
+        // Pictures are seldom square: the middle of the longer side.
+        gfx::Rect uv{0, 0, 1, 1};
+        if (art.width > art.height && art.height > 0)
+            uv = {0.5f - 0.5f * static_cast<float>(art.height) / static_cast<float>(art.width), 0,
+                  static_cast<float>(art.height) / static_cast<float>(art.width), 1};
+        else if (art.height > art.width && art.width > 0)
+            uv = {0, 0.5f - 0.5f * static_cast<float>(art.width) / static_cast<float>(art.height), 1,
+                  static_cast<float>(art.width) / static_cast<float>(art.height)};
+        list.image(art.texture, r, uv, gfx::Color::rgb(0xffffff, alpha), radius);
+        return;
+    }
+    const std::string &account = !model.display_name.empty() ? model.display_name : model.username;
+    list.gradient_rect(r, radius, gfx::mix(style::kGreen, style::kDeep, 0.35f).with_alpha(alpha),
+                       gfx::mix(style::kGreen, style::kDeep, 0.8f).with_alpha(alpha));
+    if (!account.empty())
+        ui::text(list, context.fonts.semibold, ui::initial(account), cx, cy + radius * 0.37f, radius, style::kInk.with_alpha(alpha),
+                 gfx::Align::center);
+}
+
 // A shelf's card: the cover, its title and subtitle under it.
 inline void draw_shelf_card(gfx::DrawList &list, const ui::Fonts &fonts, const Card &card, const Art &art,
                             const gfx::Rect &r)

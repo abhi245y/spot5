@@ -140,16 +140,16 @@ class ArtistScreen final : public Screen
 
     void draw(const Model &model, Frame &frame) const override
     {
-        frame.backdrop.mode = gfx::BackdropMode::aurora;
-        for (int i = 0; i < 4; ++i)
-            frame.backdrop.colors[i] = palette_[i].value();
-        frame.backdrop.time = context_.settings.reduced_motion ? 0.0f : clock_ * 0.5f;
+        light_stage(frame.backdrop, palette_, context_.settings.reduced_motion ? 0.0f : clock_, 0.7f, 0.3f);
         const ArtistPage *page = model.artist.get();
         if (!page)
             return;
         gfx::DrawList &list = frame.scene;
         list.push_transform(1.0f, 0, 0, 0, -scroll_.value);
         draw_banner(list, *page);
+        list.pop_transform();
+        list.push_fade(kNoTop, kNoTop, kFootFrom, kFootTo);
+        list.push_transform(1.0f, 0, 0, 0, -scroll_.value);
         draw_title(list, *page);
         if (page->error.empty())
         {
@@ -159,9 +159,7 @@ class ArtistScreen final : public Screen
             draw_ring(list);
         }
         list.pop_transform();
-        // The hint row sits on a scrim, over whatever has scrolled under it.
-        list.gradient_rect({0, 880, gfx::kVirtualWidth, 90}, 0, palette_[0].value(0.0f), palette_[0].value(0.96f));
-        list.rounded_rect({0, 970, gfx::kVirtualWidth, 110}, 0, palette_[0].value(0.96f));
+        list.pop_fade();
         draw_hints(list, model, *page);
     }
 
@@ -354,7 +352,7 @@ class ArtistScreen final : public Screen
             list.pop_transform();
             const Color base = palette_[0].value();
             list.gradient_rect({0, 0, gfx::kVirtualWidth, 200}, 0, Color::rgb(0x000000, 0.4f), Color::rgb(0x000000, 0.0f));
-            list.gradient_rect_h({0, 0, 1400, kBannerH}, 0, base.with_alpha(0.8f), base.with_alpha(0.0f));
+            list.gradient_rect_h({0, 0, 1400, 4000}, 0, base.with_alpha(0.8f), base.with_alpha(0.0f));
             list.pop_opacity();
             return;
         }

@@ -1,8 +1,8 @@
 // spot5 - Chooses the screen, moves between screens, owns the overlays.
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// The moves are ps5-homebrew-ui's: the iris and through-black moves from
-// src/concepts/boot.cpp, the slide from src/app/shell_render.cpp.
+// The through-black move is ps5-homebrew-ui's (src/concepts/boot.cpp). In every other one
+// something stays: the top bar between tabs, the cover between a shelf, its page and the player.
 
 #include "screens/shell.hpp"
 
@@ -13,12 +13,15 @@
 #include "gfx/renderer.hpp"
 #include "platform/ps5/system.hpp"
 #include "screens/control_room.hpp"
+#include "screens/links.hpp"
 #include "screens/home.hpp"
 #include "screens/launch.hpp"
 #include "screens/now_playing.hpp"
 #include "screens/artist.hpp"
 #include "screens/library.hpp"
+#include "screens/parts.hpp"
 #include "screens/playlist.hpp"
+#include "screens/profile.hpp"
 #include "screens/search.hpp"
 #include "screens/style.hpp"
 
@@ -30,14 +33,22 @@ constexpr float kTapSeconds = 0.3f;
 constexpr float kQuitSeconds = 2.0f;
 constexpr float kHomeHoldSeconds = 0.6f; // Circle held on a page: all the way Home
 constexpr float kDrainSeconds = 0.45f; // a released ring empties this fast
-constexpr int kTabCount = 3;           // Home, Library, Search
+constexpr int kTabCount = 4;           // Home, Library, Search, the user's page
 
 namespace
 {
 
 using namespace style;
-constexpr float kIrisRadius = 1160.0f; // past the corners of the screen
-constexpr float kSlide = 90.0f;        // how far a screen slides on a switch
+constexpr float kSlide = 110.0f; // how far a screen slides on a switch
+constexpr const char *kTabNames[] = {"Home", "Library", "Search"};
+constexpr float kNavCy = 82.0f;
+constexpr float kNavH = 54.0f;
+constexpr float kNavPad = 26.0f; // from the plate's end to the tab's name
+constexpr float kNavText = 27.0f;
+constexpr gfx::Rect kNavMark{kMargin - 4, kNavCy - 27, 54, 54};
+constexpr float kNavTabs = kMargin + 122.0f; // the first plate; the L1 cap stands before it
+constexpr float kAvatarX = 1796.0f;
+constexpr float kAvatarRadius = 27.0f;
 
 } // namespace
 
@@ -45,7 +56,8 @@ Shell::Shell(Context &context)
     : context_(context), launch_(make_launch(context)), home_(make_home(context)),
       playing_(make_now_playing(context)), menu_(make_control_room(context)),
       page_(make_playlist(context)), library_(make_library(context)), artist_(make_artist(context)),
-      search_(make_search(context)), song_menu_(context)
+      search_(make_search(context)),
+      profile_(make_profile(context)), song_menu_(context)
 {
 }
 
@@ -71,6 +83,8 @@ Screen &Shell::screen(Id id)
         return *artist_;
     case Id::search:
         return *search_;
+    case Id::profile:
+        return *profile_;
     }
     return *launch_;
 }
@@ -89,20 +103,59 @@ Shell::Id Shell::wanted(const Model &model) const
         return Id::playing;
     if (!stack_.empty())
         return stack_.back();
-    constexpr Id kTabs[kTabCount] = {Id::home, Id::library, Id::search};
+    constexpr Id kTabs[kTabCount] = {Id::home, Id::library, Id::search, Id::profile};
     return kTabs[tab_];
 }
 
-void Shell::go(Id next, Move move, float seconds)
+// The cover `id` is about, seen from `other`: between a tab and Now Playing it is the
+// now-playing bar's.
+std::optional<KeyCover> Shell::cover_of(Id id, Id other, const Model &model) const
 {
-    static const char *kNames[] = {"launch", "home", "playing", "control room", "page", "library", "artist", "search"};
-    static const char *kMoves[] = {"none", "iris", "black", "slide"};
+    const auto of = [&](const std::unique_ptr<Screen> &screen) { return screen->key_cover(model); };
+    if (id == Id::playing)
+        return of(playing_);
+    if (other == Id::playing)
+    {
+        if (id == Id::menu || !model.has_track)
+            return std::nullopt;
+        const gfx::Rect bar = mini_rect();
+        return KeyCover{"now", {bar.x + 10, bar.y + 10, bar.h - 20, bar.h - 20}, 8.0f, model.track.art};
+    }
+    switch (id)
+    {
+    case Id::home:
+        return of(home_);
+    case Id::library:
+        return of(library_);
+    case Id::page:
+        return of(page_);
+    case Id::profile:
+        return of(profile_);
+    default:
+        return std::nullopt;
+    }
+}
+
+void Shell::go(Id next, Move move, float seconds, const Model &model)
+{
+    static const char *kNames[] = {"launch", "home", "playing", "control room", "page", "library", "artist", "search", "profile"};
+    static const char *kMoves[] = {"none", "arrive", "black", "slide"};
     sys::log("[UI] screen: %s -> %s (%s)", kNames[static_cast<int>(current_)],
              kNames[static_cast<int>(next)], kMoves[static_cast<int>(move)]);
-    if (context_.settings.reduced_motion)
+    const bool calm = context_.settings.reduced_motion;
+    if (calm)
         seconds = std::min(seconds, 0.4f);
     if (next != Id::page && next != Id::artist)
         song_menu_.dismiss(); // a page it opened is the only move it survives
+    // How far in each screen is; on the same level (an artist's album) the stack decides.
+    const auto depth = [](Id id) {
+        constexpr int kDepth[] = {0, 1, 6, 7, 5, 2, 5, 3, 4}; // in Id's order
+        return kDepth[static_cast<int>(id)];
+    };
+    deeper_ = depth(next) != depth(current_) ? depth(next) > depth(current_) : stack_.size() > stack_was_;
+    flight_ = move == Move::slide && !calm ? cover_of(current_, next, model) : std::nullopt;
+    if (flight_ && !flight_->texture)
+        flight_.reset();
     previous_ = current_;
     current_ = next;
     move_ = move;
@@ -115,10 +168,11 @@ void Shell::update(const Model &model, const InputFrame &input, float dt, ui::Fe
 {
     clock_ += dt;
     transition_.update(dt);
+    stack_was_ = stack_.size();
 
     // Home is the hub: Triangle opens Now Playing, Circle steps back (Now
     // Playing keeps Circle while its queue has the focus).
-    const bool tab = current_ == Id::home || current_ == Id::library || current_ == Id::search;
+    const bool tab = is_tab(current_);
     const bool browsing = tab || current_ == Id::page || current_ == Id::artist;
     // With the Search keyboard open, Triangle types a space and L1 / R1 stay put.
     const bool typing = current_ == Id::search && search_typing(*search_);
@@ -178,7 +232,7 @@ void Shell::update(const Model &model, const InputFrame &input, float dt, ui::Fe
         tab_ = next;
     }
     else if (!menu_open_ && stack_.empty() && input.is_pressed(Action::back) &&
-             (current_ == Id::library || (current_ == Id::search && !search_uses_back(*search_))))
+             (current_ == Id::library || current_ == Id::profile || (current_ == Id::search && !search_uses_back(*search_))))
     {
         tab_ = 0;
         feedback.play(audio::Cue::back);
@@ -202,12 +256,12 @@ void Shell::update(const Model &model, const InputFrame &input, float dt, ui::Fe
         {
             feedback.play(audio::Cue::launch);
             feedback.rumble(0.5f, 0.12f);
-            go(next, Move::iris, 1.1f);
+            go(next, Move::arrive, 0.95f, model);
         }
         else if (next == Id::launch)
-            go(next, Move::black, 0.9f);
+            go(next, Move::black, 0.9f, model);
         else
-            go(next, Move::slide, 0.6f);
+            go(next, Move::slide, 0.56f, model);
     }
 
     // The touchpad, on any screen: a tap (released within kTapSeconds)
@@ -250,11 +304,14 @@ void Shell::update(const Model &model, const InputFrame &input, float dt, ui::Fe
     quit_shown_.target = touch_held_ >= kTapSeconds || quit_progress_ > 0.0f || quit_sent_ ? 1.0f : 0.0f;
     quit_shown_.update(dt, context_.settings.reduced_motion ? 40.0f : 12.0f);
 
-    if (tapped && !menu_open_ && !picking)
+    if ((tapped || context_.open_settings) && !menu_open_ && !picking)
     {
+        context_.open_settings = false;
+        context_.settings_at_updates = tapped && note_.up();
+        note_.dismiss();
         menu_open_ = true;
         feedback.play(audio::Cue::modal_open);
-        go(Id::menu, Move::slide, 0.5f);
+        go(Id::menu, Move::slide, 0.55f, model);
     }
     else if (tapped && menu_open_)
     {
@@ -316,9 +373,9 @@ void Shell::update(const Model &model, const InputFrame &input, float dt, ui::Fe
             feedback.play(audio::Cue::error, 1.0f, 0.0f, 0.6f);
     }
     notice_age_ += dt;
+    consider_notes(model, input, dt, feedback);
     // ---- top bar: now-playing bar and the status pill ----
-    const bool hub = current_ == Id::home || current_ == Id::library || current_ == Id::search ||
-                     current_ == Id::page || current_ == Id::artist;
+    const bool hub = is_tab(current_) || current_ == Id::page || current_ == Id::artist;
     mini_.target = hub && model.has_track && !menu_open_ ? 1.0f : 0.0f;
     mini_.update(dt, 9.0f);
     // Only a hub screen moves it; Now Playing and Settings just fade it out
@@ -328,6 +385,31 @@ void Shell::update(const Model &model, const InputFrame &input, float dt, ui::Fe
     if (context_.settings.reduced_motion || mini_.value < 0.01f)
         dock_.snap(dock_.target);
     dock_.update(dt, 10.0f);
+    const bool calm = context_.settings.reduced_motion;
+    // The mark on its way there passes before the names come.
+    const bool landing = transition_.running && move_ == Move::arrive && transition_.progress() < 0.5f;
+    nav_shown_.target = is_tab(current_) && !landing ? 1.0f : 0.0f;
+    if (nav_shown_.value < 0.02f)
+    {
+        nav_plate_.snap(nav_target());
+        nav_ring_.snap(tab_ == kTabCount - 1 ? 1.0f : 0.0f);
+    }
+    nav_shown_.update(dt, calm ? 40.0f : 11.0f);
+    // The plate glides from name to name; to the picture is another matter: it fades, a ring comes.
+    nav_ring_.target = tab_ == kTabCount - 1 ? 1.0f : 0.0f;
+    if (nav_ring_.target < 0.5f && nav_ring_.value > 0.9f)
+        nav_plate_.snap(nav_target());
+    nav_ring_.update(dt, calm ? 60.0f : 19.0f);
+    if (tab_ != kTabCount - 1)
+        nav_plate_.target(nav_target());
+    nav_plate_.update(dt, calm ? 60.0f : 17.0f);
+    for (int i = 0; i < kTabCount; ++i)
+    {
+        nav_ink_[i].target = i == tab_ ? 1.0f : 0.0f;
+        nav_ink_[i].update(dt, 14.0f);
+    }
+    live_.target = model.has_track && !model.paused ? 1.0f : 0.0f;
+    live_.update(dt, 2.0f);
     std::string status;
     if (model.connection == Connection::reconnecting)
         status = "Reconnecting";
@@ -354,19 +436,72 @@ void Shell::update(const Model &model, const InputFrame &input, float dt, ui::Fe
     status_swap_.update(dt);
 }
 
-void Shell::record(Frame &frame, Id id, const Model &model, float opacity, float dx, float scale)
+// What the app has to say when the user is not busy with it: a new version, and once, after a few
+// evenings with it, whether they would star it on GitHub (as T3 Code asks: never in the way, never twice).
+void Shell::consider_notes(const Model &model, const InputFrame &input, float dt, ui::Feedback &feedback)
+{
+    constexpr float kStarStill = 30.0f;
+    constexpr int kStarStarts = 3;
+    const bool touched = input.pressed != 0 || input.nav != Direction::none;
+    still_ = touched ? 0.0f : still_ + dt;
+    note_.update(dt, context_.settings.reduced_motion);
+    if (note_.up() || menu_open_ || song_menu_.is_open() || transition_.running || !is_tab(current_) ||
+        model.connection != Connection::ready || still_ < 2.0f)
+        return;
+    Settings &settings = context_.settings;
+    const Update &update = model.update;
+    const bool ready = update.state == Update::State::ready;
+    // "+" marks the second note about a version: that it can go in now.
+    const std::string news = update.version + (ready ? "+" : "");
+    if ((ready || update.state == Update::State::available) && settings.updates != 0 && settings.update_skipped != news)
+    {
+        note_.show("Spot5 " + update.version + (ready ? " is ready" : " is out"),
+                   ready ? "Install it from Settings." : "See what's new in Settings.", "Open", "", 14.0f);
+        settings.update_skipped = news;
+        context_.settings_changed = true;
+        feedback.play(audio::Cue::modal_open);
+    }
+    else if (!settings.star_asked && settings.starts >= kStarStarts && model.has_track && !model.paused && still_ >= kStarStill)
+    {
+        note_.show("Like Spot5?", "Scan the code to give it a star on GitHub.", "More in Settings", links::kProject, 25.0f);
+        settings.star_asked = true;
+        context_.settings_changed = true;
+        feedback.play(audio::Cue::modal_open);
+    }
+}
+
+void Shell::record(Frame &frame, Id id, const Model &model, float opacity, float dx, float dy, float scale)
 {
     frame.reset();
     frame.glass_texture = glass_texture_;
-    if (opacity < 1.0f || dx != 0.0f || scale != 1.0f)
+    if (opacity < 1.0f || dx != 0.0f || dy != 0.0f || scale != 1.0f)
     {
         for (gfx::DrawList *list : {&frame.scene, &frame.overlay})
         {
             list->push_opacity(opacity);
-            list->push_transform(scale, kCentreX, kCentreY, dx, 0.0f);
+            list->push_transform(scale, kCentreX, kCentreY, dx, dy);
         }
     }
     screen(id).draw(model, frame);
+    if (frame.backdrop.mode == gfx::BackdropMode::stage && !context_.settings.reduced_motion)
+        frame.backdrop.params[0] = live_.value * (0.35f + 0.65f * ui::breathe(clock_, 4.6f));
+}
+
+// The cover on its way: from where the last screen had it to where this one has it.
+void Shell::draw_flight(const Model &model, float t)
+{
+    std::optional<KeyCover> to = cover_of(current_, previous_, model);
+    if (current_ == Id::page && (!to || to->uri != flight_->uri)) // the page is a few frames behind
+        to = KeyCover{flight_->uri, kPageCover, flight_->radius * 2.0f >= flight_->rect.w - 1.0f ? kPageCover.w * 0.5f : kPageCoverRadius, 0};
+    const float e = tween::glide(t);
+    const auto between = [e](float a, float b) { return tween::lerp(a, b, e); };
+    const gfx::Rect &a = flight_->rect, &b = to->rect;
+    const gfx::Rect r{between(a.x, b.x), between(a.y, b.y), between(a.w, b.w), between(a.h, b.h)};
+    const float radius = between(flight_->radius, to->radius);
+    flight_list_.shadow({r.x, r.y + r.h * 0.05f, r.w, r.h}, radius, 20.0f + r.w * 0.06f, Color::rgb(0x000000, 0.5f));
+    flight_list_.image(flight_->texture, r, gfx::kFullUv, Color::rgb(0xffffff), radius);
+    if (to->texture && to->texture != flight_->texture)
+        flight_list_.image(to->texture, r, gfx::kFullUv, Color::rgb(0xffffff, tween::smoothstep(t * 1.6f)), radius);
 }
 
 void Shell::compose(gfx::Renderer &renderer, const Model &model)
@@ -377,13 +512,17 @@ void Shell::compose(gfx::Renderer &renderer, const Model &model)
     Frame &old = frames_[1];
     const bool moving = transition_.running && previous_ != current_;
     const float t = moving ? transition_.progress() : 1.0f;
-    const Move move = moving ? (context_.settings.reduced_motion && move_ == Move::iris ? Move::black : move_)
-                             : Move::none;
+    const bool calm = context_.settings.reduced_motion;
+    const Move move = !moving ? Move::none : calm && move_ == Move::arrive ? Move::black : move_;
+    flight_list_.clear();
+    context_.flying.clear();
+    context_.logo_flying = move == Move::arrive;
 
     switch (move)
     {
     case Move::none:
-        record(now, current_, model, 1.0f, 0.0f, 1.0f);
+        flight_.reset();
+        record(now, current_, model, 1.0f, 0.0f, 0.0f, 1.0f);
         renderer.backdrop(now.backdrop);
         renderer.draw(now.scene);
         if (now.glass)
@@ -392,62 +531,77 @@ void Shell::compose(gfx::Renderer &renderer, const Model &model)
         renderer.backdrop(now.post);
         break;
     case Move::black:
-    case Move::iris:
     {
         // Covered at the midpoint: that is where the screens change hands.
         const Id shown = t < 0.5f ? previous_ : current_;
-        record(now, shown, model, 1.0f, 0.0f, 1.0f);
+        record(now, shown, model, 1.0f, 0.0f, 0.0f, 1.0f);
         renderer.backdrop(now.backdrop);
         renderer.draw(now.scene);
         renderer.draw(now.overlay);
         renderer.backdrop(now.post);
         cover_.clear();
-        const gfx::Rect full{0, 0, gfx::kVirtualWidth, gfx::kVirtualHeight};
-        if (move == Move::black)
-        {
-            const float cover = t < 0.5f ? tween::smoothstep(t * 2.0f)
-                                         : 1.0f - tween::smoothstep((t - 0.5f) * 2.0f);
-            cover_.rounded_rect(full, 0, kNight.with_alpha(cover));
-        }
-        else
-        {
-            // One very thick ring is a screen of black with a round hole.
-            const float open = t < 0.5f ? 1.0f - tween::cubic_in_out(t / 0.42f)
-                                        : tween::cubic_in_out((t - 0.5f) * 2.0f);
-            const float hole = kIrisRadius * open;
-            cover_.ring(kCentreX, kCentreY, kIrisRadius, kIrisRadius - hole, kNight);
-            if (hole > 6.0f)
-                cover_.ring(kCentreX, kCentreY, hole + 4.0f, 4.0f,
-                             kGreen.with_alpha(0.55f * (1.0f - open)));
-        }
+        const float cover = t < 0.5f ? tween::smoothstep(t * 2.0f) : 1.0f - tween::smoothstep((t - 0.5f) * 2.0f);
+        cover_.rounded_rect({0, 0, gfx::kVirtualWidth, gfx::kVirtualHeight}, 0, kNight.with_alpha(cover));
         renderer.draw(cover_);
+        break;
+    }
+    case Move::arrive:
+    {
+        // The launch screen dissolves as its lights turn into Home's; the mark goes on ahead.
+        const float out = 1.0f - tween::smoothstep(t * 2.6f);
+        const float in = tween::smoothstep((t - 0.28f) / 0.5f);
+        record(old, previous_, model, out, 0.0f, 0.0f, 1.0f + 0.05f * tween::cubic_in(t * 2.0f));
+        record(now, current_, model, in, 0.0f, 60.0f * (1.0f - tween::glide((t - 0.2f) / 0.8f)), 1.0f);
+        const float e = tween::glide((t - 0.04f) / 0.9f);
+        const gfx::Rect &a = kLaunchMark, &b = kNavMark;
+        draw_logo(flight_list_, context_, {tween::lerp(a.x, b.x, e), tween::lerp(a.y, b.y, e), tween::lerp(a.w, b.w, e), tween::lerp(a.h, b.h, e)});
+        renderer.backdrop(old.backdrop);
+        renderer.backdrop(now.backdrop, tween::smoothstep(t * 1.4f));
+        renderer.draw(old.scene);
+        renderer.draw(old.overlay);
+        renderer.draw(now.scene);
+        renderer.draw(now.overlay);
+        renderer.backdrop(old.post, 1.0f - t);
+        renderer.backdrop(now.post, t);
+        renderer.draw(flight_list_);
         break;
     }
     case Move::slide:
     {
-        // The old screen fades and slides away while the new one arrives from
-        // the other side; their backdrops cross-fade underneath.
-        const float out = 1.0f - tween::smoothstep(t * 1.7f);
-        const float in = tween::smoothstep((t - 0.2f) / 0.8f);
-        const float slide = context_.settings.reduced_motion ? 0.0f : kSlide;
-        const float travel = tween::quint_out(t);
-        // Deeper screens arrive from the right: playing after home, the menu
-        // after anything; going back slides the other way.
-        // Deeper screens (and the Library tab) arrive from the right; going
-        // back slides the other way.
-        const bool deeper =
-            current_ == Id::menu || (current_ == Id::playing && previous_ != Id::menu) ||
-            ((current_ == Id::page || current_ == Id::artist) && previous_ != Id::playing && previous_ != Id::menu &&
-             !(current_ == Id::artist && previous_ == Id::page)) ||
-            (current_ == Id::library && previous_ == Id::home) ||
-            (current_ == Id::search && (previous_ == Id::home || previous_ == Id::library));
-        const float direction = deeper ? 1.0f : -1.0f;
-        record(old, previous_, model, out, -direction * slide * travel, 1.0f - 0.03f * travel);
-        record(now, current_, model, in, direction * slide * (1.0f - travel),
-               0.97f + 0.03f * travel);
+        // The old screen makes way quickly, the new one arrives with weight; their lights
+        // cross-fade underneath. Tabs lie side by side; what opens comes up from below a little
+        // larger than what it leaves. With a cover in flight the screens themselves keep still.
+        if (flight_)
+        {
+            const std::optional<KeyCover> to = cover_of(current_, previous_, model);
+            if (current_ != Id::page && (!to || to->uri != flight_->uri))
+                flight_.reset();
+        }
+        if (flight_)
+        {
+            context_.flying = flight_->uri;
+            draw_flight(model, t);
+        }
+        // The old words are gone before the new ones can be read.
+        const float out = 1.0f - tween::smoothstep(t * 5.0f);
+        const float in = tween::smoothstep((t - 0.15f) / 0.32f);
+        const float way = calm ? 0.0f : deeper_ ? 1.0f : -1.0f;
+        const float left = 1.0f - tween::glide(t); // of the way
+        if (is_tab(previous_) && is_tab(current_))
+        {
+            record(old, previous_, model, out, -way * kSlide * (1.0f - left), 0.0f, 1.0f);
+            record(now, current_, model, in, way * kSlide * left, 0.0f, 1.0f);
+        }
+        else
+        {
+            const float rise = flight_ ? 0.0f : 46.0f;
+            record(old, previous_, model, out, 0.0f, 0.0f, 1.0f + way * 0.035f * (1.0f - left));
+            record(now, current_, model, in, 0.0f, way * rise * left, 1.0f - way * 0.03f * left);
+        }
         renderer.backdrop(old.backdrop);
-        renderer.backdrop(now.backdrop, tween::smoothstep(t));
+        renderer.backdrop(now.backdrop, tween::smoothstep(t * 1.2f));
         renderer.draw(old.scene);
+        renderer.draw(old.overlay);
         renderer.draw(now.scene);
         renderer.draw(now.overlay);
         renderer.backdrop(old.post, 1.0f - t);
@@ -456,10 +610,70 @@ void Shell::compose(gfx::Renderer &renderer, const Model &model)
     }
     }
 
+    // The bars are frosted: they show the picture behind them, blurred. A screen with a dialog
+    // has taken that copy already.
+    if ((nav_shown_.value > 0.01f || mini_.value > 0.01f || note_.visible()) && !(move == Move::none && now.glass))
+        renderer.glass();
     chrome_.clear();
+    chrome_.push_opacity(move == Move::none && now.glass ? 0.35f : 1.0f);
+    draw_nav(chrome_, model);
+    chrome_.pop_opacity();
     draw_overlays(chrome_, model);
     song_menu_.draw(chrome_);
     renderer.draw(chrome_);
+    if (move == Move::slide)
+        renderer.draw(flight_list_); // over the now-playing bar: a cover flies out of it
+}
+
+// The plate under the active tab.
+gfx::Rect Shell::nav_target() const
+{
+    float x = kNavTabs;
+    for (int i = 0; i < std::min(tab_, kTabCount - 2); ++i)
+        x += context_.fonts.semibold.measure(kTabNames[i], kNavText) + 2 * kNavPad;
+    return {x, kNavCy - kNavH * 0.5f, context_.fonts.semibold.measure(kTabNames[std::min(tab_, kTabCount - 2)], kNavText) + 2 * kNavPad, kNavH};
+}
+
+void Shell::draw_nav(gfx::DrawList &list, const Model &model) const
+{
+    const float in = tween::clamp01(nav_shown_.value);
+    if (in <= 0.01f)
+        return;
+    const ui::Fonts &fonts = context_.fonts;
+    const float lift = -18.0f * (1.0f - in) * (context_.settings.reduced_motion ? 0.0f : 1.0f);
+    list.push_opacity(in);
+    list.push_transform(1.0f, 0, 0, 0, lift);
+    if (!context_.logo_flying)
+        draw_logo(list, context_, kNavMark);
+    const ui::GlyphStyle caps = style::hint_style();
+    ui::draw_button(list, fonts, caps, ui::Button::l1, kMargin + 70, kNavCy, 27);
+
+    // Under Home, Library and Search a plate; round the picture a ring.
+    const gfx::Rect plate = nav_plate_.value();
+    const float ring = tween::clamp01(nav_ring_.value);
+    list.rounded_rect(plate, plate.h * 0.5f, kInk.with_alpha(0.14f * (1.0f - ring)));
+    list.ring(kAvatarX, kNavCy, (kAvatarRadius + 6) * (0.92f + 0.08f * ring), 3.0f, kGreen.with_alpha(ring));
+
+    float x = kNavTabs;
+    for (int i = 0; i < kTabCount - 1; ++i)
+    {
+        const float w = ui::text(list, fonts.semibold, kTabNames[i], x + kNavPad, kNavCy + 9.5f, kNavText,
+                                 kInk.with_alpha(0.58f + 0.42f * nav_ink_[i].value));
+        x += w + 2 * kNavPad;
+    }
+    ui::draw_button(list, fonts, caps, ui::Button::r1, x + 8, kNavCy, 27);
+    draw_avatar(list, context_, model, kAvatarX, kNavCy, kAvatarRadius);
+    list.pop_transform();
+    list.pop_opacity();
+}
+
+// The now-playing bar: top right, or under a list's cover.
+gfx::Rect Shell::mini_rect() const
+{
+    const float d = dock_.value;
+    const gfx::Rect corner{1740 - 26 - 540, kNavCy - 32, 540, 64};
+    const gfx::Rect docked{kPageCover.x, kPageCover.y + kPageCover.h + 40, kPageCover.w, 64};
+    return {tween::lerp(corner.x, docked.x, d), tween::lerp(corner.y, docked.y, d), tween::lerp(corner.w, docked.w, d), 64};
 }
 
 void Shell::draw_overlays(gfx::DrawList &list, const Model &model)
@@ -468,18 +682,19 @@ void Shell::draw_overlays(gfx::DrawList &list, const Model &model)
 
     // ---- the now-playing bar: top right, or under a list's cover ----
     const float d = dock_.value;
-    const gfx::Rect corner{1740 - 26 - 560 + 30.0f * (1.0f - mini_.value), 50, 560, 64};
-    const gfx::Rect docked{kMargin, 810, 620, 64}; // playlist.cpp's kCover, 40 px below
-    const gfx::Rect bar{corner.x + (docked.x - corner.x) * d, corner.y + (docked.y - corner.y) * d,
-                        corner.w + (docked.w - corner.w) * d, 64};
+    gfx::Rect bar = mini_rect();
+    bar.x += 30.0f * (1.0f - mini_.value) * (1.0f - d);
     if (mini_.value > 0.01f && model.has_track)
     {
         list.push_opacity(mini_.value);
         list.shadow({bar.x, bar.y + 10, bar.w, bar.h}, 18, 30, Color::rgb(0x000000, 0.5f));
-        list.rounded_rect(bar, 18, kNight.with_alpha(0.82f));
-        list.bordered_rect(bar, 18, kClear, 1.5f, kInk.with_alpha(0.14f));
+        list.glass(glass_texture_, bar, 18, Color::rgb(0xffffff));
+        list.rounded_rect(bar, 18, kNight.with_alpha(0.5f));
+        list.bordered_rect(bar, 18, kClear, 1.5f, kInk.with_alpha(0.16f));
         const gfx::Rect cover{bar.x + 10, bar.y + 10, bar.h - 20, bar.h - 20};
-        if (model.track.art)
+        if (context_.flies("now"))
+            list.rounded_rect(cover, 8, kInk.with_alpha(0.06f));
+        else if (model.track.art)
             list.image(model.track.art, cover, gfx::kFullUv, kInk, 8);
         else
             list.rounded_rect(cover, 8, kInk.with_alpha(0.1f));
@@ -510,10 +725,9 @@ void Shell::draw_overlays(gfx::DrawList &list, const Model &model)
     const float shown = tween::clamp01(status_shown_.value);
     if (shown > 0.01f)
     {
-        // Left of the now-playing bar, else left of Home's account initial,
+        // Left of the now-playing bar, else left of the user's picture,
         // else in the corner.
-        const bool tabs = current_ == Id::home || current_ == Id::library || current_ == Id::search;
-        const float right = mini_.value > 0.5f && d < 0.5f ? bar.x - 16 : tabs ? 1758.0f : kRight;
+        const float right = mini_.value > 0.5f && d < 0.5f ? bar.x - 16 : is_tab(current_) ? 1748.0f : kRight;
         const float w = status_width_.value;
         const gfx::Rect pill{right - w + 24.0f * (1.0f - shown), 56, w, 52};
         list.push_opacity(shown);
@@ -565,6 +779,8 @@ void Shell::draw_overlays(gfx::DrawList &list, const Model &model)
         }
         list.pop_opacity();
     }
+
+    note_.draw(list, context_, glass_texture_);
 
     // A short message from the app ("This can't be played here yet").
     // Longer texts need longer to read.

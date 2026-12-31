@@ -216,6 +216,22 @@ void main()
             col = mix(col, ridge, smoothstep(h - 0.002, h + 0.002, uv.y));
         }
     }
+    else if (u_mode == 11) // stage
+    {
+        vec2 p = uv * vec2(aspect, 1.0);
+        float t = u_time * 0.07;
+        // The lights are bent a little, so they read as light on air, not as discs.
+        p += (vec2(noise(p * 1.1 + t), noise(p * 1.1 - t + 9.1)) - 0.5) * 0.42;
+        vec2 k = p - u_params.yz * vec2(aspect, 1.0) - 0.07 * vec2(sin(t * 2.1), cos(t * 1.7));
+        vec2 r = (p - vec2(0.22 + 0.09 * sin(t * 1.3), 1.06 + 0.05 * cos(t * 1.9))) * vec2(0.75, 1.5);
+        float key = exp(-dot(k, k) * (1.75 - 0.35 * u_params.x));
+        float rim = exp(-dot(r, r) * 1.5);
+        float fold = noise(vec2(p.x * 1.25 + p.y * 0.9 + t * 1.4, p.y * 0.7 - t * 0.8));
+        col = mix(c0, c1, 0.75 * smoothstep(1.0, 0.0, uv.y));
+        col = mix(col, c2, key * (0.62 + 0.14 * u_params.x));
+        col = mix(col, c3, rim * 0.26);
+        col *= 0.86 + 0.28 * fold;
+    }
     else if (u_mode == 20) // scanlines (post)
     {
         float line = 0.5 + 0.5 * cos(uv.y * 1080.0 * 3.14159265 / 1.5);

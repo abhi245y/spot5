@@ -18,9 +18,9 @@
 #include <cstdio>
 
 #include "core/tween.hpp"
+#include "screens/focus.hpp"
 #include "screens/parts.hpp"
 #include "screens/style.hpp"
-#include "screens/top_bar.hpp"
 #include "ui/glyphs.hpp"
 #include "ui/motion.hpp"
 
@@ -49,7 +49,7 @@ constexpr float kTileGap = 22.0f;
 constexpr float kTileW = (gfx::kVirtualWidth - 2.0f * kMargin - 3.0f * kTileGap) / kTileColumns;
 constexpr float kTileH = 84.0f;
 // Hero.
-const Rect kHeroArt{1504, 144, 320, 320};
+constexpr float kHeroArt = 760.0f; // the square in the top right corner
 constexpr float kHeroTextWidth = 1120.0f;
 // Now-playing bar.
 
@@ -87,7 +87,8 @@ class Home final : public Screen
 
     void enter() override
     {
-        age_ = 0.0f;
+        age_ = entered_ ? 10.0f : 0.0f; // the entrance plays once: coming back is quick
+        entered_ = true;
     }
 
     void update(const Model &model, const InputFrame &input, float dt, ui::Feedback &feedback,
@@ -142,9 +143,14 @@ class Home final : public Screen
                               kMargin * 2.2f);
             row.scroll.update(dt, 12.0f);
         }
+        const bool calm = context_.settings.reduced_motion;
+        for (int r = 0; r < static_cast<int>(rows_.size()); ++r)
+            rows_[static_cast<std::size_t>(r)].lifts.update(r == row_ ? rows_[static_cast<std::size_t>(r)].index : -1, dt, calm);
         if (!shelves().empty())
-            ring_.target(focus_rect(row_, rows_[static_cast<std::size_t>(row_)].index));
-        ring_.update(dt, 20.0f);
+        {
+            const Row &row = rows_[static_cast<std::size_t>(row_)];
+            ring_.follow(row_ * 1000L + row.index, focus_rect(row_, row.index), dt, calm, -row.scroll.offset(), row_top(0));
+        }
         nudge_.update(dt, 9.0f);
         dialog_.target = refreshing_ ? 1.0f : 0.0f;
         dialog_.update(dt, context_.settings.reduced_motion ? 40.0f : 13.0f);
@@ -152,10 +158,7 @@ class Home final : public Screen
 
     void draw(const Model &model, Frame &frame) const override
     {
-        frame.backdrop.mode = gfx::BackdropMode::aurora;
-        for (int i = 0; i < 4; ++i)
-            frame.backdrop.colors[i] = palette_[i].value();
-        frame.backdrop.time = context_.settings.reduced_motion ? 0.0f : clock_;
+        light_stage(frame.backdrop, palette_, context_.settings.reduced_motion ? 0.0f : clock_);
 
         gfx::DrawList &list = frame.scene;
         const float back = dialog_.value;
@@ -164,16 +167,12 @@ class Home final : public Screen
             draw_empty(list, model);
         else
         {
-            draw_hero(list); // a wide banner sits under the top bar
+            draw_hero(list); // its art sits under the shell's top bar
+            list.push_fade(kNoTop, kNoTop, kFootFrom, kFootTo);
             draw_shelves(list);
+            list.pop_fade();
             prefetch();
         }
-        draw_top_bar(list, context_, model, Tab::home, tween::stagger(age_, 0, 0.05f, 0.5f));
-        // A soft scrim under the bottom row: the shelf peeking in below stays
-        // a hint and never fights the now-playing bar or the button hints.
-        const Color foot = gfx::mix(palette_[0].value(), Color::rgb(0x000000), 0.4f);
-        list.gradient_rect({0, 880, gfx::kVirtualWidth, 110}, 0, foot.with_alpha(0.0f), foot.with_alpha(0.97f));
-        list.rounded_rect({0, 990, gfx::kVirtualWidth, gfx::kVirtualHeight - 990}, 0, foot.with_alpha(0.97f));
         list.pop_transform();
         if (back > 0.01f)
         {
@@ -186,11 +185,27 @@ class Home final : public Screen
             draw_hints(frame.scene, model);
     }
 
+    std::optional<KeyCover> key_cover(const Model &) const override
+    {
+        const Card *card = focused_card();
+        if (!card)
+            return std::nullopt;
+        if (is_grid(row_)) // the small cover at the tile's left end
+        {
+            const Rect tile = item_rect(row_, rows_[static_cast<std::size_t>(row_)].index);
+            return KeyCover{card->uri, {tile.x, tile.y, tile.h, tile.h}, card->round ? tile.h * 0.5f : 10.0f,
+                            art(card->image).texture};
+        }
+        const Rect ring = focus_rect(row_, rows_[static_cast<std::size_t>(row_)].index);
+        return KeyCover{card->uri, ring, card->round ? ring.w * 0.5f : 26.0f, art(card->image).texture};
+    }
+
   private:
     struct Row
     {
         int index = 0; // focused card in this shelf (remembered per shelf)
         ui::Scroller scroll;
+        Lifts lifts;
     };
 
     const std::vector<Shelf> &shelves() const
@@ -219,8 +234,7 @@ class Home final : public Screen
                 }
         }
         row_position_.snap(static_cast<float>(row_));
-        if (!shelves().empty())
-            ring_.snap(focus_rect(row_, rows_[static_cast<std::size_t>(row_)].index));
+        ring_.forget();
     }
 
     const Card *focused_card() const
@@ -279,7 +293,7 @@ class Home final : public Screen
         return kShelfY + (static_cast<float>(row) - row_position_.value) * kShelfPitch;
     }
 
-    // A card or tile at rest (no growth, no room-making).
+    // A card or tile as it stands: grown by how far it has risen, pushed aside by those before it.
     Rect item_rect(int row, int index) const
     {
         const float top = row_top(row);
@@ -292,17 +306,16 @@ class Home final : public Screen
         }
         const float x = kMargin + static_cast<float>(index) * (kCard + kCardGap) -
                         rows_[static_cast<std::size_t>(row)].scroll.offset();
-        return {x, top, kCard, kCard};
+        const Lifts &lifts = rows_[static_cast<std::size_t>(row)].lifts;
+        const float more = kCard * (kCardGrow - 1.0f);
+        const float grown = more * lifts.at(index);
+        return {x + more * lifts.before(index), top - grown, kCard + grown, kCard + grown};
     }
 
-    // Where the ring goes: the grown card, or a little around a tile.
+    // Where the outline goes: the card, or a little around a tile.
     Rect focus_rect(int row, int index) const
     {
-        const Rect rest = item_rect(row, index);
-        if (is_grid(row))
-            return rest.inset(-4);
-        const float grown = kCard * kCardGrow;
-        return {rest.x, rest.y - (grown - kCard), grown, grown};
+        return item_rect(row, index).inset(is_grid(row) ? -4.0f : 0.0f);
     }
 
     void refuse(ui::Feedback &feedback, const InputFrame &input, float direction)
@@ -407,9 +420,9 @@ class Home final : public Screen
 
     // One card's hero block, drawn at an opacity and an offset so two of them
     // can cross-fade.
-    void draw_hero_item(gfx::DrawList &list, const Hero &hero, float alpha, float slide) const
+    void draw_hero_item(gfx::DrawList &list, const Hero &hero, float alpha, float words, float slide) const
     {
-        if (alpha <= 0.01f || hero.card.uri.empty())
+        if ((alpha <= 0.01f && words <= 0.01f) || hero.card.uri.empty())
             return;
         const ui::Fonts &fonts = context_.fonts;
         const Card &card = hero.card;
@@ -420,17 +433,21 @@ class Home final : public Screen
         const Art wide = art(card.wide);
         if (wide.texture)
             draw_banner(list, wide, slide);
-        const float bob = context_.settings.reduced_motion ? 0.0f : std::sin(clock_ * 0.8f) * 6.0f;
-        const Rect cover{kHeroArt.x + slide * 1.6f, kHeroArt.y + bob, kHeroArt.w, kHeroArt.h};
-        if (!wide.texture)
+        else
         {
-            list.shadow({cover.x, cover.y + 26, cover.w, cover.h}, 36, 46, Color::rgb(0x000000, 0.55f));
+            // Else the cover itself, melting out of the corner; it drifts closer, barely.
             const Art large = art(card.image_large);
-            draw_cover(list, card, large.texture ? card.image_large : card.image, cover, 36, 1.0f);
-            if (!card.round)
-                list.bordered_rect(cover, 36, Color::rgb(0x000000, 0.0f), 2, kWhite.with_alpha(0.16f));
+            const Art cover = large.texture ? large : art(card.image);
+            const float grow = context_.settings.reduced_motion ? 0.0f : 14.0f * ui::breathe(clock_, 16.0f);
+            if (cover.texture)
+                list.image_melt(cover.texture,
+                           {gfx::kVirtualWidth - kHeroArt - grow + slide * 1.4f, -grow * 0.5f, kHeroArt + grow, kHeroArt + grow},
+                           gfx::kFullUv, Color::rgb(0xffffff, 0.92f), 0.62f, 0.55f);
+            list.gradient_rect({0, 0, gfx::kVirtualWidth, 200}, 0, Color::rgb(0x000000, 0.38f), Color::rgb(0x000000, 0.0f));
         }
 
+        list.pop_opacity();
+        list.push_opacity(words);
         const float x = kMargin + slide;
         ui::text(list, fonts.semibold, fonts.semibold.font->fit(card.title, 68, kHeroTextWidth), x - 3,
                  258, 68, kWhite);
@@ -475,16 +492,16 @@ class Home final : public Screen
         list.push_opacity(in);
         if (hero_.running)
         {
-            // The old card leaves quickly; the new one arrives a beat later.
+            // The lights and the art cross over; the old words are gone before the new ones come.
             const float t = hero_.progress();
-            draw_hero_item(list, previous_, 1.0f - tween::smoothstep(t * 2.2f),
-                           -36.0f * tween::cubic_in(tween::clamp01(t * 2.2f)));
-            const float arrive = tween::clamp01((t - 0.25f) / 0.75f);
-            draw_hero_item(list, shown_, tween::smoothstep(arrive), 44.0f * (1.0f - tween::quint_out(arrive)));
+            draw_hero_item(list, previous_, 1.0f - tween::smoothstep(t * 1.8f), 1.0f - tween::smoothstep(t * 5.0f), 0.0f);
+            const float arrive = tween::clamp01((t - 0.18f) / 0.82f);
+            draw_hero_item(list, shown_, tween::smoothstep(t * 1.6f), tween::smoothstep(arrive * 2.0f),
+                           26.0f * (1.0f - tween::quint_out(arrive)));
         }
         else
         {
-            draw_hero_item(list, shown_, 1.0f, 30.0f * (1.0f - in));
+            draw_hero_item(list, shown_, 1.0f, 1.0f, 30.0f * (1.0f - in));
         }
         list.pop_opacity();
     }
@@ -559,37 +576,32 @@ class Home final : public Screen
                     draw_tile(list, card, rect, focused, 1.0f);
                     continue;
                 }
-                if (focused)
-                    continue; // drawn last, on top
-                // Cards to the right of a grown card make room for it.
-                if (r == row_ && c > row.index)
-                    rect.x += kCard * (kCardGrow - 1.0f);
-                draw_cover(list, card, card.image, rect, 22, 0.82f);
+                if (!focused)
+                    draw_card(list, card, rect, row.lifts.at(c));
             }
+            if (r == row_ && !shelf.shortcuts && focused_card() && !context_.flies(focused_card()->uri)) // on top
+                draw_card(list, *focused_card(), item_rect(r, row.index), row.lifts.at(row.index));
             list.pop_transform();
             list.pop_opacity();
         }
 
-        // The focused item: ringed (and for cards, grown and lifted).
         const Card *card = focused_card();
-        if (!card)
+        if (!card || (context_.flies(card->uri) && !is_grid(row_)))
             return;
         Rect ring = ring_.value();
         ring.x += nudge;
-        const float in = tween::stagger(age_, 3 + std::min(row_, 4), 0.09f, 0.6f);
-        list.push_opacity(in);
-        if (is_grid(row_))
-        {
-            list.bordered_rect(ring, 14, Color::rgb(0x000000, 0.0f), 3, kWhite);
-        }
-        else
-        {
-            const float corner = card->round ? ring.w * 0.5f : 26.0f;
-            list.shadow({ring.x, ring.y + 18, ring.w, ring.h}, corner, 34, Color::rgb(0x000000, 0.6f));
-            draw_cover(list, *card, card->image, ring, 26, 1.0f);
-            list.bordered_rect(ring.inset(-6), corner + 5, Color::rgb(0x000000, 0.0f), 3, kWhite);
-        }
+        const float corner = is_grid(row_) ? 14.0f : card->round ? ring.w * 0.5f + 6.0f : 28.0f;
+        list.push_opacity(tween::stagger(age_, 3 + std::min(row_, 4), 0.09f, 0.6f));
+        list.bordered_rect(is_grid(row_) ? ring : ring.inset(-6), corner, Color::rgb(0x000000, 0.0f), 3, kWhite);
         list.pop_opacity();
+    }
+
+    void draw_card(gfx::DrawList &list, const Card &card, const Rect &r, float lift) const
+    {
+        const float corner = card.round ? r.w * 0.5f : 22.0f;
+        if (lift > 0.02f)
+            list.shadow({r.x, r.y + 18, r.w, r.h}, corner, 34, Color::rgb(0x000000, 0.6f * lift));
+        draw_cover(list, card, card.image, r, 22, 0.82f + 0.18f * lift);
     }
 
     // R3: a frosted dialog over Home while the new one is fetched.
@@ -623,7 +635,6 @@ class Home final : public Screen
             hints[count++] = {ui::Button::cross, "Open"};
         if (model.has_track)
             hints[count++] = {ui::Button::triangle, "Now Playing"};
-        hints[count++] = {ui::Button::r1, "Library"};
         hints[count++] = {ui::Button::right_stick, "Refresh"};
         hints[count++] = {ui::Button::touchpad, "Settings \xC2\xB7 Hold to quit"};
         ui::draw_hints(list, fonts, glyphs, hints, count, kRight, true, style::hint_layout());
@@ -634,6 +645,7 @@ class Home final : public Screen
     std::shared_ptr<const HomePage> home_;
     std::vector<Row> rows_;
     int row_ = 0;
+    bool entered_ = false;
     float age_ = 0.0f;   // seconds since enter(): drives the entrance
     float clock_ = 0.0f; // free-running time for idle motion
     Hero shown_;         // the card the hero shows
@@ -642,7 +654,7 @@ class Home final : public Screen
     float focus_still_ = 0.0f; // seconds since the focus last moved
     ui::SpringColor palette_[4];
     tween::Spring row_position_;
-    ui::SpringRect ring_;
+    Outline ring_;
     ui::Pulse nudge_;
     float nudge_direction_ = 0.0f;
     bool refreshing_ = false;   // R3 dialog up

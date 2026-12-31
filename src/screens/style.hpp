@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <string_view>
 
+#include "gfx/backdrop_spec.hpp"
 #include "gfx/draw_list.hpp"
 #include "ui/glyphs.hpp"
 
@@ -52,12 +53,16 @@ inline ui::HintLayout hint_layout()
     return layout;
 }
 
-// A dark fade along the bottom, so content scrolled down there never sits
-// under the hints.
+// Content that reaches the bottom melts away between these, above the hints.
+constexpr float kFootFrom = 880.0f;
+constexpr float kFootTo = 990.0f;
+constexpr float kNoTop = -1e5f; // push_fade: nothing goes at the top
+
+// A little shade along the bottom, for the hints on bright covers.
 inline void hint_fade(gfx::DrawList &list, float alpha = 1.0f)
 {
     list.gradient_rect({0, gfx::kVirtualHeight - 170.0f, gfx::kVirtualWidth, 170.0f}, 0, kClear,
-                       Color::rgb(0x000000, 0.62f * alpha));
+                       Color::rgb(0x000000, 0.42f * alpha));
 }
 
 // The one look of "this has the focus" for rows, cards and tiles: a light plate with a
@@ -171,6 +176,19 @@ inline AlbumPalette palette_from_pixels(const std::uint8_t *rgba, int width, int
     const float base_s = std::min(avg_s * 1.3f, 0.7f);
     return {hsv(avg_h, base_s, 0.16f), hsv(avg_h, base_s, 0.42f),
             hsv(best_h, std::clamp(best_s, 0.0f, 0.75f), 0.95f)};
+}
+
+// The room every screen stands in: dark, lit from (x, y) by the colours of the cover in focus.
+// `colours`: floor, haze, key light, low light. The shell adds the swell of playing music.
+template <typename Springs>
+void light_stage(gfx::BackdropSpec &backdrop, const Springs &colours, float time, float x = 0.82f, float y = 0.2f)
+{
+    backdrop.mode = gfx::BackdropMode::stage;
+    for (int i = 0; i < 4; ++i)
+        backdrop.colors[i] = colours[i].value();
+    backdrop.params[1] = x;
+    backdrop.params[2] = y;
+    backdrop.time = time;
 }
 
 } // namespace screens::style
