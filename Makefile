@@ -29,7 +29,7 @@ APP_DEFINITIONS := CSPOT_REV=$(CSPOT_REV) GL_GLEXT_PROTOTYPES=1 BELL_TASK_MIN_ST
 APP_INCLUDE_PATHS := src build/generated $(OPENGL_SDK)/include \
 	$(BELL)/main/io/include $(BELL)/main/utilities/include $(BELL)/main/platform \
 	$(BELL)/external/nanopb $(BELL)/external/nlohmann_json/include $(BELL)/external/tremor \
-	$(BELL)/external/civetweb/include $(CSPOT)/include $(CSPOT)/src third_party/cspot/generated \
+	$(BELL)/external/drflac $(BELL)/external/civetweb/include $(CSPOT)/include $(CSPOT)/src third_party/cspot/generated \
 	.deps/src/mbedtls-3.6.4/include \
 	.deps/src/libwebp-1.4.0/src .deps/src/harfbuzz-11.2.1/src
 APP_STATIC_ARCHIVES := build/deps/libbell.a build/deps/libmbedtls.a build/deps/libwebpdec.a build/deps/libharfbuzz.a \
@@ -70,7 +70,7 @@ build/mdns-helper.elf: helper/mdns_helper.c helper/kernel_1423_shim.c $(MDNSSVC)
 
 # What we change of cspot and bell; a new libbell.a and build id follow.
 CSPOT_DIRS := third_party/cspot/cspot/src third_party/cspot/cspot/include $(BELL)/main third_party/cspot/generated \
-	$(addprefix $(BELL)/external/,civetweb tremor) $(wildcard $(BELL)/external/nanopb/pb*)
+	$(addprefix $(BELL)/external/,civetweb tremor drflac) $(wildcard $(BELL)/external/nanopb/pb*)
 
 # Background play: the core payload, with the SceShellUI part (shell/) inside it.
 CORE_SOURCES := helper/core.cpp helper/shell_sink.cpp helper/core_system.cpp \

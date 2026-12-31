@@ -239,6 +239,7 @@ screens::Model model_from(const Status &status)
     model.username = status.username;
     model.display_name = status.display_name;
     model.account_type = status.account_type;
+    model.lossless_capable = status.lossless_capable;
     model.sign_in = status.sign_in;
     model.home = status.home;
     model.home_loading = status.home_loading;
@@ -266,6 +267,7 @@ screens::Model model_from(const Status &status)
     model.track.album = now.album;
     model.track.duration_ms = now.duration_ms;
     model.track.image_url = now.image_url;
+    model.track.lossless = now.lossless;
     model.paused = now.paused;
     model.position_ms = std::min(now.position_ms, now.duration_ms);
     return model;
@@ -710,6 +712,23 @@ void App::run()
             settings.volume = volume;
             controller.apply(settings);
             save_at = now + 750000;
+        }
+        // spot5: a quality saved above what the plan allows is clamped in the
+        // controller; mirror the clamp into the file so an unrelated save
+        // cannot put the stale value back. Only a real clamp mirrors - the
+        // controller's own value while it is not Ready is not one - and the
+        // save waits like the volume's.
+        {
+            const auto& st = controller.status();
+            if (save_at == 0 && !st.account_type.empty() &&
+                settings.quality >
+                    clamp_quality(settings.quality, st.lossless_capable))
+            {
+                settings.quality =
+                    clamp_quality(settings.quality, st.lossless_capable);
+                controller.apply(settings);
+                save_at = now + 750000;
+            }
         }
         if (save_at != 0 && now >= save_at)
         {

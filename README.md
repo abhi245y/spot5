@@ -46,7 +46,7 @@
 - Everything works with the controller. No PSN.
 - [Sign in](#signing-in) once, from the Spotify app on your phone or with a code. Spot5 remembers you.
 - Spot5 also shows up as a speaker in Spotify on your phone, tablet or computer.
-- Streams at 96, 160 or 320 kbps (up to 160 kbps on free accounts).
+- Streams at 96, 160 or 320 kbps (up to 160 kbps on free accounts), and **lossless FLAC** on Premium Platinum accounts - a small LOSSLESS chip marks the songs that play lossless.
 
 ## Screenshots
 
@@ -136,7 +136,7 @@ Open an [issue](../../issues) and attach the log of the run with the problem, wi
 
 ### Settings
 
-- **Playback** — audio quality, volume, whether your phone's volume buttons control the console, **Background play** (off by default; switching stops the song), **Control Center card** (on by default, used with Background play) and **Lyrics** (off by default).
+- **Playback** — audio quality (96, 160 or 320 kbps, plus **Lossless** when your Spotify plan is Premium Platinum), volume, whether your phone's volume buttons control the console, **Background play** (off by default; switching stops the song), **Control Center card** (on by default, used with Background play) and **Lyrics** (off by default).
 - **Device** — the name shown in Spotify's device list, and the time zone for Home.
 - **Account** — who is signed in, *Forget this login*, and *Song note* (off by default; a note of the current song for other apps on the console).
 - **Display** — resolution (1080p, 1440p, 4K), reduce motion, **Canvas** (off by default; also off while Reduce motion is on) and how the song menu opens.

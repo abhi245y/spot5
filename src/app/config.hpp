@@ -54,6 +54,9 @@ bool load_config(Config &config, std::string &error);
 // `default_device_name` is the console's own system name when available.
 screens::Settings load_settings(const std::string &path = paths::kSettings,
                                 const std::string &default_device_name = "PS5");
+// Clamps Settings::quality to what the account plan allows (0..3 when lossless
+// is supported, 0..2 otherwise).
+int clamp_quality(int quality, bool lossless_capable);
 // Written to a temporary file and renamed, so a crash never leaves half a file.
 bool save_settings(const screens::Settings &settings);
 

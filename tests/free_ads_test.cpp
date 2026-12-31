@@ -1,5 +1,6 @@
 // spot5 - Host unit tests for free-account preroll hardening:
 //   - Context <-> EventPublisher weak_ptr lifetime (no ownership cycle/leak)
+//   - RawCoreStream names both FLAC formats in the track-start event
 //   - AdFetch tracking URL validation (SSRF/scheme/host/port/cap) & pod parsing
 //   - PrerollPlayer::CancelToken ordering and Teardown no-downgrade invariant
 //   - URLParser 2048-char query preservation under BELL_DISABLE_REGEX
@@ -67,7 +68,8 @@ PlayPlayKeyFetcher::PlayPlayKeyFetcher(std::shared_ptr<Context> ctx)
 std::unique_ptr<pplay::Cipher> PlayPlayKeyFetcher::fetchCipher(
     const std::vector<uint8_t>& fileId, const std::string& accessKey,
     const std::string& /*clientToken*/, const std::function<bool()>& alive,
-    int maxRetries, bool lowPriority) {
+    int maxRetries, bool lowPriority,
+    std::chrono::steady_clock::time_point) {
   gLastMaxRetries = maxRetries;
   gLastLowPriority = lowPriority;
   if (fileId.size() != 20 || accessKey.empty() || (alive && !alive())) {
@@ -148,6 +150,43 @@ CapturedEndAd decodeEndAdRequest(const std::vector<uint8_t>& body) {
   }
   pb_release(PublishEventsRequest_fields, &req);
   return out;
+}
+
+void testFlacTrackStart() {
+  auto ctx = makeTestContext();
+  cspot::EventPublisher::TrackEvent event;
+  event.uri = "spotify:track:69kOkLUCkxIZYexIgSG8rq";
+  std::string format;
+  bell::HTTPClient::handler = [&](const std::string&, const std::string&,
+                                  const bell::HTTPClient::Headers&,
+                                  const std::vector<uint8_t>& body)
+      -> bell::HTTPClient::StubReply {
+    PublishEventsRequest req = PublishEventsRequest_init_zero;
+    auto stream = pb_istream_from_buffer(body.data(), body.size());
+    assert(pb_decode(&stream, PublishEventsRequest_fields, &req));
+    assert(req.event_count == 1);
+    const auto& envelope = req.event[0];
+    assert(std::strcmp(envelope.event_name, "RawCoreStream") == 0);
+    for (pb_size_t i = 0; i < envelope.event_fragment_count; ++i) {
+      const auto& frag = envelope.event_fragment[i];
+      if (std::strcmp(frag.name, "message") != 0) continue;
+      assert(frag.data);
+      RawCoreStream msg = RawCoreStream_init_zero;
+      auto payload = pb_istream_from_buffer(frag.data->bytes, frag.data->size);
+      assert(pb_decode(&payload, RawCoreStream_fields, &msg));
+      assert(msg.has_audio_format);
+      format = msg.audio_format;
+    }
+    pb_release(PublishEventsRequest_fields, &req);
+    return {200, "", 0, {}};
+  };
+  event.fileFormat = AudioFormat_FLAC_FLAC;
+  ctx->eventPublisher->publishTrackStart(event, "tok", "ct");
+  assert(format == "FLAC_FLAC");
+  event.fileFormat = AudioFormat_FLAC_FLAC_24BIT;
+  ctx->eventPublisher->publishTrackStart(event, "tok", "ct");
+  assert(format == "FLAC_FLAC_24BIT");
+  bell::HTTPClient::handler = {};
 }
 
 void testContextNoCycle() {
@@ -547,6 +586,7 @@ void testPrerollMatrix() {
 int main() {
   bell::setDefaultLogger();
   testContextNoCycle();
+  testFlacTrackStart();
   testUrlParserLongQuery();
   testCancelTokenOrdering();
   testAdFetchValidationAndCap();

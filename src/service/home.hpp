@@ -49,9 +49,15 @@ using Entities = std::map<std::string, Entity>;
 // casita/v1/home reply -> sections. Empty if it is not a Home page.
 std::vector<Section> parse_home(std::string_view reply);
 
+struct MetadataHeader
+{
+    std::string country, catalogue; // either may still be missing just after login
+    std::string task_id;           // 16 random bytes per batch
+};
+
 // The extended-metadata request body for these URIs: `kinds` per URI
 // (Home cards: identity + images; tracks: kTrackV4).
-std::string metadata_request(const std::vector<std::string> &uris, const std::string &country,
+std::string metadata_request(const std::vector<std::string> &uris, const MetadataHeader &fields,
                              std::initializer_list<int> kinds = {kIdentityTrait, kVisualIdentityTrait});
 
 // Adds the tracks a TRACK_V4 reply describes to `tracks` (by URI).

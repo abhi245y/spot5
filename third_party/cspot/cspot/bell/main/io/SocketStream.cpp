@@ -18,6 +18,7 @@ int SocketBuffer::open(const std::string& hostname, int port, bool isSSL) {
     internalSocket = std::make_unique<bell::TCPSocket>();
   }
 
+  internalSocket->deadline = deadline;
   internalSocket->open(hostname, port);
   return 0;
 }

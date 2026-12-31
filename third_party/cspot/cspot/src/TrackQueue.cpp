@@ -92,6 +92,46 @@ static const char* text(const char* field) {
   return field ? field : "";
 }
 
+// spot5: true for the lossless wire formats.
+static bool isFlacFormat(AudioFormat fmt) {
+  return fmt == AudioFormat_FLAC_FLAC ||
+         fmt == AudioFormat_FLAC_FLAC_24BIT;
+}
+
+static const char* formatLogName(AudioFormat fmt) {
+  switch (fmt) {
+    case AudioFormat_FLAC_FLAC_24BIT:
+      return "FLAC_FLAC_24BIT";
+    case AudioFormat_FLAC_FLAC:
+      return "FLAC_FLAC";
+    case AudioFormat_OGG_VORBIS_320:
+      return "OGG_VORBIS_320";
+    case AudioFormat_OGG_VORBIS_160:
+      return "OGG_VORBIS_160";
+    case AudioFormat_OGG_VORBIS_96:
+      return "OGG_VORBIS_96";
+    default:
+      return "OTHER";
+  }
+}
+
+// spot5: 16-byte Spotify track GID -> 22-char base62 id.
+static std::string gidToBase62(std::vector<uint8_t> number) {
+  static constexpr char kDigits[] =
+      "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+  std::string out(22, '0');
+  for (int i = 21; i >= 0; --i) {
+    int remainder = 0;
+    for (uint8_t& byte : number) {
+      const int value = remainder * 256 + byte;
+      byte = static_cast<uint8_t>(value / 62);
+      remainder = value % 62;
+    }
+    out[static_cast<size_t>(i)] = kDigits[remainder];
+  }
+  return out;
+}
+
 // spot5: human-readable StorageResolveResponse.Result for debug logs
 static const char* storageResolveResultName(
     StorageResolveResponse_Result result) {
@@ -203,12 +243,181 @@ std::shared_ptr<cspot::CDNAudioFile> QueuedTrack::getAudioFile() {
                                                std::move(cipher));
 }
 
+std::string QueuedTrack::losslessTrackUri() const {
+  if (trackId.size() == 16 && (ref.uri.empty() || trackId != ref.gid)) {
+    return "spotify:track:" + gidToBase62(trackId);
+  }
+  return ref.uri;
+}
+
+bool QueuedTrack::isFormatRefused(AudioFormat fmt) const {
+  if (fmt == AudioFormat_FLAC_FLAC_24BIT) {
+    return refusedFlac24Bit;
+  }
+  if (fmt == AudioFormat_FLAC_FLAC) {
+    return refusedFlac16Bit;
+  }
+  return false;
+}
+
+void QueuedTrack::markFormatRefused(AudioFormat fmt) {
+  if (fmt == AudioFormat_FLAC_FLAC_24BIT) {
+    refusedFlac24Bit = true;
+  } else if (fmt == AudioFormat_FLAC_FLAC) {
+    refusedFlac16Bit = true;
+  }
+}
+
+bool QueuedTrack::selectLegacyCandidate() {
+  const std::string accountType = ctx->session->getAccountType();
+  static constexpr AudioFormat kPremiumOrder[] = {
+      AudioFormat_OGG_VORBIS_320, AudioFormat_OGG_VORBIS_160,
+      AudioFormat_OGG_VORBIS_96};
+  static constexpr AudioFormat kFreeOrder[] = {AudioFormat_OGG_VORBIS_160,
+                                               AudioFormat_OGG_VORBIS_96};
+  const AudioFormat* order =
+      accountType == "premium" ? kPremiumOrder : kFreeOrder;
+  const size_t orderCount = accountType == "premium" ? 3 : 2;
+
+  fileId.clear();
+  for (size_t i = 0; i < orderCount; ++i) {
+    for (const auto& candidate : legacyFiles) {
+      if (candidate.format == order[i] && !candidate.fileId.empty()) {
+        fileId = candidate.fileId;
+        fileFormat = candidate.format;
+        break;
+      }
+    }
+    if (!fileId.empty()) {
+      break;
+    }
+  }
+
+  if (fileId.empty()) {
+    CSPOT_LOG(info,
+              "File not available for playback (legacy fallback, %zu files)",
+              legacyFiles.size());
+    failReason = TrackFailure::Reason::UNAVAILABLE;
+    state = State::FAILED;
+    loadedSemaphore->give();
+    return false;
+  }
+
+  trackInfo.fileFormat = fileFormat;
+  identifier = bytesToHexString(fileId) + "#" + std::to_string(instanceSeq);
+  CSPOT_LOG(debug, "PlayPlay file id: %s", bytesToHexString(fileId).c_str());
+  return true;
+}
+
+void QueuedTrack::countFlacExhaustion() {
+  // spot5: a track without a FLAC offer says nothing about the session.
+  // Previous and repeat-one can give the same URI a fresh queue entry.
+  if (flacCandidates.empty() || countedFlacExhaustion) {
+    return;
+  }
+  countedFlacExhaustion = true;
+  const auto uri = losslessTrackUri();
+  std::scoped_lock lock(ctx->losslessMutex);
+  if (ctx->losslessDisabled || ctx->lastExhaustedFlacUri == uri) {
+    return;
+  }
+  ctx->lastExhaustedFlacUri = uri;
+  CSPOT_LOG(info, "lossless: no usable FLAC offers for %s", uri.c_str());
+  if (++ctx->exhaustedFlacTracks >= 2) {
+    ctx->losslessDisabled = true;
+  }
+}
+
+bool QueuedTrack::selectNextCandidate() {
+  for (const auto& candidate : flacCandidates) {
+    if (!isFormatRefused(candidate.format) && !candidate.fileId.empty()) {
+      fileId = candidate.fileId;
+      fileFormat = candidate.format;
+      trackInfo.fileFormat = fileFormat;
+      identifier =
+          bytesToHexString(fileId) + "#" + std::to_string(instanceSeq);
+      CSPOT_LOG(info, "lossless: selected %s for %s",
+                formatLogName(fileFormat), identifier.c_str());
+      return true;
+    }
+  }
+
+  // spot5: transient license failures go straight to stepFallbackToLegacy.
+  countFlacExhaustion();
+  return selectLegacyCandidate();
+}
+
+bool QueuedTrack::stepApplyLosslessOffers(
+    const AudioFilesFetcher::Result& result) {
+  losslessPending = false;
+  flacCandidates.clear();
+
+  // spot5: a track whose FLAC already exhausted itself this session repeats
+  // the refused license and storage asks on every loop (repeat-one); skip
+  // the FLAC candidates and go legacy at once instead.
+  {
+    std::scoped_lock lock(ctx->losslessMutex);
+    if (!ctx->lastExhaustedFlacUri.empty() && ctx->lastExhaustedFlacUri == losslessTrackUri()) {
+      return selectLegacyCandidate();
+    }
+  }
+
+  // spot5: pick FLAC_FLAC_24BIT when offered, else FLAC_FLAC.
+  for (AudioFormat wanted :
+       {AudioFormat_FLAC_FLAC_24BIT, AudioFormat_FLAC_FLAC}) {
+    for (const auto& offer : result.offers) {
+      if (offer.format == static_cast<int>(wanted) &&
+          offer.fileId.size() == 20) {
+        flacCandidates.push_back({wanted, offer.fileId});
+        break;
+      }
+    }
+  }
+
+  return selectNextCandidate();
+}
+
+bool QueuedTrack::stepRefuseFlac() {
+  if (!isFlacFormat(fileFormat)) {
+    return false;
+  }
+  markFormatRefused(fileFormat);
+  CSPOT_LOG(info, "lossless: %s license refused for %s, trying next candidate",
+            formatLogName(fileFormat), identifier.c_str());
+  playPlayTried = false;
+  return selectNextCandidate();
+}
+
+bool QueuedTrack::stepFallbackToLegacy(int retryAfterMs) {
+  losslessPending = false;
+  refusedFlac24Bit = refusedFlac16Bit = true;
+  playPlayTried = false;
+  playPlayCipher.reset();
+  if (retryAfterMs > 0) {
+    // spot5: leave the queue free to run while this file waits. Never spend
+    // the legacy license budget waiting out a FLAC Retry-After.
+    const auto retryAt = std::chrono::steady_clock::now() +
+                         std::chrono::milliseconds(retryAfterMs);
+    legacyNotBefore = std::min(losslessDeadline, retryAt);
+  }
+  return selectLegacyCandidate();
+}
+
+void QueuedTrack::noteStreamFailure() {
+  // spot5: a licensed FLAC stream that cannot open or read leaves later
+  // tracks on legacy. A load timeout never reaches this path.
+  if (isFlacFormat(fileFormat)) {
+    ctx->losslessDisabled = true;
+  }
+}
+
 void QueuedTrack::stepParseMetadata(Track* pbTrack, Episode* pbEpisode) {
   int alternativeCount, filesCount = 0;
   bool canPlay = false;
   AudioFile* selectedFiles = nullptr;
 
-  const char* countryCode = ctx->config.countryCode.c_str();
+  const std::string country = ctx->country();
+  const char* countryCode = country.c_str();
 
   if (ref.type == TrackReference::Type::TRACK) {
     CSPOT_LOG(info, "Track name: %s", text(pbTrack->name));
@@ -266,13 +475,60 @@ void QueuedTrack::stepParseMetadata(Track* pbTrack, Episode* pbEpisode) {
     }
   }
 
+  // spot5: capture legacy files while pbTrack/pbEpisode is still alive (the
+  // scratch protobuf is overwritten by the next track's metadata reply).
+  legacyFiles.clear();
+  for (int x = 0; x < filesCount; x++) {
+    if (selectedFiles[x].file_id != nullptr &&
+        selectedFiles[x].file_id->size > 0) {
+      legacyFiles.push_back(
+          {selectedFiles[x].format,
+           pbArrayToVector(selectedFiles[x].file_id)});
+    }
+  }
+
+  // spot5: when configured for lossless (FLAC_FLAC / FLAC_FLAC_24BIT), defer
+  // file selection to KEY_REQUIRED where AudioFilesFetcher runs with the
+  // access key. The free-account 160-cap must not touch FLAC formats - they
+  // have their own per-file fallback chain.
+  // spot5: lossless only once the account is confirmed capable. Before
+  // PRODUCT_INFO lands, or on a plan without lossless, the legacy selection
+  // runs - quality applies from the next track, so the pending selection keeps
+  // the format the account was already hearing.
+  AudioFormat wantedFormat;
+  {
+    std::scoped_lock lock(ctx->losslessMutex);
+    wantedFormat = ctx->config.audioFormat;
+  }
+  if (isFlacFormat(wantedFormat)) {
+    if (ref.type == TrackReference::Type::TRACK &&
+        !ctx->losslessDisabled && ctx->session->getLosslessCapable()) {
+      if (trackId.empty()) {
+        CSPOT_LOG(info,
+                  "File not available for playback (country %s, %d files)",
+                  countryCode, filesCount);
+        failReason = TrackFailure::Reason::UNAVAILABLE;
+        state = State::FAILED;
+        loadedSemaphore->give();
+        return;
+      }
+      losslessPending = true;
+      state = State::KEY_REQUIRED;
+      return;
+    }
+    if (!selectLegacyCandidate()) {
+      return;
+    }
+    state = State::KEY_REQUIRED;
+    return;
+  }
+
   // spot5: free accounts cap at 160 kbps. The license service refuses the
   // 320 file for them (not entitled) and the official free client caps at
   // 160 too - asking for 320 would fail the track and latch playPlayRetired
   // for the whole session. Only request 320 once PRODUCT_INFO has explicitly
   // confirmed "premium"; an unknown (empty) type before PRODUCT_INFO lands
   // defaults to 160 so a free account cannot trip 403 at startup.
-  AudioFormat wantedFormat = ctx->config.audioFormat;
   {
     const std::string accountType = ctx->session->getAccountType();
     if (accountType != "premium" &&
@@ -312,6 +568,7 @@ void QueuedTrack::stepParseMetadata(Track* pbTrack, Episode* pbEpisode) {
     return;
   }
 
+  trackInfo.fileFormat = fileFormat;
   // Assign track identifier, unique per queue entry, not just per file
   identifier = bytesToHexString(fileId) + "#" + std::to_string(instanceSeq);
   CSPOT_LOG(debug, "PlayPlay file id: %s",
@@ -372,7 +629,8 @@ void QueuedTrack::stepLoadAudioFile(
 }
 
 void QueuedTrack::stepLoadCDNUrl(const std::string& accessKey,
-                                 const std::string& clientToken) {
+                                 const std::string& clientToken,
+                                 std::mutex& trackListMutex) {
   if (accessKey.size() == 0) {
     // Wait for access key
     return;
@@ -382,6 +640,10 @@ void QueuedTrack::stepLoadCDNUrl(const std::string& accessKey,
   // spot5: the legacy v1 JSON endpoint (api.spotify.com/v1/storage-resolve)
   // was dropped; desktop 1.3.12 and go-librespot use v2 exclusively.
   CSPOT_LOG(info, "Received access key, fetching CDN URL...");
+
+  // spot5: storage saying no (403/404, result not CDN) versus the network or
+  // the token throwing - only the former counts as a FLAC refusal.
+  bool storageSaysNo = false;
 
   try {
     std::string requestUrl = string_format(
@@ -408,6 +670,9 @@ void QueuedTrack::stepLoadCDNUrl(const std::string& accessKey,
 
     CSPOT_LOG(info, "storage-resolve: HTTP %d", req->statusCode());
     if (req->statusCode() != 200) {
+      // spot5: 403/404 are the storage saying no; 429/5xx/401 are the
+      // network or the token - they must not count as a FLAC refusal.
+      storageSaysNo = req->statusCode() == 403 || req->statusCode() == 404;
       throw std::runtime_error("HTTP " + std::to_string(req->statusCode()));
     }
 
@@ -437,6 +702,7 @@ void QueuedTrack::stepLoadCDNUrl(const std::string& accessKey,
       if (response.result == StorageResolveResponse_Result_RESTRICTED) {
         failReason = TrackFailure::Reason::UNAVAILABLE;
       }
+      storageSaysNo = true;
       throw std::runtime_error(std::string("Storage resolve returned ") +
                                storageResolveResultName(response.result));
     }
@@ -454,10 +720,28 @@ void QueuedTrack::stepLoadCDNUrl(const std::string& accessKey,
     }
     // spot5: the URLs carry an access token, so they are not logged
     CSPOT_LOG(info, "Received %d CDN URLs", static_cast<int>(cdnUrls.size()));
+    if (isFlacFormat(fileFormat)) {
+      // spot5: a license alone is not a success if storage refuses the file.
+      std::scoped_lock lock(ctx->losslessMutex);
+      ctx->clearFlacExhaustionUnlocked();
+    }
     state = State::READY;
     loadedSemaphore->give();
   } catch (const std::exception& e) {
     CSPOT_LOG(error, "Cannot fetch CDN URL: %s", e.what());
+    if (isFlacFormat(fileFormat)) {
+      // spot5: storage failed after the license. The legacy file needs a
+      // different cipher; keep the player waiting for the final verdict.
+      std::scoped_lock lock(trackListMutex);
+      if (storageSaysNo) {
+        countFlacExhaustion();
+      }
+      failReason = TrackFailure::Reason::DOWNLOAD;
+      if (stepFallbackToLegacy()) {
+        state = State::KEY_REQUIRED;
+      }
+      return;
+    }
     state = State::FAILED;
     loadedSemaphore->give();
   }
@@ -522,6 +806,7 @@ TrackQueue::TrackQueue(std::shared_ptr<cspot::Context> ctx,
   accessKeyFetcher = ctx->accessKeys
                          ? ctx->accessKeys
                          : std::make_shared<cspot::AccessKeyFetcher>(ctx);
+  audioFilesFetcher = std::make_shared<cspot::AudioFilesFetcher>(ctx);
   playPlayKeyFetcher = std::make_shared<cspot::PlayPlayKeyFetcher>(ctx);
   // spot5: the context's publisher when there is one - the track-start and
   // preroll events then share one session_id and sequence stream.
@@ -741,20 +1026,51 @@ void TrackQueue::processTrack(std::shared_ptr<QueuedTrack> track) {
                               processSemaphore);
       break;
     case QueuedTrack::State::KEY_REQUIRED: {
-      // spot5: PlayPlay is the default audio-key path for all accounts; the
-      // legacy Access Point key exchange refuses accounts after the eSDK v1
-      // cut-off (error 0 1). SPOT5_NO_PLAYPLAY skips PlayPlay and routes to
-      // the legacy path.
       const bool canPlayPlay =
           pplay::resourcesReady() &&
           std::getenv("SPOT5_NO_PLAYPLAY") == nullptr;
-      if (canPlayPlay && accessKey.empty()) {
-        // spot5: wait for login5 to supply an access key; the queue task wakes
-        // at least every 100 ms and CDN resolution downstream needs it too.
+      const bool usePlayPlay = canPlayPlay && !playPlayRetired;
+      if (usePlayPlay && accessKey.empty()) {
+        // spot5: wait for login5 before starting the offers deadline.
+        break;
+      }
+      if (track->isLosslessPending()) {
+        AudioFilesFetcher::Result offers;
+        bool useOffers = false;
+        if (usePlayPlay && !ctx->losslessDisabled) {
+          track->startLosslessDeadline();
+          const auto alive = [this, track]() {
+            return isRunning.load() && track->losslessAlive();
+          };
+          offers = audioFilesFetcher->fetch(
+              track->losslessTrackUri(), accessKey,
+              accessKeyFetcher->getClientToken(), alive,
+              AudioFilesFetcher::kDefaultMaxRetries, nullptr,
+              track->losslessPhaseEnd());
+          if (!isRunning.load()) {
+            break;
+          }
+          const auto outcome = audioFilesFetcher->lastOutcome();
+          useOffers = track->losslessAlive() &&
+                      (outcome == AudioFilesFetcher::Outcome::Ok ||
+                       outcome == AudioFilesFetcher::Outcome::NotFound);
+        }
+        std::scoped_lock lock(tracksMutex);
+        // spot5: the player may have given up on FLAC during the fetch.
+        const bool selected = useOffers && !ctx->losslessDisabled
+                                  ? track->stepApplyLosslessOffers(offers)
+                                  : track->stepFallbackToLegacy();
+        if (!selected) {
+          break;
+        }
+      }
+
+      if (track->waitingForLegacy()) {
         break;
       }
       bool playPlayTriedThisTrack = false;
-      if (canPlayPlay && !playPlayRetired && !track->playPlayTried) {
+      if (usePlayPlay && !track->playPlayTried) {
+        const bool flac = isFlacFormat(track->getFileFormat());
         track->playPlayTried = true;
         playPlayTriedThisTrack = true;
         auto cipher = playPlayKeyFetcher->fetchCipher(
@@ -762,13 +1078,47 @@ void TrackQueue::processTrack(std::shared_ptr<QueuedTrack> track) {
             accessKeyFetcher->getClientToken(),
             // spot5: wake the retry sleeps on shutdown. An abandoned track
             // keeps loading (a later replay then finds it READY), so
-            // abandonment alone does not cancel the fetch.
-            [this]() { return isRunning.load(); });
+            // abandonment alone does not cancel the fetch. FLAC candidates
+            // also honour the lossless phase deadline.
+            [this, track, flac]() {
+              return isRunning.load() &&
+                     (!flac || (!ctx->losslessDisabled && track->losslessAlive()));
+            },
+            // spot5: one POST per FLAC candidate. Only a refusal tries
+            // another format; legacy still gets its normal retry budget.
+            flac ? 0 : PlayPlayKeyFetcher::kDefaultMaxRetries, false,
+            flac ? track->losslessPhaseEnd()
+                 : std::chrono::steady_clock::time_point::max());
         if (cipher) {
           CSPOT_LOG(info, "PlayPlay cipher for %s", track->identifier.c_str());
           track->setPlayPlayCipher(std::move(cipher));
           track->state = QueuedTrack::State::CDN_REQUIRED;
           processSemaphore->give();
+          break;
+        }
+        if (!isRunning.load()) {
+          break;
+        }
+        if (flac) {
+          // spot5: a FLAC refusal is per file, never a retired session.
+          const bool refused = playPlayKeyFetcher->lastOutcome() ==
+                               PlayPlayKeyFetcher::Outcome::Refused;
+          // spot5: the Ogg license goes to the same endpoint. A retryable
+          // reply without Retry-After still gets the usual first backoff.
+          const auto retryAfter = playPlayKeyFetcher->lastRetryAfterMs();
+          const int waitMs = retryAfter && *retryAfter == 0
+                                 ? PlayPlayKeyFetcher::kDefaultRetryWaitMs
+                                 : retryAfter.value_or(0);
+          bool hasNext;
+          {
+            std::scoped_lock lock(tracksMutex);
+            hasNext = refused && track->losslessAlive()
+                          ? track->stepRefuseFlac()
+                          : track->stepFallbackToLegacy(waitMs);
+          }
+          if (hasNext) {
+            processSemaphore->give();
+          }
           break;
         }
         if (playPlayKeyFetcher->lastOutcome() ==
@@ -780,6 +1130,19 @@ void TrackQueue::processTrack(std::shared_ptr<QueuedTrack> track) {
                     "PlayPlay refused the key: latching for the session, the "
                     "audio key path carries what it can");
         }
+      }
+      if (isFlacFormat(track->getFileFormat())) {
+        // spot5: PlayPlay is disabled or retired; drop to legacy selection so
+        // the AP key path can carry the track.
+        bool hasNext = false;
+        {
+          std::scoped_lock lock(tracksMutex);
+          hasNext = track->stepFallbackToLegacy();
+        }
+        if (hasNext) {
+          processSemaphore->give();
+        }
+        break;
       }
       // spot5: the legacy AP audio key stays reachable when (a) !canPlayPlay
       // (broken install without pplay resources, or SPOT5_NO_PLAYPLAY set),
@@ -815,14 +1178,20 @@ void TrackQueue::processTrack(std::shared_ptr<QueuedTrack> track) {
     }
     case QueuedTrack::State::CDN_REQUIRED:
       if (!accessKey.empty()) {
-        track->stepLoadCDNUrl(accessKey, accessKeyFetcher->getClientToken());
+        track->stepLoadCDNUrl(accessKey, accessKeyFetcher->getClientToken(),
+                              tracksMutex);
+        if (track->state == QueuedTrack::State::KEY_REQUIRED) {
+          processSemaphore->give();
+        }
       }
 
       if (track->state == QueuedTrack::State::READY) {
-        // queueNextTrack() mutates preloadedTracks, which other threads
-        // access under tracksMutex; this runs on the queue task
+        // spot5: preloadAfter may have discarded this FLAC during resolve.
+        // Only an entry still in the queue gets to preload another one.
         std::scoped_lock lock(tracksMutex);
-        if (preloadedTracks.size() < MAX_TRACKS_PRELOAD) {
+        if (preloadedTracks.size() < MAX_TRACKS_PRELOAD &&
+            std::find(preloadedTracks.begin(), preloadedTracks.end(), track) !=
+                preloadedTracks.end()) {
           // Queue a new track to preload
           queueNextTrack(preloadedTracks.size());
         }
@@ -899,11 +1268,30 @@ bool TrackQueue::preloadAfter(const std::shared_ptr<QueuedTrack>& track) {
   std::scoped_lock lock(tracksMutex);
   auto found =
       std::find(preloadedTracks.begin(), preloadedTracks.end(), track);
-  // Gone or not the last: something else is queued already.
-  if (found == preloadedTracks.end() || found + 1 != preloadedTracks.end()) {
+  if (found == preloadedTracks.end()) {
     return true;
   }
-  return queueNextTrack(preloadedTracks.size());
+  if (found + 1 != preloadedTracks.end()) {
+    if (!ctx->losslessDisabled) {
+      return true;
+    }
+    // spot5: the player gave up on FLAC after we had already picked files
+    // for the next songs. Keep the failed entry as consumeTrack's cursor
+    // and the legacy files before the first FLAC. The rest reload in order.
+    auto first = std::find_if(found + 1, preloadedTracks.end(),
+                              [](const auto& next) {
+                                return isFlacFormat(next->getFileFormat());
+                              });
+    if (first == preloadedTracks.end()) {
+      return true;
+    }
+    preloadedTracks.erase(first, preloadedTracks.end());
+  }
+  if (!queueNextTrack(preloadedTracks.size())) {
+    return false;
+  }
+  processSemaphore->give();
+  return true;
 }
 
 void TrackQueue::halt(const std::shared_ptr<QueuedTrack>& firstFailed) {

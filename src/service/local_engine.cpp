@@ -45,6 +45,22 @@ std::string base62(std::vector<std::uint8_t> number)
     return out;
 }
 
+// Maps Settings::quality (0..3) to cspot's AudioFormat.
+AudioFormat audio_format_for(int quality)
+{
+    switch (std::clamp(quality, 0, 3))
+    {
+    case 0:
+        return AudioFormat_OGG_VORBIS_96;
+    case 1:
+        return AudioFormat_OGG_VORBIS_160;
+    case 2:
+        return AudioFormat_OGG_VORBIS_320;
+    default:
+        return AudioFormat_FLAC_FLAC;
+    }
+}
+
 } // namespace
 
 std::unique_ptr<LocalEngine> LocalEngine::start(const EngineConfig &config,
@@ -62,7 +78,7 @@ std::unique_ptr<LocalEngine> LocalEngine::start(const EngineConfig &config,
         auto &ctx = *engine->ctx_;
         ctx.config.clientId = config.client_id;
         ctx.config.timeZone = config.timezone;
-        ctx.config.audioFormat = static_cast<AudioFormat>(std::clamp(config.quality, 0, 2));
+        ctx.config.audioFormat = audio_format_for(config.quality);
         ctx.config.volume = 65535; // reported to the phone; applied in software
 
         progress(Stage::connecting);
@@ -193,9 +209,18 @@ void LocalEngine::pump(int wait_ms)
 
 void LocalEngine::set_quality(int quality)
 {
-    // AudioFormat_OGG_VORBIS_96/160/320 are 0/1/2, the same as the setting.
+    // 0/1/2 map to OGG Vorbis 96/160/320; 3 maps to FLAC_FLAC (lossless path).
     // QueuedTrack reads it when it picks the next track's file.
-    ctx_->config.audioFormat = static_cast<AudioFormat>(std::clamp(quality, 0, 2));
+    const AudioFormat format = audio_format_for(quality);
+    std::scoped_lock lock(ctx_->losslessMutex);
+    if (ctx_->config.audioFormat == format)
+        return;
+
+    // Changing quality gives lossless another try. Other settings come here
+    // too. Forgetting the login or restarting the core gets a fresh Context.
+    ctx_->config.audioFormat = format;
+    ctx_->clearFlacExhaustionUnlocked();
+    ctx_->losslessDisabled = false;
 }
 
 void LocalEngine::set_timezone(std::string timezone)
@@ -218,12 +243,22 @@ std::string LocalEngine::username() const
 
 std::string LocalEngine::country() const
 {
-    return ctx_->config.countryCode;
+    return ctx_->country();
+}
+
+std::string LocalEngine::catalogue() const
+{
+    return ctx_->session->getCatalogue();
 }
 
 std::string LocalEngine::account_type() const
 {
     return ctx_->session->getAccountType();
+}
+
+bool LocalEngine::lossless_capable() const
+{
+    return ctx_->session->getLosslessCapable();
 }
 
 bool LocalEngine::play(const PlayList &list, std::size_t start)

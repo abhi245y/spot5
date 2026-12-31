@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -41,6 +42,9 @@ class HTTPClient {
                                         const Headers& headers,
                                         const std::vector<uint8_t>& body)>
       handler;
+
+  // The time limit the last post() came with.
+  static inline std::chrono::steady_clock::time_point lastPostDeadline{};
 
   class Response {
    public:
@@ -116,7 +120,10 @@ class HTTPClient {
 
   static std::unique_ptr<Response> post(const std::string& url,
                                         Headers headers = {},
-                                        const std::vector<uint8_t>& body = {}) {
+                                        const std::vector<uint8_t>& body = {},
+                                        std::chrono::steady_clock::time_point deadline =
+                                            std::chrono::steady_clock::time_point::max()) {
+    lastPostDeadline = deadline;
     auto response = std::make_unique<Response>();
     response->post(url, headers, body);
     return response;

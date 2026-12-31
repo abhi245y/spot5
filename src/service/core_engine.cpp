@@ -222,8 +222,10 @@ void CoreEngine::handle(const std::string &text)
             next.sound = from.value("sound", std::string());
             next.username = from.value("username", std::string());
             next.country = from.value("country", std::string());
+            next.catalogue = from.value("catalogue", std::string());
             next.connected = from.value("connected", false);
             next.account = from.value("account", std::string());
+            next.lossless_capable = from.value("lossless_capable", false);
             next.volume = from.value("volume", -1);
             next.phone_volume = from.value("phone_volume", 65535);
             next.queue = from.value("queue", std::vector<std::string>());
@@ -237,6 +239,7 @@ void CoreEngine::handle(const std::string &text)
             next.now.image_url = now.value("image_url", std::string());
             next.now.duration_ms = now.value("duration", 0u);
             next.now.paused = now.value("paused", true);
+            next.now.lossless = now.value("lossless", false);
             if (next.volume == asked_volume_)
                 asked_volume_ = -1;
             const bool new_stage = next.stage != state_.stage;
@@ -315,7 +318,7 @@ std::vector<std::string> CoreEngine::queue(int &index) const
 
 void CoreEngine::set_quality(int quality)
 {
-    send(json{{"cmd", "quality"}, {"quality", quality}}.dump());
+    send(json{{"cmd", "quality"}, {"quality", std::clamp(quality, 0, 3)}}.dump());
 }
 
 // A state from before the user's change must not bring the old level back.

@@ -61,7 +61,7 @@ std::unique_ptr<Session> Session::start(const app::Config &config, const screens
             if (!core->username().empty())
                 session->ctx_->config.username = core->username();
             if (!core->country().empty())
-                session->ctx_->config.countryCode = core->country();
+                session->ctx_->setCountry(core->country());
             session->engine_ = std::move(core);
             session->background_ = true;
         }
@@ -88,7 +88,7 @@ std::unique_ptr<Session> Session::start(const app::Config &config, const screens
         session->engine_ = std::move(engine);
     }
     session->browser_ = std::make_unique<Browser>(session->ctx_, timezone);
-    session->browser_->set_country(session->engine_->country());
+    session->browser_->set_market(session->engine_->country(), session->engine_->catalogue());
     return session;
 }
 
@@ -100,7 +100,7 @@ Session::~Session()
 void Session::pump()
 {
     engine_->pump(50);
-    browser_->set_country(engine_->country()); // it can come after the login
+    browser_->set_market(engine_->country(), engine_->catalogue()); // both can come after login
 }
 
 } // namespace service

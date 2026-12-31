@@ -12,6 +12,7 @@
 
 #include "BellTask.h"             // for Task
 #include "Packet.h"               // for Packet
+#include "ProductInfo.h"          // for productCatalogue
 #include "Queue.h"                // for Queue
 #include "Session.h"              // for Session
 #include "protobuf/mercury.pb.h"  // for Header
@@ -102,6 +103,28 @@ class MercurySession : public bell::Task, public cspot::Session {
     return accountTypeName;
   }
 
+  // spot5: the raw product-info XML the access point sent (packet 0x50),
+  // for probes and plan detection beyond the <type> alone. Empty until it
+  // lands; same mutex as getAccountType().
+  std::string getProductInfoXml() {
+    std::scoped_lock lock(accountTypeMutex);
+    return accountTypeXml;
+  }
+
+  // spot5: the catalogue for extended metadata, not the account type.
+  std::string getCatalogue() {
+    std::scoped_lock lock(accountTypeMutex);
+    return productCatalogue(accountTypeXml);
+  }
+
+  // spot5: true when PRODUCT_INFO reports a lossless-capable plan
+  // (<audio-quality> >= 2 or PLATINUM_MEMBER); false until it lands or
+  // otherwise. Guarded by the same mutex as getAccountType().
+  bool getLosslessCapable() {
+    std::scoped_lock lock(accountTypeMutex);
+    return losslessCapablePlan;
+  }
+
   void disconnect();
 
   // spot5: wait until runTask() holds isRunningMutex before returning, so
@@ -143,6 +166,8 @@ class MercurySession : public bell::Task, public cspot::Session {
   unsigned long long lastPingTimestamp = -1;
   std::string countryCode = "";
   std::string accountTypeName;
+  std::string accountTypeXml;
+  bool losslessCapablePlan = false;
   std::mutex accountTypeMutex;
 
   std::mutex isRunningMutex, connectingMutex;

@@ -56,6 +56,26 @@ int main()
     list[1].ai_next = nullptr;
     assert(bell::connectAny(list, "test", 1000) < 0);
 
+    // A deadline limits the wait for a server that connects and says nothing.
+    using clock = std::chrono::steady_clock;
+    const auto start = clock::now();
+    list[2].ai_next = nullptr;
+    const int silent = bell::connectAddress(&list[2], 1000, start + std::chrono::milliseconds(300));
+    assert(silent >= 0);
+    char byte;
+    assert(recv(silent, &byte, 1, 0) < 0);
+    const auto waited = clock::now() - start;
+    assert(waited >= std::chrono::milliseconds(200) && waited < std::chrono::seconds(3));
+    close(silent);
+
+    // Past the deadline nothing is tried, and no address is blamed for it.
+    bell::nextDeadAddress = 0;
+    for (auto &entry : bell::deadAddresses)
+        entry = 0;
+    assert(bell::connectAny(&list[2], "test", 1000, start) < 0);
+    for (auto &entry : bell::deadAddresses)
+        assert(entry == 0);
+
     close(listener);
     std::puts("connect: ok");
 }

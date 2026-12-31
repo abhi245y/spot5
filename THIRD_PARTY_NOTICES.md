@@ -17,6 +17,7 @@ the commits. Only the parts listed are compiled into the app.
 | nlohmann/json | https://github.com/nlohmann/json | MIT (`bell/external/nlohmann_json/LICENSE.MIT`) |
 | CivetWeb | https://github.com/civetweb/civetweb | MIT (header of `bell/external/civetweb/civetweb.c`) |
 | Tremor (integer Vorbis decoder) | https://xiph.org/vorbis/ | BSD-3-Clause, Xiph.org Foundation (`bell/external/tremor/COPYING`) |
+| dr_flac (FLAC decoder) | https://github.com/mackron/dr_libs | public domain or MIT-0, David Reid (`bell/external/drflac/dr_flac.h`) |
 | picohttpparser | https://github.com/h2o/picohttpparser | MIT (header of `bell/main/io/picohttpparser.c`) |
 | tiny-AES-c | https://github.com/kokke/tiny-AES-c | public domain (The Unlicense) |
 | tinysvcmdns (pairing helper only) | https://github.com/geekman/tinysvcmdns | BSD-3-Clause, Darell Tan (`bell/external/mdnssvc/LICENSE.txt`) |

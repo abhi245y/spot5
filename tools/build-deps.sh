@@ -68,7 +68,7 @@ common_defs=(-DBELL_TASK_MIN_STACK=1048576 -DCSPOT_CDN_CHUNK_SIZE=262144 -DBELL_
 includes=(-I"$mbedtls/include" -I"$bell/main/io/include" -I"$bell/main/utilities/include"
     -I"$bell/main/platform" -I"$bell/external/nanopb" -I"$bell/external/nlohmann_json/include"
     -I"$cspot/include" -I"$cspot/src" -I"$gen" -I"$bell/external/tremor"
-    -I"$bell/external/civetweb/include")
+    -I"$bell/external/drflac" -I"$bell/external/civetweb/include")
 bell_flags=(-std=c++17 -O2 -w -fexceptions -frtti -ffunction-sections -fdata-sections
     "${common_defs[@]}" "${includes[@]}")
 bell_c_flags=(-std=c11 -O2 -w -ffunction-sections -fdata-sections
@@ -136,7 +136,8 @@ bell_sources=(
     "$bell/main/io/BellHTTPServer.cpp"
     "$bell/external/civetweb/CivetServer.cpp"
 )
-for name in AccessKeyFetcher AdFetch ApResolve AuthChallenges EventPublisher \
+for name in AccessKeyFetcher AdFetch ApResolve AudioFilesFetcher \
+    AuthChallenges EventPublisher \
     LoginBlob MercurySession PlainConnection Session ShannonConnection \
     Shannon TimeProvider Utils TrackQueue TrackReference CDNAudioFile \
     PlaybackState PrerollPlayer SpircHandler TrackPlayer PlayPlayKeyFetcher \
@@ -146,6 +147,7 @@ done
 compile "$out/bell" bell_flags "${bell_sources[@]}"
 compile "$out/bell-c" bell_c_flags "$bell/main/io/picohttpparser.c" "$bell/main/utilities/aes.c" \
     "$bell/external/civetweb/civetweb.c" \
+    "$bell/external/drflac/dr_flac.c" \
     "$bell/external/nanopb/pb_common.c" "$bell/external/nanopb/pb_decode.c" \
     "$bell/external/nanopb/pb_encode.c" "$gen"/protobuf/*.pb.c \
     $(ls "$bell"/external/tremor/*.c | grep -v ivorbisfile_example)

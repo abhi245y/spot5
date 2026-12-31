@@ -41,6 +41,7 @@
 
 #include "AccessKeyFetcher.h"
 #include "AdFetch.h"
+#include "AudioFilesFetcher.h"
 #include "BellLogger.h"
 #include "CDNAudioFile.h"
 #include "CSpotContext.h"
@@ -51,8 +52,10 @@
 #include "pplay/playplay_derive.h"
 #include "TrackQueue.h"
 #include "TrackReference.h"
+#include "Utils.h"
 #include "X509Bundle.h"
 #include "ConstantParameters.h"
+#include "dr_flac.h"  // spot5: the lossless proof decodes with it
 #include "pb_decode.h"
 #include "protobuf/storage_resolve.pb.h"
 
@@ -123,6 +126,47 @@ static std::pair<bool, std::string> mercuryGet(cspot::MercurySession& session,
   return {done && !state->failed, state->collected};
 }
 
+namespace probe {
+
+inline const char* formatName(int format) {
+  switch (format) {
+    case 0:
+      return "OGG_VORBIS_96";
+    case 1:
+      return "OGG_VORBIS_160";
+    case 2:
+      return "OGG_VORBIS_320";
+    case 3:
+      return "MP3_256";
+    case 4:
+      return "MP3_320";
+    case 5:
+      return "MP3_160";
+    case 6:
+      return "MP3_96";
+    case 7:
+      return "MP3_160_ENC";
+    case 8:
+      return "AAC_24";
+    case 9:
+      return "AAC_48";
+    case 16:
+      return "FLAC_FLAC (lossless)";
+    case 18:
+      return "XHE_AAC_24";
+    case 19:
+      return "XHE_AAC_16";
+    case 20:
+      return "XHE_AAC_12";
+    case 22:
+      return "FLAC_FLAC_24BIT (lossless)";
+    default:
+      return "?";
+  }
+}
+
+}  // namespace probe
+
 int main(int argc, char** argv) {
   std::setvbuf(stdout, nullptr, _IONBF, 0);
   bell::setDefaultLogger();
@@ -131,6 +175,9 @@ int main(int argc, char** argv) {
   bool dumpContext = false;
   bool probe = false;
   bool adMode = false;
+  bool audioFilesMode = false;
+  bool flacProof = false;
+  bool losslessProof = false;
   int formatOverride = -1;
   std::string outPath;
   std::vector<std::string> positional;
@@ -143,6 +190,14 @@ int main(int argc, char** argv) {
       probe = true;
     } else if (std::string(argv[i]) == "--ad") {
       adMode = true;
+    } else if (std::string(argv[i]) == "--audio-files") {
+      audioFilesMode = true;
+    } else if (std::string(argv[i]) == "--flac-proof") {
+      flacProof = true;
+      audioFilesMode = true;
+    } else if (std::string(argv[i]) == "--lossless-proof") {
+      losslessProof = true;
+      audioFilesMode = true;
     } else if (std::string(argv[i]) == "--out" && i + 1 < argc) {
       outPath = argv[++i];
     } else if (std::string(argv[i]) == "--format" && i + 1 < argc) {
@@ -186,9 +241,8 @@ int main(int argc, char** argv) {
     auto ctx = cspot::Context::createFromBlob(blob);
     ctx->config.clientId = clientId;
     if (formatOverride >= 0) {
-      // Quality probe: run the track at this OGG_VORBIS format (0=96,
-      // 1=160, 2=320) - what a free account's metadata offers and what
-      // storage-resolve accepts.
+      // Quality probe: run the track at this AudioFormat (0=96, 1=160, 2=320
+      // for the legacy OGG path; 16/22 for the lossless FLAC path).
       ctx->config.audioFormat = static_cast<AudioFormat>(formatOverride);
       std::printf("== audioFormat override: %d ==\n", formatOverride);
     }
@@ -206,6 +260,500 @@ int main(int argc, char** argv) {
     std::printf("== auth OK: %s ==\n", blob->username.c_str());
 
     ctx->session->startTask();
+
+    // The lossless probe (--audio-files): what audio offers does the backend
+    // list for this account through the extended-metadata service the desktop
+    // uses - and does the PlayPlay license the FLAC ones?
+    if (audioFilesMode) {
+      const std::string uri = positional.size() > 1
+                                 ? positional[1]
+                                 : "spotify:track:69kOkLUCkxIZYexIgSG8rq";
+
+      // The access point's raw product info: what plan fields ride in it?
+      for (int i = 0; i < 20; i++) {
+        const std::string xml = ctx->session->getProductInfoXml();
+        if (!xml.empty()) {
+          std::printf("== product info XML: %s ==\n", xml.c_str());
+          break;
+        }
+        ctx->session->handlePacket(300);
+      }
+
+      // The web API's view of the account.
+      {
+        cspot::AccessKeyFetcher meKeys(ctx);
+        std::string token;
+        for (int i = 0; i < 10; i++) {
+          token = meKeys.getAccessKey();
+          if (!token.empty())
+            break;
+          std::this_thread::sleep_for(std::chrono::seconds(2));
+        }
+        if (!token.empty()) {
+          auto me = bell::HTTPClient::get(
+              "https://api.spotify.com/v1/me",
+              bell::HTTPClient::Headers{
+                  {"Authorization", "Bearer " + token},
+                  {"User-Agent", cspot::userAgent}});
+          std::printf("== /v1/me -> HTTP %d: %.600s ==\n",
+                      me->statusCode(), std::string(me->body()).c_str());
+        }
+      }
+
+      cspot::AccessKeyFetcher keys(ctx);
+      std::string token, client;
+      for (int i = 0; i < 10; i++) {
+        token = keys.getAccessKey();
+        client = keys.getClientToken();
+        if (!token.empty() && !client.empty())
+          break;
+        std::this_thread::sleep_for(std::chrono::seconds(2));
+      }
+      if (token.empty()) {
+        std::printf("== no access key ==\n");
+        return 1;
+      }
+
+      cspot::AudioFilesFetcher fetcher(ctx);
+      std::vector<uint8_t> rawReply;
+      auto res = fetcher.fetch(
+          uri, token, client, []() { return true; },
+          cspot::AudioFilesFetcher::kDefaultMaxRetries,
+          outPath.empty() ? nullptr : &rawReply);
+      if (!outPath.empty() && !rawReply.empty()) {
+        // --out saves the raw reply: the test golden for AudioFilesFetcher.
+        if (!writeFile(outPath,
+                       std::string(rawReply.begin(), rawReply.end())))
+          return 3;
+        std::printf("== saved to %s (%zu bytes) ==\n", outPath.c_str(),
+                    rawReply.size());
+      }
+      if (fetcher.lastOutcome() != cspot::AudioFilesFetcher::Outcome::Ok) {
+        std::printf("== extended-metadata failed: %s ==\n",
+                    cspot::AudioFilesFetcher::outcomeName(
+                        fetcher.lastOutcome()));
+        return 2;
+      }
+
+      // the offers, sorted by format, and the license test for the FLAC ones.
+      std::sort(res.offers.begin(), res.offers.end(),
+                [](const cspot::AudioFilesFetcher::Offer& a,
+                   const cspot::AudioFilesFetcher::Offer& b) {
+                  return a.format < b.format;
+                });
+      for (const auto& offer : res.offers) {
+        const std::string hex = bytesToHexString(offer.fileId);
+        std::printf("== offer: %-28s id=%s avg_bitrate=%lld ==\n",
+                    probe::formatName(offer.format), hex.c_str(),
+                    offer.averageBitrate);
+      }
+      if (res.fileNormalization) {
+        std::printf("== normalization: loudness=%.2f dB, true_peak=%.2f dB ==\n",
+                    res.fileNormalization->loudnessDb,
+                    res.fileNormalization->truePeakDb);
+      }
+      if (res.albumNormalization) {
+        std::printf("== normalization: loudness=%.2f dB, true_peak=%.2f dB ==\n",
+                    res.albumNormalization->loudnessDb,
+                    res.albumNormalization->truePeakDb);
+      }
+
+      for (const auto& offer : res.offers) {
+        if (offer.format != 16 && offer.format != 22)
+          continue;
+        if (offer.fileId.size() != 20)
+          continue;
+        const std::string hex = bytesToHexString(offer.fileId);
+        cspot::PlayPlayKeyFetcher pplayFetcher(ctx);
+        auto cipher = pplayFetcher.fetchCipher(
+            offer.fileId, keys.getAccessKey(), keys.getClientToken(),
+            []() { return true; });
+        std::printf("== license %s (%s): %s (outcome %d) ==\n",
+                    hex.substr(0, 8).c_str(),
+                    probe::formatName(offer.format),
+                    cipher ? "granted" : "REFUSED",
+                    (int)pplayFetcher.lastOutcome());
+        if (!cipher)
+          break;  // one refusal answers the entitlement question
+      }
+
+      // --flac-proof: download the best FLAC offer through the real path
+      // (license -> storage-resolve -> CDNAudioFile + cipher) and inspect it:
+      // where "fLaC" sits, STREAMINFO's rate/channels/depth, whether a seek
+      // table rides in the head or the tail, and a full save for later tests.
+      if (flacProof) {
+        const cspot::AudioFilesFetcher::Offer* flacOffer = nullptr;
+        for (const auto& offer : res.offers) {
+          if (offer.format != 22 && offer.format != 16)
+            continue;
+          if (!flacOffer || offer.format > flacOffer->format)
+            flacOffer = &offer;
+        }
+        if (!flacOffer || flacOffer->fileId.size() != 20) {
+          std::printf("== flac-proof: no FLAC offer ==\n");
+          return 3;
+        }
+        cspot::PlayPlayKeyFetcher pplayFetcher(ctx);
+        auto cipher = pplayFetcher.fetchCipher(
+            flacOffer->fileId, keys.getAccessKey(), keys.getClientToken(),
+            []() { return true; });
+        if (!cipher) {
+          std::printf("== flac-proof: license refused for %s ==\n",
+                      probe::formatName(flacOffer->format));
+          return 3;
+        }
+        // storage-resolve v2 for the FLAC format, like the queue does.
+        std::vector<std::string> cdnUrls;
+        {
+          bell::HTTPClient::Headers sh = {
+              {"Authorization", "Bearer " + keys.getAccessKey()},
+              {"User-Agent", cspot::userAgent},
+              {"App-Platform", "Linux"},
+              {"Spotify-App-Version", std::to_string(cspot::appVersionCode)}};
+          const std::string ct = keys.getClientToken();
+          if (!ct.empty())
+            sh.push_back({"Client-Token", ct});
+          auto sr = bell::HTTPClient::get(
+              "https://spclient.wg.spotify.com/storage-resolve/v2/files/"
+              "audio/interactive/" +
+                  std::to_string(flacOffer->format) + "/" +
+                  bytesToHexString(flacOffer->fileId),
+              sh);
+          if (sr->statusCode() == 200) {
+            std::vector<uint8_t> body = sr->bytes();
+            StorageResolveResponse response = StorageResolveResponse_init_zero;
+            struct ResponseGuard {
+              StorageResolveResponse& msg;
+              ~ResponseGuard() { pb_release(StorageResolveResponse_fields, &msg); }
+            } responseGuard{response};
+            pb_istream_t stream =
+                pb_istream_from_buffer(body.data(), body.size());
+            if (pb_decode(&stream, StorageResolveResponse_fields, &response) &&
+                response.result == StorageResolveResponse_Result_CDN) {
+              for (pb_size_t i = 0; i < response.cdnurl_count &&
+                                     cdnUrls.size() < 8;
+                   i++) {
+                if (response.cdnurl[i] != nullptr &&
+                    cspot::AdFetch::isSafeHttpsUrl(response.cdnurl[i]))
+                  cdnUrls.emplace_back(response.cdnurl[i]);
+              }
+            }
+          }
+        }
+        std::printf("== flac-proof: %zu cdn urls, file id %s ==\n",
+                    cdnUrls.size(), bytesToHexString(flacOffer->fileId).c_str());
+        if (cdnUrls.empty())
+          return 3;
+
+        cspot::CDNAudioFile audio(cdnUrls, {}, std::move(cipher));
+        audio.openStream();
+        std::printf("== flac-proof: stream size %zu bytes ==\n",
+                    audio.getSize());
+
+        // Head scan: where does "fLaC" sit, and what do the metadata blocks
+        // say? (The 167-byte wrapper question answered here.)
+        std::vector<uint8_t> head(1024 * 1024);
+        size_t hn = audio.readBytes(head.data(), head.size());
+        size_t flacOff = hn;
+        for (size_t k = 0; k + 4 <= hn; k++) {
+          if (head[k] == 'f' && head[k + 1] == 'L' && head[k + 2] == 'a' &&
+              head[k + 3] == 'C') {
+            flacOff = k;
+            break;
+          }
+        }
+        // No magic in the head? Scan the whole file for it (and for OggS).
+        size_t flacAt = SIZE_MAX, oggAt = SIZE_MAX;
+        if (flacOff == hn) {
+          audio.seek(0);
+          std::vector<uint8_t> chunk(262144);
+          size_t filePos = 0;
+          while (filePos < audio.getSize()) {
+            const auto got = audio.readBytes(chunk.data(), chunk.size());
+            if (got == 0)
+              break;
+            for (size_t k = 0; k + 4 <= got; k++) {
+              const bool isFlac = chunk[k] == 'f' && chunk[k + 1] == 'L' &&
+                                 chunk[k + 2] == 'a' && chunk[k + 3] == 'C';
+              const bool isOgg = chunk[k] == 'O' && chunk[k + 1] == 'g' &&
+                                chunk[k + 2] == 'g' && chunk[k + 3] == 'S';
+              if (isFlac && flacAt == SIZE_MAX)
+                flacAt = filePos + k;
+              if (isOgg && oggAt == SIZE_MAX)
+                oggAt = filePos + k;
+            }
+            if (flacAt != SIZE_MAX && oggAt != SIZE_MAX)
+              break;
+            filePos += got;
+          }
+          std::printf("== flac-proof: full scan: fLaC at %zu, OggS at %zu "
+                      "(file %zu bytes) ==\n",
+                      flacAt, oggAt, audio.getSize());
+          if (flacAt == SIZE_MAX) {
+            std::printf("== flac-proof: NO fLaC anywhere; head hexdump ==\n");
+            for (size_t k = 0; k < 512 && k < hn; k += 16) {
+              std::printf("   %04zx: ", k);
+              for (size_t j = k; j < k + 16 && j < hn; j++)
+                std::printf("%02x ", head[j]);
+              for (size_t j = k; j < k + 16; j++) {
+                if (j >= hn)
+                  break;
+                const uint8_t c = head[j];
+                std::printf("%c", (c >= 0x20 && c < 0x7f) ? c : '.');
+              }
+              std::printf("\n");
+            }
+            return 3;
+          }
+          // The magic lives further in: re-read from there for the analysis.
+          audio.seek(flacAt);
+          std::vector<uint8_t> at(8192);
+          hn = audio.readBytes(at.data(), at.size());
+          head = std::move(at);
+          flacOff = 0;
+        }
+        std::printf("== flac-proof: fLaC at stream offset %zu ==\n", flacOff);
+
+        // Walk the metadata blocks from fLaC+4.
+        const uint8_t* blocks = head.data() + flacOff + 4;
+        const size_t blocksEnd = head.data() + hn - blocks;
+        size_t pos = 0;
+        bool last = false;
+        int blockCount = 0;
+        while (!last && pos + 4 <= blocksEnd && blockCount < 32) {
+          const uint8_t hdr = blocks[pos];
+          const int type = hdr & 0x7f;
+          last = (hdr & 0x80) != 0;
+          const size_t len = (static_cast<size_t>(blocks[pos + 1]) << 16) |
+                             (static_cast<size_t>(blocks[pos + 2]) << 8) |
+                             blocks[pos + 3];
+          if (pos + 4 + len > blocksEnd) {
+            std::printf("== flac-proof: block %d truncated at %zu ==\n", type,
+                        pos);
+            break;
+          }
+          if (type == 0 && len >= 18) {  // STREAMINFO
+            // min/max blocksize (2+2), min/max framesize (3+3), then the
+            // 20+3+5-bit rate/channels/depth field. RFC 9639 stores the
+            // channel and bit counts minus one.
+            const uint8_t* si = blocks + pos + 4;
+            const unsigned rate = (static_cast<unsigned>(si[10]) << 12) |
+                                 (static_cast<unsigned>(si[11]) << 4) |
+                                 (si[12] >> 4);
+            const int channels = ((si[12] >> 1) & 7) + 1;
+            const int depth = (((si[12] & 1) << 4) | (si[13] >> 4)) + 1;
+            std::printf("== flac-proof: STREAMINFO rate=%u Hz channels=%d "
+                        "depth=%d bit, blocks so far=%d ==\n",
+                        rate, channels, depth, blockCount);
+          } else if (type == 3) {  // SEEKTABLE
+            std::printf("== flac-proof: SEEKTABLE at stream offset %zu, "
+                        "%zu bytes (%zu seek points) ==\n",
+                        flacOff + 4 + pos, len, len / 18);
+          } else {
+            std::printf("== flac-proof: metadata block type %d, %zu bytes ==\n",
+                        type, len);
+          }
+          pos += 4 + len;
+          blockCount++;
+        }
+        if (!last)
+          std::printf("== flac-proof: metadata continues past the head "
+                      "buffer (last block not seen) ==\n");
+
+        // A mid-stream read, to be sure the whole stream decrypts.
+        audio.seek(audio.getSize() / 2);
+        std::vector<uint8_t> mid(4096);
+        const auto mn = audio.readBytes(mid.data(), mid.size());
+        std::printf("== flac-proof: mid-track read %zu bytes (sanity) ==\n",
+                    mn);
+
+        // The full save for later tests (--out).
+        if (!outPath.empty()) {
+          audio.seek(0);
+          std::ofstream out(outPath, std::ios::binary);
+          std::vector<uint8_t> chunk(262144);
+          size_t total = 0;
+          while (out) {
+            const auto got = audio.readBytes(chunk.data(), chunk.size());
+            if (got == 0)
+              break;
+            out.write(reinterpret_cast<const char*>(chunk.data()),
+                     static_cast<std::streamsize>(got));
+            total += got;
+          }
+          std::printf("== flac-proof: saved %zu bytes to %s ==\n", total,
+                      outPath.c_str());
+        }
+        return 0;
+      }
+
+      // --lossless-proof: decode the first seconds of the FLAC through the
+      // real path - offers -> license -> storage-resolve -> CDNAudioFile +
+      // cipher -> dr_flac - and report what came out. The audio half of the
+      // proof; --flac-proof is the layout half.
+      if (losslessProof) {
+        const cspot::AudioFilesFetcher::Offer* flacOffer = nullptr;
+        for (const auto& offer : res.offers) {
+          if (offer.format != 22 && offer.format != 16)
+            continue;
+          if (!flacOffer || offer.format > flacOffer->format)
+            flacOffer = &offer;
+        }
+        if (!flacOffer || flacOffer->fileId.size() != 20) {
+          std::printf("== lossless-proof: no FLAC offer ==\n");
+          return 3;
+        }
+        cspot::PlayPlayKeyFetcher pplayFetcher(ctx);
+        auto cipher = pplayFetcher.fetchCipher(
+            flacOffer->fileId, keys.getAccessKey(), keys.getClientToken(),
+            []() { return true; });
+        if (!cipher) {
+          std::printf("== lossless-proof: license refused ==\n");
+          return 3;
+        }
+        std::vector<std::string> cdnUrls;
+        {
+          bell::HTTPClient::Headers sh = {
+              {"Authorization", "Bearer " + keys.getAccessKey()},
+              {"User-Agent", cspot::userAgent},
+              {"App-Platform", "Linux"},
+              {"Spotify-App-Version", std::to_string(cspot::appVersionCode)}};
+          const std::string ct = keys.getClientToken();
+          if (!ct.empty())
+            sh.push_back({"Client-Token", ct});
+          auto sr = bell::HTTPClient::get(
+              "https://spclient.wg.spotify.com/storage-resolve/v2/files/"
+              "audio/interactive/" +
+                  std::to_string(flacOffer->format) + "/" +
+                  bytesToHexString(flacOffer->fileId),
+              sh);
+          if (sr->statusCode() == 200) {
+            std::vector<uint8_t> body = sr->bytes();
+            StorageResolveResponse response = StorageResolveResponse_init_zero;
+            struct ResponseGuard {
+              StorageResolveResponse& msg;
+              ~ResponseGuard() { pb_release(StorageResolveResponse_fields, &msg); }
+            } responseGuard{response};
+            pb_istream_t stream =
+                pb_istream_from_buffer(body.data(), body.size());
+            if (pb_decode(&stream, StorageResolveResponse_fields, &response) &&
+                response.result == StorageResolveResponse_Result_CDN) {
+              for (pb_size_t i = 0; i < response.cdnurl_count &&
+                                     cdnUrls.size() < 8;
+                   i++) {
+                if (response.cdnurl[i] != nullptr &&
+                    cspot::AdFetch::isSafeHttpsUrl(response.cdnurl[i]))
+                  cdnUrls.emplace_back(response.cdnurl[i]);
+              }
+            }
+          }
+        }
+        if (cdnUrls.empty()) {
+          std::printf("== lossless-proof: no cdn urls ==\n");
+          return 3;
+        }
+
+        cspot::CDNAudioFile audio(cdnUrls, {}, std::move(cipher));
+        audio.openStream();
+
+        // dr_flac over the CDN stream, the way TrackPlayer runs it.
+        struct StreamCtx {
+          cspot::CDNAudioFile* audio = nullptr;
+        };
+        StreamCtx streamCtx{&audio};
+        auto onRead = [](void* userData, void* pBufferOut,
+                        size_t bytesToRead) -> size_t {
+          auto* c = static_cast<StreamCtx*>(userData);
+          size_t total = 0;
+          while (total < bytesToRead) {
+            const size_t n = c->audio->readBytes(
+                static_cast<uint8_t*>(pBufferOut) + total, bytesToRead - total);
+            if (n == 0)
+              break;
+            total += n;
+          }
+          return total;
+        };
+        auto onSeek = [](void* userData, int offset,
+                        drflac_seek_origin origin) -> drflac_bool32 {
+          auto* c = static_cast<StreamCtx*>(userData);
+          cspot::CDNAudioFile* a = c->audio;
+          if (a->failed())
+            return DRFLAC_FALSE;
+          const int64_t size = static_cast<int64_t>(a->getSize());
+          int64_t target = 0;
+          switch (origin) {
+            case DRFLAC_SEEK_SET:
+              target = offset;
+              break;
+            case DRFLAC_SEEK_CUR:
+              target = static_cast<int64_t>(a->getPosition()) + offset;
+              break;
+            case DRFLAC_SEEK_END:
+              target = size + offset;
+              break;
+            default:
+              return DRFLAC_FALSE;
+          }
+          if (target < 0 || target > size)
+            return DRFLAC_FALSE;
+          a->seek(static_cast<size_t>(target));
+          return DRFLAC_TRUE;
+        };
+        auto onTell = [](void* userData, drflac_int64* cursor) -> drflac_bool32 {
+          auto* c = static_cast<StreamCtx*>(userData);
+          *cursor = static_cast<drflac_int64>(c->audio->getPosition());
+          return DRFLAC_TRUE;
+        };
+        drflac* flac =
+            drflac_open(onRead, onSeek, onTell, &streamCtx, nullptr);
+        if (flac == nullptr) {
+          std::printf("== lossless-proof: dr_flac could not open the stream ==\n");
+          return 3;
+        }
+        std::printf(
+            "== lossless-proof: %u Hz, %u ch, %d bit, %llu frames ==\n",
+            flac->sampleRate, flac->channels, flac->bitsPerSample,
+            static_cast<unsigned long long>(flac->totalPCMFrameCount));
+        bool ok = flac->sampleRate == 44100 && flac->channels == 2;
+        if (!ok) {
+          // The PCM buffer is sized for stereo frames: anything else would
+          // write past it. The player rejects these streams before decoding;
+          // so does the proof.
+          drflac_close(flac);
+          std::printf("== lossless-proof: FAIL (unsupported stream) ==\n");
+          return 3;
+        }
+
+        // Decode ~10 seconds and watch the samples.
+        const drflac_uint64 wantFrames = 44100ULL * 10;
+        std::vector<drflac_int16> pcm(4096 * 2);
+        drflac_uint64 frames = 0;
+        long peak = 0;
+        while (frames < wantFrames) {
+          const drflac_uint64 got =
+              drflac_read_pcm_frames_s16(flac, 4096, pcm.data());
+          if (got == 0)
+            break;
+          for (drflac_uint64 i = 0; i < got * 2; i++) {
+            const long v =
+                pcm[i] < 0 ? -static_cast<long>(pcm[i]) : pcm[i];
+            if (v > peak)
+              peak = v;
+          }
+          frames += got;
+        }
+        std::printf("== lossless-proof: decoded %llu frames (%.1f s), "
+                    "peak %ld ==\n",
+                    static_cast<unsigned long long>(frames),
+                    static_cast<double>(frames) / 44100.0, peak);
+        drflac_close(flac);
+        ok = ok && frames >= wantFrames * 9 / 10 && peak > 0;
+        std::printf("== lossless-proof: %s ==\n", ok ? "PASS" : "FAIL");
+        return ok ? 0 : 3;
+      }
+      return 0;
+    }
 
     // The preroll proof (--ad): fetch an ad through AdFetch, print the
     // AdSpec + decisions, verify the ogg through the real audio path, fire
@@ -1072,16 +1620,25 @@ int main(int argc, char** argv) {
     // TrackPlayer does; telemetryTask publishes it.
     queue.noteTrackStarted(track);
 
+    const bool expectFlac =
+        track->getFileFormat() == AudioFormat_FLAC_FLAC ||
+        track->getFileFormat() == AudioFormat_FLAC_FLAC_24BIT;
     std::vector<uint8_t> buf(4096);
     auto n = audio->readBytes(buf.data(), buf.size());
-    const bool ogg = n >= 4 && buf[0] == 'O' && buf[1] == 'g' &&
-                     buf[2] == 'g' && buf[3] == 'S';
-    std::printf("== read %zu of %zu bytes, OGG magic: %s, head: ", n,
-                audio->getSize(), ogg ? "yes" : "NO");
+    const bool magicOk =
+        expectFlac
+            ? (n >= 4 && buf[0] == 'f' && buf[1] == 'L' && buf[2] == 'a' &&
+               buf[3] == 'C')
+            : (n >= 4 && buf[0] == 'O' && buf[1] == 'g' && buf[2] == 'g' &&
+               buf[3] == 'S');
+    std::printf("== read %zu of %zu bytes, %s magic: %s (format %d), head: ", n,
+                audio->getSize(), expectFlac ? "FLAC" : "OGG",
+                magicOk ? "yes" : "NO",
+                static_cast<int>(track->getFileFormat()));
     for (int i = 0; i < 8 && i < (int)n; i++)
       std::printf("%02x", buf[i]);
     std::printf(" ==\n");
-    if (!ogg) {
+    if (!magicOk && !expectFlac) {
       // Where in the decrypted stream does "OggS" actually appear?
       std::vector<uint8_t> scan(8192);
       auto sn = audio->readBytes(scan.data(), scan.size());
@@ -1102,7 +1659,7 @@ int main(int argc, char** argv) {
     auto m = audio->readBytes(mid.data(), mid.size());
     std::printf("== mid-track read %zu bytes (sanity) ==\n", m);
 
-    return ogg ? 0 : 3;
+    return magicOk ? 0 : 3;
   } catch (const std::exception& e) {
     std::printf("== error: %s ==\n", e.what());
     return 4;

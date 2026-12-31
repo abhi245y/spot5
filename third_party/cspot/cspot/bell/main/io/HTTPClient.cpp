@@ -107,7 +107,8 @@ void HTTPClient::Response::rawRequest(const std::string& url,
       // Only retry when the connection itself died (stale keep-alive
       // socket closed by the server); genuine protocol errors leave the
       // stream in good state and are rethrown immediately
-      if (attempt >= 1 || socketStream.good()) {
+      if (attempt >= 1 || socketStream.good() ||
+          std::chrono::steady_clock::now() >= socketStream.rdbuf()->deadline) {
         throw;
       }
       socketStream.close();

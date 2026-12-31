@@ -192,7 +192,7 @@ constexpr Category kCategories[] = {
 };
 constexpr int kCategoryCount = 6;
 
-constexpr const char *kQualities[] = {"96 kbps", "160 kbps", "320 kbps"};
+constexpr const char *kQualities[] = {"96 kbps", "160 kbps", "320 kbps", "Lossless"};
 constexpr const char *kResolutions[] = {"1080p", "1440p", "4K"};
 constexpr const char *kSongMenus[] = {"Side panel", "Pop-up"};
 constexpr const char *kMotionNotes[] = {
@@ -313,6 +313,7 @@ class ControlRoom final : public Screen
                 std::vector<Command> &commands) override
     {
         premium_ = model.account_type == "premium";
+        lossless_capable_ = model.lossless_capable;
         const bool calm = context_.settings.reduced_motion;
         age_ += dt;
         clock_ += dt;
@@ -472,7 +473,7 @@ class ControlRoom final : public Screen
         case Field::volume:
             return 10;
         case Field::quality:
-            return premium_ ? 2 : 1;
+            return lossless_capable_ ? 3 : (premium_ ? 2 : 1);
         case Field::resolution:
             return 2;
         default:
@@ -556,8 +557,13 @@ class ControlRoom final : public Screen
         if (column_ == Column::rail)
             return kCategories[category_].summary;
         const Row &row = focused_row();
-        if (row.field == Field::quality && !premium_)
-            return "Up to 160 kbps on free accounts. 320 kbps requires Spotify Premium.";
+        if (row.field == Field::quality)
+        {
+            if (!premium_)
+                return "Up to 160 kbps on free accounts. 320 kbps requires Spotify Premium.";
+            if (!lossless_capable_)
+                return "Higher sounds better and uses more data. Lossless is a Premium Platinum quality.";
+        }
         return row.description;
     }
 
@@ -1775,6 +1781,7 @@ class ControlRoom final : public Screen
 
     bool sheet_open_ = false;
     bool premium_ = false;
+    bool lossless_capable_ = false;
     tween::Spring sheet_;
     bool picker_open_ = false;
     int picker_index_ = 0; // 0: Automatic, then kTimeZones[index - 1]

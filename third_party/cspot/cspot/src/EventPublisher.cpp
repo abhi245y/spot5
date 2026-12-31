@@ -145,6 +145,13 @@ const char* audioFormatName(AudioFormat fmt) {
       return "OGG_VORBIS_160";
     case AudioFormat_OGG_VORBIS_320:
       return "OGG_VORBIS_320";
+    // spot5: lossless reports the format like every other format - the
+    // desktop binary carries these names too. If a capture ever shows the
+    // label family ("FLAC/FLAC-44.1/24"), switch all of them together.
+    case AudioFormat_FLAC_FLAC:
+      return "FLAC_FLAC";
+    case AudioFormat_FLAC_FLAC_24BIT:
+      return "FLAC_FLAC_24BIT";
     default:
       return nullptr;
   }

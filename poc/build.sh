@@ -41,6 +41,7 @@ common_defs=(-DBELL_TASK_MIN_STACK=1048576 -DCSPOT_CDN_CHUNK_SIZE=262144
 includes=(-I"$mbedtls/include" -I"$bell/main/io/include"
     -I"$bell/main/utilities/include" -I"$bell/main/platform"
     -I"$bell/external/nanopb" -I"$bell/external/nlohmann_json/include"
+    -I"$bell/external/drflac"
     -I"$cspot/include" -I"$cspot/src" -I"$gen")
 
 # compile <outdir> <c|cxx> <sources...>; objects land in <outdir> as <name>.o
@@ -91,7 +92,8 @@ bell_sources=(
     "$bell/main/utilities/NanoPBExtensions.cpp"
     "$bell/main/platform/linux/WrappedSemaphore.cpp"
 )
-for name in AccessKeyFetcher AdFetch ApResolve AuthChallenges EventPublisher \
+for name in AccessKeyFetcher AdFetch ApResolve AudioFilesFetcher \
+    AuthChallenges EventPublisher \
     LoginBlob MercurySession PlainConnection Session ShannonConnection \
     Shannon TimeProvider Utils TrackQueue TrackReference CDNAudioFile \
     PlaybackState PrerollPlayer PlayPlayKeyFetcher pplay/pcode_runtime \
@@ -103,6 +105,7 @@ compile "$out/obj/bell" cxx "${bell_sources[@]}"
 
 compile "$out/obj/bell-c" c \
     "$bell/main/io/picohttpparser.c" "$bell/main/utilities/aes.c" \
+    "$bell/external/drflac/dr_flac.c" \
     "$bell/external/nanopb/pb_common.c" "$bell/external/nanopb/pb_decode.c" \
     "$bell/external/nanopb/pb_encode.c" \
     "$gen"/protobuf/*.pb.c

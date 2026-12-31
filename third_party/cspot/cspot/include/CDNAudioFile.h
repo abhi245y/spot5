@@ -91,6 +91,11 @@ class CDNAudioFile {
   const int HTTP_BUFFER_SIZE = CSPOT_CDN_CHUNK_SIZE;
   const int SPOTIFY_OPUS_HEADER = 167;
 
+  // spot5: the media stream's offset inside the CDN file. The lossy files
+  // (ogg and the like) carry a 167-byte prefix; FLAC files carry none -
+  // openStream detects that from the "fLaC" magic at byte 0.
+  size_t wrapperSize = SPOTIFY_OPUS_HEADER;
+
   // Used to store opus metadata, speeds up read
   std::vector<uint8_t> header = std::vector<uint8_t>(OPUS_HEADER_SIZE);
   std::vector<uint8_t> footer;

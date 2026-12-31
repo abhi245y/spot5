@@ -102,10 +102,15 @@ int main(int argc, char **argv)
     assert(page.shelves[1].cards[0].image_large == "https://i.scdn.co/image/p1-300");
     assert(page.shelves[1].cards[1].round);
 
-    // Request: decodes back to the URIs with both trait kinds.
-    std::string request = home::metadata_request({"spotify:playlist:p1"}, "IN");
+    // The task id can contain zero bytes. Send it even while waiting for product info.
+    const std::string task_id(16, '\0');
+    std::string request = home::metadata_request({"spotify:playlist:p1"}, {"IN", "open", task_id});
     assert(pb::at(request, {1, 1}) == "IN");
+    assert(pb::at(request, {1, 2}) == "open");
+    assert(pb::at(request, {1, 3}) == task_id);
     assert(pb::at(request, {2, 1}) == "spotify:playlist:p1");
+    request = home::metadata_request({"spotify:track:t"}, {"", "", task_id}, {home::kTrackV4});
+    assert(pb::first(request, 1) == msg(3, task_id));
 
     // Cache round trip.
     std::vector<home::Section> sections2;

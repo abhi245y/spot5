@@ -1,10 +1,15 @@
 #pragma once
 
 #include <stdint.h>
+#include <atomic>
+#include <chrono>
 #include <memory>
 #include <mutex>
+#include <string>
+#include <unordered_map>
 
 #include "AccessKeyFetcher.h"
+#include "AudioFilesFetcher.h"
 #include "Crypto.h"
 #include "EventPublisher.h"
 #include "LoginBlob.h"
@@ -39,11 +44,46 @@ struct Context {
 
   ConfigState config;
 
-  // spot5: guards ConfigState::timeZone only - LocalEngine::set_timezone
-  // writes it from the controller thread while PlayPlayKeyFetcher reads it
-  // on the queue thread. Everything else in ConfigState is written once,
-  // before the threads start.
+  // spot5: two different tracks whose FLAC files were refused or could not
+  // be resolved, or one stream the player could not open or read, leave
+  // this session on legacy files. The controller changes audioFormat and
+  // clears the streak under the same lock the queue uses to count it.
+  std::mutex losslessMutex;
+  std::atomic<unsigned> exhaustedFlacTracks{0};
+  std::string lastExhaustedFlacUri;
+  std::atomic<bool> losslessDisabled{false};
+
+  // spot5: the offers cache, session-scoped like the lossless memory above:
+  // a replay, a queue rebuild or a context replace must not re-POST inside
+  // the reply's TTL. Keyed by track URI; the queue thread fills it under its
+  // own mutex.
+  struct OffersCacheEntry {
+    AudioFilesFetcher::Result result;
+    std::string etag;
+    std::chrono::steady_clock::time_point storedAt{};
+    std::chrono::seconds ttl{0};
+  };
+  std::mutex offersCacheMutex;
+  std::unordered_map<std::string, OffersCacheEntry> offersCache;
+
+  void clearFlacExhaustionUnlocked() {
+    exhaustedFlacTracks = 0;
+    lastExhaustedFlacUri.clear();
+  }
+
+  // spot5: guards ConfigState::timeZone and countryCode -
+  // LocalEngine::set_timezone writes the first from the controller thread and
+  // a reconnect the second, while the queue thread reads both.
   std::mutex timeZoneMutex;
+
+  std::string country() {
+    std::scoped_lock lock(timeZoneMutex);
+    return config.countryCode;
+  }
+  void setCountry(const std::string& code) {
+    std::scoped_lock lock(timeZoneMutex);
+    config.countryCode = code;
+  }
 
   // spot5: one token session per context - the queue and the browser share
   // it, so a device_id mints one (client_token, access_token) pair instead

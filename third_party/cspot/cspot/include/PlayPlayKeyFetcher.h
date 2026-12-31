@@ -1,7 +1,10 @@
 #pragma once
 
+#include <chrono>      // for steady_clock
+#include <cstdint>     // for uint8_t, uint64_t
 #include <functional>  // for function
 #include <memory>      // for unique_ptr
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -34,6 +37,7 @@ struct Context;
 class PlayPlayKeyFetcher {
  public:
   static constexpr int kDefaultMaxRetries = 3;
+  static constexpr int kDefaultRetryWaitMs = 1000;
 
   explicit PlayPlayKeyFetcher(std::shared_ptr<Context> ctx);
 
@@ -52,7 +56,9 @@ class PlayPlayKeyFetcher {
   std::unique_ptr<pplay::Cipher> fetchCipher(
       const std::vector<uint8_t>& fileId, const std::string& accessKey,
       const std::string& clientToken, const std::function<bool()>& alive,
-      int maxRetries = kDefaultMaxRetries, bool lowPriority = false);
+      int maxRetries = kDefaultMaxRetries, bool lowPriority = false,
+      std::chrono::steady_clock::time_point deadline =
+          std::chrono::steady_clock::time_point::max());
 
   /**
    * Why the last fetchCipher() failed, so the queue can say which failure it
@@ -64,9 +70,13 @@ class PlayPlayKeyFetcher {
    */
   enum class Outcome { Ok, Refused, Network, Malformed };
   Outcome lastOutcome() const { return outcome; }
+  // spot5: only a retryable response asks us to wait. Zero means it gave
+  // no usable Retry-After and the caller should use the default backoff.
+  std::optional<int> lastRetryAfterMs() const { return retryAfterMs; }
 
  private:
   std::shared_ptr<Context> ctx;
   Outcome outcome = Outcome::Ok;
+  std::optional<int> retryAfterMs;
 };
 }  // namespace cspot

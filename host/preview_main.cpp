@@ -573,6 +573,11 @@ const std::vector<Beat> &script()
         {0.4f, nullptr, 0, "08a-cover-pending"},
         {0.35f, [](Model &m) { with_cover(m, 0); }, 0, "08b-cover-fading-in"},
         {2.5f, nullptr, 0, "08-playing"},
+        // spot5: the lossless chip - a new track id so the screen swaps to it
+        // (the flag rides the track, like the format it reports).
+        {0.4f, [](Model &m) { m.track.id = "lossless"; m.track.lossless = true; }, 0, nullptr},
+        {1.0f, nullptr, 0, "08c-lossless"},
+        {0.4f, [](Model &m) { m.track.lossless = false; }},
         {0.4f, nullptr, 0, nullptr, Direction::up},             // scrubber
         {0.25f, nullptr, 0, nullptr, Direction::right},
         {0.5f, nullptr, 0, "08b-scrubbing", Direction::right},

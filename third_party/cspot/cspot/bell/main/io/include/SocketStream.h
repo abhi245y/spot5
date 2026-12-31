@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <iostream>  // for streamsize, basic_streambuf<>::int_type, ios...
 #include <memory>    // for unique_ptr, operator!=
 #include <string>    // for char_traits, string
@@ -15,6 +16,10 @@ class SocketBuffer : public std::streambuf {
   char ibuf[bufLen], obuf[bufLen];
 
  public:
+  // spot5: for the connections opened from now on (see Socket::deadline)
+  std::chrono::steady_clock::time_point deadline =
+      std::chrono::steady_clock::time_point::max();
+
   SocketBuffer() { internalSocket = nullptr; }
 
   SocketBuffer(const std::string& hostname, int port, bool isSSL = false) {

@@ -2,6 +2,7 @@
 
 #include <stddef.h>  // for size_t
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <deque>
 #include <functional>
@@ -10,6 +11,7 @@
 #include <thread>
 #include <vector>
 
+#include "AudioFilesFetcher.h"
 #include "BellTask.h"
 #include "EventPublisher.h"
 #include "PlaybackState.h"
@@ -39,6 +41,7 @@ namespace cspot {
 struct TrackInfo {
   std::string name, album, artist, imageUrl, trackId;
   uint32_t duration, number, discNumber;
+  AudioFormat fileFormat = AudioFormat_OGG_VORBIS_96;
 
   void loadPbTrack(Track* pbTrack, const std::vector<uint8_t>& gid);
   void loadPbEpisode(Episode* pbEpisode, const std::vector<uint8_t>& gid);
@@ -94,6 +97,46 @@ class QueuedTrack {
   bool playPlayTried = false;
   bool telemetrySent = false;  // spot5: guarded by TrackQueue::tracksMutex
 
+  struct AudioCandidate {
+    AudioFormat format = AudioFormat_OGG_VORBIS_96;
+    std::vector<uint8_t> fileId;
+  };
+
+  // spot5: lossless selection and per-track fallback chain
+  // (FLAC_FLAC_24BIT -> FLAC_FLAC -> legacy 320/160/96).
+  bool isLosslessPending() const { return losslessPending; }
+  std::string losslessTrackUri() const;
+  bool stepApplyLosslessOffers(const AudioFilesFetcher::Result& result);
+  bool stepRefuseFlac();
+  bool stepFallbackToLegacy(int retryAfterMs = 0);
+  void noteStreamFailure();
+
+  // spot5: the lossless selection phase shares one deadline: the offers fetch
+  // and every FLAC license request run against it, and past it the chain
+  // stops asking and the legacy selection carries the track. TrackPlayer
+  // waits 20 s for a load, so the phase plus one fresh legacy license budget
+  // has to converge inside that.
+  static constexpr int kLosslessPhaseBudgetMs = 8000;
+  // spot5: the clock starts on the first pass that has an access key - a slow
+  // login5 token or a busy queue thread must not eat the phase budget before
+  // the first offer request can go out.
+  void startLosslessDeadline() {
+    if (losslessDeadlineStarted)
+      return;
+    losslessDeadlineStarted = true;
+    losslessDeadline = std::chrono::steady_clock::now() +
+                       std::chrono::milliseconds(kLosslessPhaseBudgetMs);
+  }
+  bool losslessAlive() const {
+    return std::chrono::steady_clock::now() < losslessDeadline;
+  }
+  std::chrono::steady_clock::time_point losslessPhaseEnd() const {
+    return losslessDeadline;
+  }
+  bool waitingForLegacy() const {
+    return std::chrono::steady_clock::now() < legacyNotBefore;
+  }
+
   // --- Steps ---
   void stepLoadMetadata(
       Track* pbTrack, Episode* pbEpisode, std::mutex& trackListMutex,
@@ -107,7 +150,8 @@ class QueuedTrack {
       bool playPlayRetired = false);
 
   void stepLoadCDNUrl(const std::string& accessKey,
-                      const std::string& clientToken = "");
+                      const std::string& clientToken,
+                      std::mutex& trackListMutex);
 
   void expire();
 
@@ -125,6 +169,23 @@ class QueuedTrack {
   AudioFormat fileFormat = AudioFormat_OGG_VORBIS_96;
   std::unique_ptr<pplay::Cipher> playPlayCipher;  // spot5: PlayPlay path
   std::vector<std::string> cdnUrls;  // spot5: all of them, to fall back on
+
+  // spot5: lossless selection and refusal memory (per track).
+  std::vector<AudioCandidate> legacyFiles;
+  std::vector<AudioCandidate> flacCandidates;
+  bool losslessPending = false;
+  bool losslessDeadlineStarted = false;
+  std::chrono::steady_clock::time_point losslessDeadline{};
+  std::chrono::steady_clock::time_point legacyNotBefore{};
+  bool refusedFlac24Bit = false;
+  bool refusedFlac16Bit = false;
+  bool countedFlacExhaustion = false;
+
+  bool isFormatRefused(AudioFormat fmt) const;
+  void markFormatRefused(AudioFormat fmt);
+  void countFlacExhaustion();
+  bool selectLegacyCandidate();
+  bool selectNextCandidate();
 };
 
 class TrackQueue : public bell::Task {
@@ -204,6 +265,7 @@ class TrackQueue : public bell::Task {
   static const int MAX_TRACKS_PRELOAD = 3;
 
   std::shared_ptr<cspot::AccessKeyFetcher> accessKeyFetcher;
+  std::shared_ptr<cspot::AudioFilesFetcher> audioFilesFetcher;
   std::shared_ptr<cspot::PlayPlayKeyFetcher> playPlayKeyFetcher;
   std::shared_ptr<cspot::EventPublisher> eventPublisher;
   std::shared_ptr<PlaybackState> playbackState;

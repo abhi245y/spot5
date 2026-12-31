@@ -39,7 +39,9 @@ class CoreEngine : public Engine
     Health health() const override;
     std::string username() const override { return state_.username; }
     std::string country() const override { return state_.country; }
+    std::string catalogue() const override { return state_.catalogue; }
     std::string account_type() const override { return state_.account; }
+    bool lossless_capable() const override { return state_.lossless_capable; }
     NowPlaying now_playing() override;
     std::optional<cspot::TrackFailure> take_failure() override { return std::exchange(failure_, std::nullopt); }
     int phone_volume() const override { return state_.phone_volume; }
@@ -63,8 +65,9 @@ class CoreEngine : public Engine
   private:
     struct State
     {
-        std::string stage, error, sound, username, country, account;
+        std::string stage, error, sound, username, country, catalogue, account;
         bool connected = false;
+        bool lossless_capable = false;
         int volume = -1;
         int phone_volume = 65535;
         std::vector<std::string> queue;
