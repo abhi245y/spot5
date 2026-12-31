@@ -28,7 +28,14 @@ MercurySession::MercurySession(std::shared_ptr<TimeProvider> timeProvider)
 }
 
 MercurySession::~MercurySession() {
-  std::scoped_lock lock(this->isRunningMutex);
+  // spot5: stop the receiver before waiting for it. runTask() holds
+  // isRunningMutex for the task's whole life and blocks in recvPacket(), so a
+  // destructor that only locked the mutex waits forever. disconnect() signals
+  // isRunning=false, closes the socket (unblocking the read), then takes the
+  // mutex once the task has exited. It is idempotent, so an app that already
+  // disconnected is unaffected. The deadlock stayed hidden while the
+  // Context <-> EventPublisher ownership cycle kept ~Context from running.
+  disconnect();
 }
 
 bool MercurySession::startTask() {
