@@ -436,6 +436,11 @@ int main(int argc, char** argv) {
           headers, std::vector<uint8_t>(body.begin(), body.end()));
       std::printf("== extended-metadata -> HTTP %d, %zu bytes ==\n",
                   response->statusCode(), response->body().size());
+      if (response->statusCode() == 200 && !outPath.empty()) {
+        // --out saves the raw reply: the test golden for AudioFilesFetcher.
+        if (writeFile(outPath, std::string(response->body())))
+          std::printf("== saved to %s ==\n", outPath.c_str());
+      }
       if (response->statusCode() != 200) {
         std::printf("== body head: %.300s ==\n",
                     std::string(response->body()).c_str());
