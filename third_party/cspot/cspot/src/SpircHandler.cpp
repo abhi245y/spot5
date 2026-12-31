@@ -365,6 +365,10 @@ std::shared_ptr<TrackPlayer> SpircHandler::getTrackPlayer() {
 }
 
 void SpircHandler::sendCmd(MessageType typ) {
+  // spot5: without a connection this would wait for the next one, and with it
+  // whoever pauses or quits. Hello brings the state then (subscribeToMercury).
+  if (!ctx->session->isConnected())
+    return;
   // Serialize current player state
   auto encodedFrame = playbackState->encodeCurrentFrame(typ);
 

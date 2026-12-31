@@ -60,6 +60,7 @@ Player::Player(std::shared_ptr<cspot::SpircHandler> handler, std::shared_ptr<Aud
             break;
         case Type::SEEK:
             clear_locked();
+            ++now_playing_.seeks;
             playlist_end_ = false; // the last song is decoded again from there
             base_ms_ = static_cast<std::uint32_t>(std::get<int>(event->data));
             if (play_track_.empty())

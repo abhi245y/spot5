@@ -39,6 +39,7 @@ struct NowPlaying
     std::string image_url; // the album cover (LARGE, 640 px)
     std::uint32_t duration_ms = 0;
     std::uint32_t position_ms = 0; // of the audio being heard, not decoded
+    std::uint32_t seeks = 0;       // goes up with each seek, from here or from the phone
     bool paused = true;
     bool lossless = false; // FLAC_FLAC or FLAC_FLAC_24BIT
     int format = -1;       // what is heard, as Settings::quality (0..3); -1: unknown

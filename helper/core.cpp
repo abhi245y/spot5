@@ -27,6 +27,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <utility>
 
 #include "BellLogger.h"
 #include "ConstantParameters.h"  // spot5: userAgent on the cover fetch
@@ -506,6 +507,8 @@ class Core
     void run_sleep_timer()
     {
         const NowPlaying now = engine_->now_playing();
+        if (std::exchange(seeks_, now.seeks) != now.seeks) // from the phone too
+            sleep_.sought(hui::sys::monotonic_us());
         const auto step = sleep_.step(hui::sys::monotonic_us(), now.track_id, now.position_ms, now.duration_ms);
         if (step.pause)
         {
@@ -756,6 +759,7 @@ class Core
     bool repeat_ = false, card_on_ = false;
     bool phone_volume_ = true;
     service::SleepTimer sleep_;
+    std::uint32_t seeks_ = 0;
     std::string list_context_, list_name_;
     std::string last_state_;
     std::optional<cspot::TrackFailure> failure_; // for the app

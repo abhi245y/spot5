@@ -244,8 +244,8 @@
     send("sleep " + v);
     emit();
   }
-  function jump(i) { // the same song can be there twice
-    var songs = model.queue.songs, id = songs[i].id;
+  function jump(songs, i) { // as the row was drawn: the queue can be another one by now
+    var id = songs[i].id; // the same song can be there twice
     var before = songs.slice(0, i).filter(function (s) { return s.id === id; }).length;
     dropSeek();
     change({ position: 0, paused: false });
@@ -434,8 +434,8 @@
     if (queue) {
       rows.push(V({ key: "from", height: 36, marginHorizontal: 32, justifyContent: "center" },
         T(queue.from ? "Up next \u00b7 " + queue.from : "Up next", 24, { color: DIM })));
-      queue.songs.forEach(function (song, i) {
-        rows.push(tap("song" + i, "Play " + (song.title || "next song"), inset, mix(left, { onPress: function () { jump(i); } }),
+      queue.songs.forEach(function (song, i, songs) {
+        rows.push(tap("song" + i, "Play " + (song.title || "next song"), inset, mix(left, { onPress: function () { jump(songs, i); } }),
           T(song.title || "\u2026", 24), T(song.artist, 21, { color: DIM })));
       });
       if (!queue.songs.length) rows.push(V(mix({ key: "none" }, inset), T("No more songs queued", 24, { color: DIM })));
