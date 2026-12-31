@@ -14,6 +14,7 @@
 // App -> core
 //   {"cmd": name, "id": n (optional), ...}: login, quit, play, jump, seek, pause, next,
 //   previous, quality, volume, card (see run_command in helper/core.cpp)
+// Updates go over their own port (helper/update_task.hpp).
 
 #pragma once
 

@@ -38,6 +38,7 @@
 #include "service/core_engine.hpp"
 #include "service/cover.hpp"
 #include "service/home.hpp"
+#include "service/updater.hpp"
 #include "third_party/stb/stb_image.h"
 #include "ui/fonts.hpp"
 
@@ -155,11 +156,12 @@ void init_playplay()
 
 // Ends the app the way the system expects: stop drawing, then ask it to close
 // the title (exit() would end in the crash reporter).
-[[noreturn]] void quit(ps5::Display &display)
+[[noreturn]] void quit(ps5::Display &display, bool stop_music = true)
 {
     sys::log("[APP] quit requested");
     display.close();
-    service::CoreEngine::stop_running(); // "The music stops and the app closes"
+    if (stop_music)
+        service::CoreEngine::stop_running(); // "The music stops and the app closes"
     sys::quit();
 }
 
@@ -208,15 +210,18 @@ std::string local_address()
 #define SPT_STRING2(x) #x
 #define SPT_STRING(x) SPT_STRING2(x)
 
+// "01.001.000" shows as "1.1.0", the release tag's version.
+std::string app_version()
+{
+    auto param = nlohmann::json::parse(read_file("/app0/sce_sys/param.json"), nullptr, false);
+    return param.is_discarded() ? std::string()
+                                : update::version_of_content(param.value("contentVersion", std::string()));
+}
+
 screens::About about_facts()
 {
     screens::About about;
-    auto param = nlohmann::json::parse(read_file("/app0/sce_sys/param.json"), nullptr, false);
-    // "01.001.000" shows as "1.1.0", the release tag's version.
-    int major = 0, minor = 0, patch = 0;
-    if (!param.is_discarded() &&
-        std::sscanf(param.value("contentVersion", std::string()).c_str(), "%d.%d.%d", &major, &minor, &patch) == 3)
-        about.version = std::to_string(major) + "." + std::to_string(minor) + "." + std::to_string(patch);
+    about.version = app_version();
 #ifdef CSPOT_REV
     // Built in as branch_commit (the build's defines allow no other characters).
     about.engine = SPT_STRING(CSPOT_REV);
@@ -500,6 +505,10 @@ void App::run()
     // The display opens at the saved resolution, falling back to 1080p
     // (everything is drawn at the physical size, so 4K is natively sharp).
     screens::Settings settings = load_settings(paths::kSettings, default_device);
+    // Before anything that can stop the app: an update cut half way is finished from here.
+    static service::Updater updater;
+    updater.set(settings.updates, settings.update_skipped);
+    updater.start(app_version());
     static constexpr int kModes[3][2] = {{1920, 1080}, {2560, 1440}, {3840, 2160}};
     const int *mode = kModes[std::clamp(settings.resolution, 0, 2)];
     ps5::Display display;
@@ -651,6 +660,9 @@ void App::run()
         screens::Model model = model_from(controller.status());
         model.device_name = settings.device_name;
         model.about = about;
+        model.update = updater.status();
+        if (model.connection == screens::Connection::ready || model.connection == screens::Connection::pairing)
+            updater.app_ready();
         if (model.has_track)
             covers.apply(model.track, [&card_art](const std::string &url) {
                 return url.empty() ? screens::Art{} : card_art.get(url);
@@ -688,6 +700,12 @@ void App::run()
         {
             if (command == screens::Command::quit)
                 quit(display);
+            if (command == screens::Command::check_update || command == screens::Command::download_update ||
+                command == screens::Command::cancel_update)
+                updater.send(command);
+            // The core puts it in once the app is gone, and the music may go on meanwhile.
+            if (command == screens::Command::install_update && model.update.state == screens::Update::State::ready)
+                quit(display, false);
             if (command == screens::Command::clear_cache)
             {
                 card_art.clear();
@@ -701,6 +719,7 @@ void App::run()
         {
             context.settings_changed = false;
             controller.apply(settings);
+            updater.set(settings.updates, settings.update_skipped);
             save_at = now + 750000;
         }
         // After the settings: a request can depend on them (lyrics).

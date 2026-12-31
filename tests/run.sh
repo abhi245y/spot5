@@ -8,7 +8,7 @@ cxx=${CXX:-clang++-18}
 cspot=third_party/cspot/cspot
 bell=$cspot/bell
 h=.deps/src/harfbuzz-11.2.1/src # text only; `make deps` fetches it
-[ $# -gt 0 ] || set -- shell_link library search home palette resampler connect playback free_ads playplay_gate audio_files flac lossless now_note list_loop lyrics mp4 text
+[ $# -gt 0 ] || set -- shell_link library search home palette resampler connect playback free_ads playplay_gate audio_files flac lossless now_note list_loop lyrics mp4 text update
 jobs=()
 for name in "$@"; do
     sources=("tests/${name}_test.cpp")
@@ -101,6 +101,26 @@ for name in "$@"; do
             $cspot/src/pplay/cvm.cpp build/tests/dr_flac.o)
         flags=(-Itests/stubs -isystem $bell/main/io/include -isystem $bell/main/utilities/include \
             -isystem $bell/external/drflac -I$cspot/include -I$cspot/src)
+        ;;
+    update)
+        # The core payload's updater, with the same mbedTLS and zlib sources it is built from.
+        case $cxx in
+        *clang++*) cc=${CC:-${cxx/clang++/clang}} ;;
+        *) cc=${CC:-${cxx/g++/gcc}} ;;
+        esac
+        mbedtls=.deps/src/mbedtls-3.6.4
+        zlib=.deps/native/zlib/zlib-1.3.2
+        if [[ ! -f build/tests/libupdate.a ]]; then
+            mkdir -p build/tests/update-objects
+            for source in $mbedtls/library/*.c $zlib/*.c; do
+                "$cc" -O1 -w -I$mbedtls/include -I$zlib -DHAVE_UNISTD_H -c "$source" \
+                    -o "build/tests/update-objects/$(basename "$source" .c).o"
+            done
+            ar rcs build/tests/libupdate.a build/tests/update-objects/*.o
+        fi
+        sources+=(src/service/update_release.cpp helper/update_verify.cpp helper/update_zip.cpp
+            helper/update_install.cpp build/tests/libupdate.a)
+        flags+=(-Ihelper -I$mbedtls/include -I$zlib)
         ;;
     text)
         flags+=(-isystem $h -DHB_NO_MT)
