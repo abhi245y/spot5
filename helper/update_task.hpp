@@ -23,6 +23,7 @@
 #include <string>
 
 #include "nlohmann/json.hpp"
+#include "service/log_share.hpp"
 #include "update_install.hpp"
 
 namespace update
@@ -31,6 +32,7 @@ namespace update
 class Task
 {
   public:
+    Task();
     // Takes the port and finishes what a cut left. False: no updates from this core.
     bool start();
     // Something is still to be done: the core must not end.
@@ -57,6 +59,7 @@ class Task
     void set(const char *state, const std::string &message = {});
 
     Places places_;
+    logs::Share logs_; // the log download shares this port: it needs no part of the player
     int server_ = -1;
     pthread_t server_thread_{}, work_thread_{};
     bool running_ = false;

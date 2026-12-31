@@ -7,7 +7,10 @@
 #include <cstdint>
 #include <cstdio>
 #include <fstream>
+#include <mutex>
 #include <sstream>
+
+#include <sys/stat.h>
 
 #include "nlohmann/json.hpp"
 
@@ -26,7 +29,48 @@ bool write_file(const std::string &path, const std::string &contents)
 {
     std::ofstream file(path, std::ios::binary | std::ios::trunc);
     file << contents;
+    file.close();
+    if (path == paths::kCredentials || path == paths::kSearches)
+        keep_copies();
     return static_cast<bool>(file);
+}
+
+namespace
+{
+constexpr const char *kKept[] = {"/cspot-creds.json", "/settings.json", "/searches.json", "/config.json"};
+
+// Written beside and renamed over: a cut never leaves half a login.
+bool copy_over(const std::string &path, const std::string &contents)
+{
+    std::ofstream file(path + ".tmp", std::ios::binary | std::ios::trunc);
+    file << contents;
+    file.close();
+    return file && std::rename((path + ".tmp").c_str(), path.c_str()) == 0;
+}
+} // namespace
+
+void keep_copies(const std::string &from, const std::string &to)
+{
+    static std::mutex lock; // the login is saved on another thread than the settings
+    std::scoped_lock guard(lock);
+    mkdir(to.c_str(), 0700);
+    for (const std::string name : kKept)
+    {
+        const std::string now = read_file(from + name), kept = read_file(to + name);
+        if (now.empty() && !kept.empty())
+            std::remove((to + name).c_str());
+        else if (now != kept && !copy_over(to + name, now))
+            std::printf("[APP] note: no copy of %s\n", name.c_str() + 1);
+    }
+}
+
+void restore_copies(const std::string &from, const std::string &to)
+{
+    if (!read_file(to + kKept[0]).empty() || !read_file(to + kKept[1]).empty())
+        return;
+    for (const std::string name : kKept)
+        if (const std::string kept = read_file(from + name); !kept.empty() && read_file(to + name).empty())
+            std::printf("[APP] %s %s\n", copy_over(to + name, kept) ? "put back" : "could not put back", name.c_str() + 1);
 }
 
 bool load_config(Config &config, std::string &error)
@@ -149,8 +193,9 @@ bool save_settings(const screens::Settings &settings)
                                  {"star_asked", settings.star_asked},
                                  {"update_skipped", settings.update_skipped}};
     const std::string temporary = paths::kSettings + ".tmp";
-    return write_file(temporary, json.dump(2)) &&
-           std::rename(temporary.c_str(), paths::kSettings.c_str()) == 0;
+    const bool saved = write_file(temporary, json.dump(2)) && std::rename(temporary.c_str(), paths::kSettings.c_str()) == 0;
+    keep_copies();
+    return saved;
 }
 
 } // namespace app

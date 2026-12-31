@@ -108,7 +108,7 @@ bool write_text(const std::string &path, const std::string &text)
 bool write_journal(const Places &places, const char *state, const Journal &journal)
 {
     const bool ok =
-        write_text(places.work + "/journal", std::string(state) + " " + journal.version + " " + journal.from + "\n");
+        write_text(places.work + "/journal", std::string(state) + " " + journal.version + " " + journal.from + " " + journal.sha256 + "\n");
     places.step();
     return ok;
 }
@@ -279,6 +279,71 @@ bool complete(const std::string &staged, const std::string &version)
            version_of_content(content->get<std::string>()) == version;
 }
 
+// A running title has <sandbox>/<title>_NNN/app0; the folder itself can outlive it.
+bool title_running(const Places &places, const std::string &prefix)
+{
+    DIR *folder = opendir(places.sandbox.c_str());
+    if (!folder)
+        return true;
+    bool running = false;
+    while (const dirent *entry = readdir(folder))
+        if (std::string(entry->d_name).rfind(prefix, 0) == 0 && exists(places.sandbox + "/" + entry->d_name + "/app0"))
+            running = true;
+    closedir(folder);
+    return running;
+}
+
+std::string text_of(const nlohmann::json &from, const char *key)
+{
+    const auto found = from.is_object() ? from.find(key) : from.end();
+    return from.is_object() && found != from.end() && found->is_string() ? found->get<std::string>() : std::string();
+}
+
+// "v1.3.0" or "1.3.0\n" as "1.3.0".
+std::string plain_version(std::string text)
+{
+    text.erase(text.find_last_not_of(" \r\n") + 1);
+    return text.rfind('v', 0) == 0 ? text.substr(1) : text;
+}
+
+// The stores' notes about this copy, from the version before to the new one. Only a note that
+// says exactly the version before, in the form known here, is touched.
+void tell_stores(const Places &places, const Journal &journal)
+{
+    const std::string tag = "v" + journal.version;
+    const auto param = nlohmann::json::parse(read_small(places.app + "/sce_sys/param.json"), nullptr, false);
+    const std::string content = text_of(param, "contentVersion");
+
+    // ProsperoStore: without a receipt of the version that is there, the app is not its own.
+    const std::string receipt = places.prospero + "/receipts/PPSA99061.json";
+    auto note = nlohmann::ordered_json::parse(read_small(receipt), nullptr, false);
+    if (text_of(note, "titleId") == "PPSA99061" && text_of(note, "location") == parent_of(places.app) &&
+        version_of_content(text_of(note, "contentVersion")) == journal.from && !content.empty())
+    {
+        note["contentVersion"] = content;
+        note["releaseTag"] = tag;
+        if (journal.sha256.size() == 64)
+            note["sha256"] = journal.sha256;
+        write_text(receipt, note.dump() + "\n");
+        std::printf("[UPDATE] ProsperoStore knows of %s\n", tag.c_str());
+    }
+
+    // RecompStore: a note in the app folder, and one under the name it has for the app.
+    const std::string marker = places.app + "/recompstore-install.json";
+    note = nlohmann::ordered_json::parse(read_small(marker), nullptr, false);
+    const std::string app = text_of(note, "app");
+    if (plain_version(text_of(note, "version")) == journal.from)
+    {
+        note["version"] = tag;
+        write_text(marker, note.dump() + "\n");
+        const std::string installed = places.recomp + "/installed/" + app + ".txt";
+        if (!app.empty() && app.find('/') == std::string::npos && is_file(installed) &&
+            plain_version(read_small(installed)) == journal.from)
+            write_text(installed, tag);
+        std::printf("[UPDATE] RecompStore knows of %s\n", tag.c_str());
+    }
+}
+
 const char *const kNotReplaced = "Spot5 could not be updated. Nothing was changed. Try again.";
 
 } // namespace
@@ -315,7 +380,7 @@ Journal read_journal(const Places &places)
         return journal;
     std::istringstream line(read_small(path));
     std::string state;
-    line >> state >> journal.version >> journal.from;
+    line >> state >> journal.version >> journal.from >> journal.sha256;
     journal.state = state == "staged"      ? Journal::State::staged
                     : state == "swapping"  ? Journal::State::swapping
                     : state == "restoring" ? Journal::State::restoring
@@ -338,17 +403,12 @@ std::string installed_version(const Places &places)
 
 bool app_running(const Places &places)
 {
-    // A running title has <sandbox>/PPSA99061_NNN/app0; the folder itself can outlive it.
-    DIR *folder = opendir(places.sandbox.c_str());
-    if (!folder)
-        return true;
-    bool running = false;
-    while (const dirent *entry = readdir(folder))
-        if (std::string(entry->d_name).rfind("PPSA99061_", 0) == 0 &&
-            exists(places.sandbox + "/" + entry->d_name + "/app0"))
-            running = true;
-    closedir(folder);
-    return running;
+    return title_running(places, "PPSA99061_");
+}
+
+bool store_running(const Places &places)
+{
+    return title_running(places, "PPSA99000_") || title_running(places, "PPSA92000_");
 }
 
 std::string stage(const Places &places, const Manifest &manifest, const std::function<bool()> &go_on)
@@ -372,7 +432,14 @@ std::string stage(const Places &places, const Manifest &manifest, const std::fun
         bool synced = walk(staged, "", files, folders) && sync_folder(staged);
         for (const std::string &folder : folders)
             synced = sync_folder(staged + "/" + folder) && synced;
-        const Journal journal{Journal::State::staged, manifest.version, installed};
+        std::string sha256;
+        for (const unsigned char byte : manifest.sha256)
+        {
+            char two[3];
+            std::snprintf(two, sizeof two, "%02x", byte);
+            sha256 += two;
+        }
+        const Journal journal{Journal::State::staged, manifest.version, installed, sha256};
         // The mark last: it says there is something to finish.
         if (!synced || !write_journal(places, "staged", journal) || !write_mark(places, kMarkStaged))
             why = "cannot write";
@@ -383,6 +450,19 @@ std::string stage(const Places &places, const Manifest &manifest, const std::fun
     drop(places);
     return "The downloaded update could not be unpacked. Try again.";
 }
+
+namespace
+{
+// Once the release is in: the console's and the stores' copies of its facts, and no leftovers.
+void finish(const Places &places, const Journal &journal)
+{
+    refresh_registered(places);
+    tell_stores(places, journal);
+    remove_mark(places);
+    unlink((places.work + "/journal").c_str());
+    remove_tree(places.work);
+}
+} // namespace
 
 std::string install(const Places &places)
 {
@@ -400,13 +480,20 @@ std::string install(const Places &places)
     }
     if (journal.state != Journal::State::restoring)
     {
-        if (!write_mark(places, kMarkSwapping) || !write_journal(places, "swapping", journal))
+        if (!write_mark(places, kMarkSwapping))
+            return kNotReplaced;
+        // Whoever opens Spot5 from here on sees the mark; whoever did just before is seen here.
+        if (app_running(places))
+        {
+            if (journal.state == Journal::State::staged)
+                write_mark(places, kMarkStaged);
+            return kInUse;
+        }
+        if (!write_journal(places, "swapping", journal))
             return kNotReplaced;
         if (move_in(places) && write_journal(places, "done", journal))
         {
-            refresh_registered(places);
-            remove_mark(places);
-            remove_tree(places.work + "/staged");
+            finish(places, journal);
             return {};
         }
         std::printf("[UPDATE] the swap to %s failed (%d)\n", journal.version.c_str(), errno);
@@ -443,9 +530,7 @@ std::string recover(const Places &places)
         drop(places);
         return {};
     case Journal::State::done:
-        if (exists(mark_path(places))) // cut before the console's own copies were made
-            refresh_registered(places);
-        remove_mark(places);
+        finish(places, journal); // cut before that
         return {};
     case Journal::State::damaged:
         return {}; // kept for a person to look at

@@ -84,6 +84,8 @@ constexpr float kPickerRowH = 62.0f;
 constexpr float kPickerTop = 150.0f; // the list starts this far into the picker
 constexpr int kPickerPage = 8;       // L1 / R1 move this many zones
 constexpr int kNameLimit = 63;
+constexpr Rect kLogs{390.0f, 285.0f, 1140.0f, 510.0f};
+constexpr float kLogsCode = 372.0f;
 
 constexpr float kSaveDelay = 0.8f; // the app writes the file 0.75 s after the last change
 constexpr float kToastSeconds = 2.0f;
@@ -108,6 +110,7 @@ enum class Field : std::uint8_t
     song_menu,
     updates,
     check_update,
+    collect_logs,
     clear_cache,
     reset,
     quit,
@@ -218,6 +221,10 @@ constexpr Row kAboutRows[] = {
      "Looks for a new version of Spot5 now. Spot5 checks the developer's signature on every update before "
      "installing it.",
      Kind::update, Field::check_update},
+    {"Collect logs",
+     "Collects all of Spot5's logs into one ZIP file. Download it to your phone and attach it to your GitHub "
+     "issue.",
+     Kind::action, Field::collect_logs},
     {"Clear cache",
      "Deletes saved album covers and saved copies of Home and Your Library. Spot5 downloads them again as you "
      "browse. Your login and settings stay.",
@@ -236,7 +243,7 @@ constexpr int kAbout = 4;
 constexpr int kQuit = 5;
 constexpr Category kCategories[] = {
     {"Playback", kPlaybackRows, 6}, {"Display", kDisplayRows, 4}, {"Device", kDeviceRows, 2},
-    {"Account", kAccountRows, 2},   {"About", kAboutRows, 4},     {"Quit", kQuitRows, 1},
+    {"Account", kAccountRows, 2},   {"About", kAboutRows, 5},     {"Quit", kQuitRows, 1},
 };
 constexpr int kCategoryCount = 6;
 
@@ -258,6 +265,8 @@ enum class HintMode : std::uint8_t
     dialog,
     keyboard,
     picker,
+    logs,        // the panel with the code
+    logs_failed, // ... and with what went wrong
 };
 
 enum class Ask : std::uint8_t
@@ -358,6 +367,7 @@ class ControlRoom final : public Screen
         ask_ = Ask::none;
         sheet_open_ = false;
         picker_open_ = false;
+        logs_open_ = false;
         close_ = false;
         column_ = Column::rail;
         scroll_.snap(0.0f);
@@ -389,6 +399,8 @@ class ControlRoom final : public Screen
             update_sheet(input, feedback);
         else if (picker_open_)
             update_picker(input, feedback);
+        else if (logs_open_)
+            update_logs(model, input, feedback, commands);
         else
             update_screen(model, input, feedback, commands);
         update_toast(dt, feedback);
@@ -419,6 +431,16 @@ class ControlRoom final : public Screen
         sheet_.update(dt, calm ? 40.0f : 14.0f);
         picker_.target = picker_open_ ? 1.0f : 0.0f;
         picker_.update(dt, calm ? 40.0f : 14.0f);
+        logs_.target = logs_open_ ? 1.0f : 0.0f;
+        logs_.update(dt, calm ? 40.0f : 14.0f);
+        if (logs_open_) // what it showed last stays while it leaves
+        {
+            shown_logs_ = model.logs;
+            if (!model.logs.link.empty() && model.logs.link != logs_code_.link())
+                logs_code_.encode(model.logs.link);
+        }
+        logs_ready_.target = shown_logs_.state == Logs::State::ready ? 1.0f : 0.0f;
+        logs_ready_.update(dt, calm ? 40.0f : 11.0f);
         picker_focus_.target = as_float(picker_index_) * kPickerRowH;
         picker_focus_.update(dt, calm ? 40.0f : 22.0f);
         const float view = kPicker.h - kPickerTop - 40.0f;
@@ -447,7 +469,7 @@ class ControlRoom final : public Screen
         style::light_stage(frame.backdrop, light_, drift_, 0.1f, 0.12f);
 
         gfx::DrawList &list = frame.scene;
-        const float back = std::max({dialog_.value, sheet_.value, picker_.value});
+        const float back = std::max({dialog_.value, sheet_.value, picker_.value, logs_.value});
         list.push_transform(1.0f - 0.03f * back * travel(), 960, 540, 0, 0);
         draw_rail(list);
         draw_focus(list);
@@ -476,6 +498,11 @@ class ControlRoom final : public Screen
         {
             frame.glass = true;
             draw_sheet(frame.overlay, frame.glass_texture);
+        }
+        if (logs_.value > 0.01f)
+        {
+            frame.glass = true;
+            draw_logs(frame.overlay, frame.glass_texture);
         }
         if (picker_.value > 0.01f)
         {
@@ -691,6 +718,8 @@ class ControlRoom final : public Screen
             return HintMode::keyboard;
         if (picker_open_)
             return HintMode::picker;
+        if (logs_open_)
+            return shown_logs_.state == Logs::State::failed ? HintMode::logs_failed : HintMode::logs;
         if (column_ == Column::rail)
             return HintMode::rail;
         const Row &row = focused_row();
@@ -896,6 +925,16 @@ class ControlRoom final : public Screen
             break;
         }
         case Kind::action:
+            if (row.field == Field::collect_logs)
+            {
+                logs_open_ = true;
+                shown_logs_ = {};
+                shown_logs_.state = Logs::State::collecting;
+                logs_ready_.snap(0.0f);
+                feedback.play(audio::Cue::modal_open);
+                commands.push_back(Command::collect_logs);
+                break;
+            }
             ask(row.field == Field::forget        ? Ask::forget
                 : row.field == Field::clear_cache ? Ask::clear
                 : row.field == Field::reset       ? Ask::reset
@@ -962,6 +1001,22 @@ class ControlRoom final : public Screen
         {
             sheet_open_ = false;
             feedback.play(audio::Cue::back);
+        }
+    }
+
+    // The logs for the phone: Circle ends the link, Cross tries again when it failed.
+    void update_logs(const Model &model, const InputFrame &input, ui::Feedback &feedback, std::vector<Command> &commands)
+    {
+        if (input.is_pressed(Action::confirm) && model.logs.state == Logs::State::failed)
+        {
+            feedback.play(audio::Cue::select);
+            commands.push_back(Command::collect_logs);
+        }
+        else if (input.is_pressed(Action::back))
+        {
+            logs_open_ = false;
+            feedback.play(audio::Cue::back);
+            commands.push_back(Command::stop_logs);
         }
     }
 
@@ -1562,8 +1617,12 @@ class ControlRoom final : public Screen
 
     static gfx::DrawList &hint_list(Frame &frame, HintMode mode)
     {
-        return mode == HintMode::dialog || mode == HintMode::keyboard || mode == HintMode::picker ? frame.overlay
-                                                                                                 : frame.scene;
+        return over_page(mode) ? frame.overlay : frame.scene;
+    }
+    static bool over_page(HintMode mode)
+    {
+        return mode == HintMode::dialog || mode == HintMode::keyboard || mode == HintMode::picker ||
+               mode == HintMode::logs || mode == HintMode::logs_failed;
     }
 
     int build_hints(HintMode mode, ui::Hint *hints) const
@@ -1611,6 +1670,12 @@ class ControlRoom final : public Screen
             hints[count++] = {ui::Button::l1, "Page", ui::Button::r1};
             hints[count++] = {ui::Button::circle, "Cancel"};
             break;
+        case HintMode::logs_failed:
+            hints[count++] = {ui::Button::cross, "Try again"};
+            [[fallthrough]];
+        case HintMode::logs:
+            hints[count++] = {ui::Button::circle, "Close"};
+            break;
         case HintMode::dialog:
             hints[count++] = {ui::Button::cross, "Choose"};
             hints[count++] = {ui::Button::circle, "Cancel"};
@@ -1621,7 +1686,7 @@ class ControlRoom final : public Screen
             hints[count++] = {ui::Button::circle, "Cancel"};
             break;
         }
-        if (mode != HintMode::dialog && mode != HintMode::keyboard && mode != HintMode::picker)
+        if (!over_page(mode))
             hints[count++] = category;
         return count;
     }
@@ -1795,6 +1860,70 @@ class ControlRoom final : public Screen
         list.pop_opacity();
     }
 
+    // The logs as a code for the phone. Before it is there, a turning arc stands in its place.
+    void draw_logs(gfx::DrawList &list, std::uint32_t glass) const
+    {
+        const ui::Fonts &fonts = context_.fonts;
+        const float t = logs_.value, ready = tween::clamp01(logs_ready_.value);
+        const bool failed = shown_logs_.state == Logs::State::failed;
+        list.push_opacity(tween::clamp01(t * 1.5f));
+        list.push_transform(1.0f - 0.04f * (1.0f - t) * travel(), 960, 540, 0, 30.0f * (1.0f - t) * travel());
+        list.shadow({kLogs.x, kLogs.y + 24, kLogs.w, kLogs.h}, kPanelRadius, 60, Color::rgb(0x000000, 0.55f));
+        list.glass(glass, kLogs, kPanelRadius, Color::rgb(0xffffff));
+        list.gradient_rect(kLogs, kPanelRadius, kSurface.with_alpha(0.55f), kDeep.with_alpha(0.72f));
+        list.bordered_rect(kLogs, kPanelRadius, kClear, 1.5f, kInk.with_alpha(0.24f));
+
+        const Rect code{kLogs.x + 60, kLogs.cy() - kLogsCode * 0.5f, kLogsCode, kLogsCode};
+        list.bordered_rect(code, kRadius, kInk.with_alpha(0.055f), 1.5f, kInk.with_alpha(0.1f));
+        if (failed) // "!"
+        {
+            list.ring(code.cx(), code.cy(), 46, 5, kDanger);
+            list.rounded_rect({code.cx() - 3, code.cy() - 22, 6, 28}, 3, kDanger);
+            list.circle(code.cx(), code.cy() + 18, 4, kDanger);
+        }
+        else if (ready < 1.0f)
+            list.arc(code.cx(), code.cy(), 34, 5, context_.settings.reduced_motion ? 0.0f : clock_ * 5.0f, kPi * 1.3f,
+                     kAccent.with_alpha(1.0f - ready));
+        if (ready > 0.01f)
+        {
+            list.push_opacity(ready);
+            logs_code_.draw(list, code.x, code.y, kLogsCode);
+            list.pop_opacity();
+        }
+
+        const float x = code.x + code.w + 56, w = kLogs.x + kLogs.w - 56 - x;
+        if (failed)
+        {
+            ui::text(list, fonts.semibold, "Couldn't collect logs", x, code.y + 150, 42, kInk);
+            ui::paragraph(list, fonts.regular, shown_logs_.message, x, code.y + 206, 26, w, 38, kInk.with_alpha(0.86f), 4);
+        }
+        else
+        {
+            const float waiting = tween::clamp01(1.0f - ready * 2.0f), there = tween::clamp01(ready * 2.0f - 1.0f);
+            ui::text(list, fonts.semibold, "Collecting logs\xE2\x80\xA6", x, code.cy() + 12, 36, kInk.with_alpha(waiting));
+            list.push_opacity(there);
+            ui::text(list, fonts.semibold, "Download logs", x, code.y + 40, 42, kInk);
+            const char *const steps[] = {"Connect your phone to the same network as your PS5.", "Scan the QR code or type the address into your phone's browser."};
+            float y = code.y + 98;
+            for (int i = 0; i < 2; ++i)
+            {
+                ui::text(list, fonts.semibold, i == 0 ? "1" : "2", x, y, 26, kAccent);
+                y = ui::paragraph(list, fonts.regular, steps[i], x + 34, y, 25, w - 34, 34, kInk.with_alpha(0.86f), 2) + 12.0f;
+            }
+            const std::string &link = shown_logs_.link; // without "http://": browsers add it
+            ui::text(list, fonts.mono, fonts.mono.font->fit(link.substr(std::min<std::size_t>(link.size(), 7)), 31, w), x, y + 22, 31, kInk);
+            char left[16];
+            std::snprintf(left, sizeof left, "%d:%02d", shown_logs_.seconds_left / 60, shown_logs_.seconds_left % 60);
+            const bool done = shown_logs_.downloads > 0;
+            const std::string state = done ? "Logs downloaded to your phone" : "Link expires in " + std::string(left) + " or when closed";
+            ui::text(list, fonts.semibold, std::to_string(shown_logs_.kilobytes) + " KB \xC2\xB7 " + state, x, y + 74, 24, done ? kAccent : kInk.with_alpha(0.86f));
+            ui::paragraph(list, fonts.regular, "Check before sharing. User and console names, addresses, keys and song titles are hidden. Spotify links stay in.", x, y + 116, 21, w, 29, kInk.with_alpha(0.6f), 3);
+            list.pop_opacity();
+        }
+        list.pop_transform();
+        list.pop_opacity();
+    }
+
     // The time zone list: Automatic first, then the cities by offset. The
     // focus glides; the list scrolls to keep it in the middle.
     void draw_picker(gfx::DrawList &list, std::uint32_t glass) const
@@ -1884,6 +2013,9 @@ class ControlRoom final : public Screen
     tween::Spring scroll_;
     float previous_scroll_ = 0.0f; // of the page that is leaving
     ui::SpringColor light_[4];
+    bool logs_open_ = false;
+    Logs shown_logs_;
+    Qr logs_code_;
     Qr donate_{links::kDonate}, project_{links::kProject};
     ui::Pulse refuse_;
 
@@ -1911,6 +2043,7 @@ class ControlRoom final : public Screen
     bool picker_open_ = false;
     int picker_index_ = 0; // 0: Automatic, then kTimeZones[index - 1]
     tween::Spring picker_;
+    tween::Spring logs_, logs_ready_;
     tween::Spring picker_focus_;  // the focus row's top, in list pixels
     tween::Spring picker_scroll_; // how far the list has scrolled
     std::string name_edit_;

@@ -282,6 +282,7 @@ void Controller::handle_commands()
                 hui::sys::log("[APP] saved login forgotten");
             else
                 hui::sys::log("[APP] could not delete %s (nothing saved?)", paths::kCredentials.c_str());
+            keep_copies(); // the copy goes too
             service::CoreEngine::stop_running(); // it must not go on with that login
             pairing_.reset();
             code_.reset();
@@ -328,6 +329,8 @@ void Controller::handle_commands()
         case Command::download_update:
         case Command::cancel_update:
         case Command::install_update:
+        case Command::collect_logs:
+        case Command::stop_logs:
             break; // the app does these itself
         }
     }

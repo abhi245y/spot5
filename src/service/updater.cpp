@@ -189,6 +189,11 @@ void Updater::app_ready()
 void Updater::send(Command command)
 {
     std::scoped_lock guard(lock_);
+    if (command == Command::stop_logs)
+    {
+        logs_ = {};
+        log_order_.reset();
+    }
     commands_.push_back(command);
 }
 
@@ -196,6 +201,20 @@ screens::Update Updater::status()
 {
     std::scoped_lock guard(lock_);
     return status_;
+}
+
+void Updater::collect_logs(std::string facts, std::vector<std::string> names)
+{
+    std::scoped_lock guard(lock_);
+    logs_ = {};
+    logs_.state = screens::Logs::State::collecting;
+    log_order_ = LogOrder{std::move(facts), std::move(names)};
+}
+
+screens::Logs Updater::logs()
+{
+    std::scoped_lock guard(lock_);
+    return logs_;
 }
 
 void *Updater::entry(void *self)
@@ -304,6 +323,62 @@ bool Updater::follow()
     return true;
 }
 
+void Updater::start_logs(const std::string &facts, const std::vector<std::string> &names)
+{
+    json reply;
+    std::string error;
+    core_logs_ = start_core(error) && ask({{"cmd", "logs"}, {"facts", facts}, {"names", names}}, reply);
+    logs_silent_ = 0;
+    if (core_logs_)
+        return;
+    hui::sys::log("[APP] logs: only the app's own, no core: %s", error.c_str());
+    own_logs_.start(facts + "Core: not running. " + error + "\n", names);
+}
+
+void Updater::follow_logs()
+{
+    logs::Status now;
+    if (core_logs_)
+    {
+        json reply;
+        const bool answered = ask({{"cmd", "logs_status"}}, reply);
+        const auto found = answered ? reply.find("logs") : reply.end();
+        if (!answered || found == reply.end() || !found->is_object())
+        {
+            if (++logs_silent_ < 5)
+                return;
+            now.state = "failed";
+            now.message = "The background player stopped. Collect the logs again.";
+        }
+        else
+        {
+            logs_silent_ = 0;
+            now.state = text_of(*found, "state");
+            now.link = text_of(*found, "link");
+            now.message = text_of(*found, "message");
+            now.files = static_cast<int>(number_of(*found, "files"));
+            now.kilobytes = static_cast<int>(number_of(*found, "kilobytes"));
+            now.seconds_left = static_cast<int>(number_of(*found, "seconds_left"));
+            now.downloads = static_cast<int>(number_of(*found, "downloads"));
+        }
+    }
+    else
+        now = own_logs_.status();
+    std::scoped_lock guard(lock_);
+    if (log_order_ || logs_.state == screens::Logs::State::idle) // asked anew, or closed meanwhile
+        return;
+    using LogState = screens::Logs::State;
+    logs_.state = now.state == "collecting" ? LogState::collecting
+                  : now.state == "ready"    ? LogState::ready
+                                            : LogState::failed;
+    logs_.link = now.link;
+    logs_.message = now.message;
+    logs_.files = now.files;
+    logs_.kilobytes = now.kilobytes;
+    logs_.seconds_left = now.seconds_left;
+    logs_.downloads = now.downloads;
+}
+
 void Updater::download()
 {
     if (following_)
@@ -342,7 +417,7 @@ void Updater::download()
 void Updater::run()
 {
     const std::int64_t started = hui::sys::monotonic_us();
-    std::int64_t at = 0, ready_at = 0, asked_at = 0;
+    std::int64_t at = 0, ready_at = 0, asked_at = 0, logs_at = 0;
     read_cache(version_, release_, at); // for the notes of a download under way
     json reply;
     std::string error;
@@ -366,8 +441,12 @@ void Updater::run()
         std::deque<Command> commands;
         int mode = 0;
         bool ready = false;
+        std::optional<LogOrder> log_order;
+        screens::Logs::State log_state;
         {
             std::scoped_lock guard(lock_);
+            log_order.swap(log_order_);
+            log_state = logs_.state;
             commands.swap(commands_);
             mode = mode_;
             ready = ready_;
@@ -384,6 +463,20 @@ void Updater::run()
                 downloaded = status().version; // Automatic does not begin again by itself
                 ask({{"cmd", "cancel"}}, reply);
             }
+            else if (command == Command::stop_logs)
+            {
+                if (core_logs_)
+                    ask({{"cmd", "logs_stop"}}, reply);
+                own_logs_.stop();
+            }
+        }
+        if (log_order)
+            start_logs(log_order->facts, log_order->names);
+        else if ((log_state == screens::Logs::State::collecting || log_state == screens::Logs::State::ready) &&
+                 now - logs_at >= kSecond / 2)
+        {
+            logs_at = now;
+            follow_logs();
         }
         if (ready && ready_at == 0)
             ready_at = now;

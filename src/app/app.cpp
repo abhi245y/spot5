@@ -25,6 +25,7 @@
 #include "pplay/playplay_derive.h"
 #include "X509Bundle.h"
 #include "app/config.hpp"
+#include "build_id.h"
 #include "app/controller.hpp"
 #include "core/input.hpp"
 #include "core/save_file.hpp"
@@ -230,6 +231,22 @@ screens::About about_facts()
 #endif
     about.address = local_address();
     return about;
+}
+
+// What system.txt in the logs says about this Spot5.
+std::string log_facts(const screens::About &about, const screens::Settings &s, const screens::Model &model)
+{
+    const auto on = [](bool value) { return value ? "on" : "off"; };
+    char text[1024];
+    std::snprintf(text, sizeof text,
+                  "Spot5 %s, build %s, engine %s\nPlan: %s, lossless %s\nConnection state: %d\nQuality %d, volume %d, phone volume %s, "
+                  "background play %s, Control Center card %s\nLyrics %s, Canvas %s, reduced motion %s, resolution %d, "
+                  "updates %d, song note %s\nOpened %d times\n",
+                  about.version.c_str(), SPOT5_BUILD_ID, about.engine.c_str(),
+                  model.account_type.empty() ? "not signed in" : model.account_type.c_str(), on(model.lossless_capable),
+                  static_cast<int>(model.connection), s.quality, s.volume, on(s.phone_volume), on(s.background), on(s.card),
+                  on(s.lyrics), on(s.canvas), on(s.reduced_motion), s.resolution, s.updates, on(s.share), s.starts);
+    return text;
 }
 
 // What the screens show, from the controller's status.
@@ -510,6 +527,7 @@ void App::run()
     const std::string default_device = detected_name.empty() ? "PS5" : detected_name;
     // The display opens at the saved resolution, falling back to 1080p
     // (everything is drawn at the physical size, so 4K is natively sharp).
+    restore_copies(); // an app store replaced the folder
     screens::Settings settings = load_settings(paths::kSettings, default_device);
     // Before anything that can stop the app: an update cut half way is finished from here.
     static service::Updater updater;
@@ -667,6 +685,7 @@ void App::run()
         model.device_name = settings.device_name;
         model.about = about;
         model.update = updater.status();
+        model.logs = updater.logs();
         if (model.connection == screens::Connection::ready || model.connection == screens::Connection::pairing)
             updater.app_ready();
         if (model.has_track)
@@ -713,8 +732,11 @@ void App::run()
                 quit(display);
             }
             if (command == screens::Command::check_update || command == screens::Command::download_update ||
-                command == screens::Command::cancel_update)
+                command == screens::Command::cancel_update || command == screens::Command::stop_logs)
                 updater.send(command);
+            if (command == screens::Command::collect_logs)
+                updater.collect_logs(log_facts(about, settings, model), {model.username, model.display_name,
+                                                                         settings.device_name, default_device});
             if (command == screens::Command::clear_cache)
             {
                 card_art.clear();

@@ -780,6 +780,7 @@ int main()
     bell::setDefaultLogger();
     bell::X509Bundle::init(spot5_x509_bundle, spot5_x509_bundle_size);
     spotify.start_updates();
+    logs::gather(); // beside the core's, for people who use FTP
     // The PlayPlay derivation resources; the payload runs outside the app's
     // sandbox so /app0 is not guaranteed. Fall back to the staging copy and
     // the standard homebrew/sandbox install paths.

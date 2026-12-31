@@ -17,6 +17,8 @@
 #include <cstring>
 
 #include <mbedtls/sha256.h>
+#include <ps5/kernel.h>
+#include <zlib.h>
 
 #include "build_id.h"
 #include "platform/ps5/system.hpp"
@@ -63,7 +65,33 @@ bool start_thread(pthread_t &thread, void *(*entry)(void *), void *self)
     return ok;
 }
 
+// Raw deflate for the zip of logs; "" when there is no memory for it.
+std::string deflate_text(std::string_view text)
+{
+    z_stream stream{};
+    if (deflateInit2(&stream, 6, Z_DEFLATED, -MAX_WBITS, 8, Z_DEFAULT_STRATEGY) != Z_OK)
+        return {};
+    std::string out(deflateBound(&stream, static_cast<uLong>(text.size())), '\0');
+    stream.next_in = reinterpret_cast<Bytef *>(const_cast<char *>(text.data()));
+    stream.avail_in = static_cast<uInt>(text.size());
+    stream.next_out = reinterpret_cast<Bytef *>(out.data());
+    stream.avail_out = static_cast<uInt>(out.size());
+    const bool whole = deflate(&stream, Z_FINISH) == Z_STREAM_END;
+    out.resize(whole ? stream.total_out : 0);
+    deflateEnd(&stream);
+    return out;
+}
+
+json to_json(const logs::Status &status)
+{
+    return {{"state", status.state},   {"link", status.link},           {"message", status.message},
+            {"files", status.files},   {"kilobytes", status.kilobytes}, {"seconds_left", status.seconds_left},
+            {"downloads", status.downloads}};
+}
+
 } // namespace
+
+Task::Task() : logs_(deflate_text, "/data/spot5/logs/spot5-logs.zip") {}
 
 bool Task::start()
 {
@@ -196,6 +224,22 @@ json Task::handle(const json &command)
         cancel_ = true;
     else if (name == "replace")
         replaced_ = true;
+    else if (name == "logs")
+    {
+        std::vector<std::string> names;
+        if (const auto list = command.find("names"); list != command.end() && list->is_array())
+            for (const json &each : *list)
+                if (each.is_string())
+                    names.push_back(each.get<std::string>());
+        char firmware[32];
+        const unsigned version = kernel_get_fw_version(); // 0x13000000
+        std::snprintf(firmware, sizeof firmware, "Firmware: %x.%02x\n", version >> 24, (version >> 16) & 0xff);
+        logs_.start(field(command, "facts") + "Core: " SPOT5_BUILD_ID "\n" + firmware, std::move(names));
+    }
+    else if (name == "logs_stop")
+        logs_.stop();
+    if (name.starts_with("logs"))
+        return {{"build", SPOT5_BUILD_ID}, {"logs", to_json(logs_.status())}};
     return {{"build", SPOT5_BUILD_ID}, {"state", state_}, {"version", version_},
             {"done", done_},           {"total", total_}, {"message", message_}};
 }
@@ -224,10 +268,10 @@ void Task::work()
                 set("idle");
             continue;
         }
-        if (state != "ready" || app_running(places_))
+        if (state != "ready" || app_running(places_) || store_running(places_))
             continue;
         sleep(3); // let the console finish with the app's files
-        if (cancel_ || app_running(places_))
+        if (cancel_ || app_running(places_) || store_running(places_))
             continue;
         {
             std::scoped_lock guard(lock_);
@@ -262,7 +306,7 @@ void Task::download(const Order &order)
         return fail("Spot5 cannot tell whether it is open. Install the update by hand.");
     const std::string installed = installed_version(places_);
     if (installed.empty() || installed != order.running)
-        return fail("Spot5 is not in /data/homebrew. Install the update by hand.");
+        return fail("Spot5 can't update itself from this folder. Update it through the app store you got it from or by hand.");
 
     std::string text, signature;
     if (get_text(order.manifest_url, 4096, text) != 200 || get_text(order.signature_url, 128, signature) != 200)
@@ -330,6 +374,8 @@ void Task::apply()
 {
     const std::string version = read_journal(places_).version;
     const std::string why = install(places_);
+    if (why == kInUse)
+        return; // still "ready": the next time it is closed
     if (why.empty())
     {
         hui::sys::log("[UPDATE] %s is in place", version.c_str());

@@ -106,13 +106,17 @@ Spot5 needs no configuration file. To override the Spotify client ID it uses, pl
 
 ## Something not working?
 
-Spot5 writes a log. Fetch it from the console over FTP:
+Go to **Settings › About** and select **Collect logs**. Connect your phone to the same network as your PS5, then scan the QR code and download the ZIP file. Spot5 hides your username, console name, addresses, keys and song titles in it. Spotify links to songs and playlists stay in the file, but it contains no login details.
 
+Open an [issue](../../issues) and attach the ZIP file, with the homebrew launcher and ELF loader you use and the message on screen.
+
+If Spot5 won't open, copy the logs from the console over FTP:
+
+- `/data/spot5/logs/` — everything in one folder: `app.log` and `app.prev.log` (the app), `core.log` (background play), `shell-loader.log` and `shell-worker.log` (the Control Center card);
 - `/data/homebrew/PPSA99061/logs/app.log` — the run before the current one: start Spot5 once more after a problem, then fetch it;
 - `/mnt/sandbox/PPSA99061_000/download0/spt/app.log` — the current run, only while Spot5 is open;
-- `/data/spot5/logs/` — Background play (`core.log`, `shell-worker.log`, `shell-loader.log`). Attach these too if the problem is with Background play or the card.
 
-Open an [issue](../../issues) and attach the log of the run with the problem, with your firmware version, the homebrew launcher and ELF loader you use, the Spot5 version (Settings › About) and the message on screen. The log holds no password or login, but it does name your Spotify user, the console's name and the songs you played: remove what you would rather not post.
+These files are unedited and show your Spotify username, console name and song titles, so check them before sharing. They hold no password or login. Add your firmware version and the Spot5 version (Settings › About).
 
 ## Using Spot5
 

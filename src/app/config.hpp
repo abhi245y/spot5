@@ -31,6 +31,7 @@ const std::string kWebPlayerIds = std::string(kDataDir) + "/web-player-ids.json"
 // Downloaded covers, by URL hash. ponytail: never pruned (directory listing
 // does not work under /app0); a few MB a month. Prune with an index if it grows.
 const std::string kCovers = std::string(kDataDir) + "/covers";
+constexpr const char *kCopies = "/download0/spt/kept";
 // Shipped with the app (read-only).
 constexpr const char *kCertBundle = "/app0/assets/x509_bundle.bin";
 // The PlayPlay derivation resources (p-code program + cipher VM tables),
@@ -65,6 +66,13 @@ bool save_settings(const screens::Settings &settings);
 
 // Whole file as a string; empty if it cannot be read.
 std::string read_file(const std::string &path);
+
+// The user's own files (login, settings, searches) also in the title's private storage: an app
+// store's update replaces the whole install folder. keep_copies() makes the copies follow the
+// originals, deleted ones too; write_file() and save_settings() call it. restore_copies() puts
+// them back when neither a login nor settings are there: a fresh folder. Call it first.
+void keep_copies(const std::string &from = paths::kDataDir, const std::string &to = paths::kCopies);
+void restore_copies(const std::string &from = paths::kCopies, const std::string &to = paths::kDataDir);
 
 // Replaces the file's contents. Returns false if it cannot be written.
 bool write_file(const std::string &path, const std::string &contents);

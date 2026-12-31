@@ -212,6 +212,25 @@ struct Update
     std::string message;
 };
 
+// The logs in one file, offered to a phone (service/log_share).
+struct Logs
+{
+    enum class State : std::uint8_t
+    {
+        idle,
+        collecting,
+        ready,  // `link` can be opened
+        failed, // `message` says why; also when the link has ended
+    };
+    State state = State::idle;
+    std::string link; // "http://192.168.1.3:7868/k7m2xq9d"
+    std::string message;
+    int files = 0;
+    int kilobytes = 0;
+    int seconds_left = 0;
+    int downloads = 0;
+};
+
 // What one search found (pathfinder searchDesktop), or why it did not.
 struct SearchPage
 {
@@ -338,6 +357,7 @@ struct Model
     std::shared_ptr<const ArtistPage> artist; // the artist last opened
     std::shared_ptr<const Profile> profile;   // null until the picture or the page has arrived
     Update update;
+    Logs logs;
     std::shared_ptr<const Queue> queue;       // null when nothing is queued
     std::shared_ptr<const Lyrics> lyrics;     // the ones asked for last
     std::shared_ptr<const Canvas> canvas;     // likewise
@@ -373,6 +393,8 @@ enum class Command : std::uint8_t
     download_update, // get Model::update's version
     cancel_update,   // stop the download, or drop the one that is ready
     install_update,  // close the app and put the new version in
+    collect_logs,    // put the logs in one file and offer it to the phone
+    stop_logs,       // the phone is done with it
 };
 
 } // namespace screens

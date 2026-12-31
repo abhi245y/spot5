@@ -7,6 +7,7 @@
 #undef NDEBUG
 #include <cassert>
 #include <cstdio>
+#include <cstdlib>
 #include <string>
 #include <vector>
 
@@ -262,6 +263,24 @@ void settings_of_a_wrong_type()
     assert(read.quality == 1); // the good ones still count
 
     // Console system name default and legacy "PS5" migration.
+    // An app store replaces the folder: login and settings come back. Forgetting them holds.
+    {
+        const std::string here = "build/tests/app0", kept = "build/tests/kept";
+        assert(std::system(("rm -rf " + here + " " + kept + " && mkdir -p " + here).c_str()) == 0);
+        app::write_file(here + "/cspot-creds.json", "login");
+        app::write_file(here + "/settings.json", "{}");
+        app::keep_copies(here, kept);
+        assert(std::system(("rm -rf " + here + " && mkdir -p " + here).c_str()) == 0);
+        app::restore_copies(kept, here);
+        assert(app::read_file(here + "/cspot-creds.json") == "login" && app::read_file(here + "/settings.json") == "{}");
+        std::remove((here + "/cspot-creds.json").c_str());
+        app::restore_copies(kept, here); // the folder is not a fresh one
+        assert(app::read_file(here + "/cspot-creds.json").empty());
+        app::keep_copies(here, kept);
+        std::remove((here + "/settings.json").c_str());
+        app::restore_copies(kept, here);
+        assert(app::read_file(here + "/cspot-creds.json").empty() && app::read_file(here + "/settings.json") == "{}");
+    }
     const screens::Settings fresh = app::load_settings("build/tests/missing-settings.json", "PS5-LivingRoom");
     assert(fresh.device_name == "PS5-LivingRoom" && !fresh.device_name_custom);
 

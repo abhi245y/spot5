@@ -787,6 +787,16 @@ const std::vector<Beat> &script()
         {0.6f, [](Model &m) { m.update.state = screens::Update::State::ready; }, 0, "18e2-update-ready"},
         {0.6f, nullptr, action_bit(Action::confirm), "18f-update-install"},
         {0.5f, nullptr, action_bit(Action::back)},
+        {0.6f, nullptr, 0, "18f2-logs-row", Direction::down},
+        {1.0f, [](Model &m) { m.logs.state = screens::Logs::State::collecting; }, action_bit(Action::confirm), "18f3-logs-collecting"},
+        {1.2f, [](Model &m) {
+             m.logs = {screens::Logs::State::ready, "http://192.168.1.20:7868/k7m2xq9d", "", 7, 214, 583, 0};
+         }, 0, "18f4-logs-ready"},
+        {0.6f, [](Model &m) { m.logs.downloads = 1; }, 0, "18f5-logs-downloaded"},
+        {1.0f, [](Model &m) {
+             m.logs = {screens::Logs::State::failed, "", "Your PS5 isn't connected to a network. Connect it and try again.", 0, 0, 0, 0};
+         }, 0, "18f6-logs-failed"},
+        {0.6f, [](Model &m) { m.logs = {}; }, action_bit(Action::back)},
         {0.3f, nullptr, 0, nullptr, Direction::down},
         {0.7f, nullptr, 0, "18g-about-end", Direction::down},
         {0.3f, nullptr, action_bit(Action::back)},              // back to the rail

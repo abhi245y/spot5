@@ -334,6 +334,8 @@ update::Places places()
     p.work = kTemp + "/homebrew/.PPSA99061.update";
     p.sandbox = kTemp + "/sandbox";
     p.registered = {kTemp + "/appmeta"};
+    p.prospero = kTemp + "/prosperostore";
+    p.recomp = kTemp + "/recompstore";
     return p;
 }
 
@@ -412,15 +414,23 @@ void installing()
     assert(!update::app_running(p)); // the folder alone outlives the app
     mkdir((p.sandbox + "/PPSA99061_000/app0").c_str(), 0777);
     assert(update::app_running(p));
+    // Opened in the last moment: nothing is touched, and it goes in the next time.
+    assert(update::install(p) == update::kInUse && holds(kOld) && read(p.app + "/update-pending") == "1\n");
+    assert(update::recover(p) == "1.3.0");
+    assert(!update::store_running(p));
+    mkdir((p.sandbox + "/PPSA99000_000").c_str(), 0777);
+    mkdir((p.sandbox + "/PPSA99000_000/app0").c_str(), 0777);
+    assert(update::store_running(p));
     update::remove_tree(p.sandbox);
-    assert(update::app_running(p));
+    assert(update::app_running(p) && update::store_running(p));
+    mkdir(p.sandbox.c_str(), 0777);
 
     assert(update::install(p).empty());
     assert(holds(kNew) && holds(kUser) && !there(p.app + "/update-pending"));
     assert(update::installed_version(p) == "1.3.0");
-    assert(read(p.work + "/previous/eboot.bin") == "old program");
+    assert(!there(p.work));
     assert(read(kTemp + "/appmeta/icon0.png") == "new icon" && read(kTemp + "/appmeta/param.json") == "registered");
-    assert(update::recover(p).empty() && update::read_journal(p).state == update::Journal::State::done);
+    assert(update::recover(p).empty());
 
     // The power goes after each change in turn: the next start finishes the install.
     for (int step = 1;; ++step)
@@ -428,7 +438,8 @@ void installing()
         set_up();
         const bool finished = cut_after(step);
         assert(whole() && holds(kUser));
-        if (!finished && update::read_journal(p).state != update::Journal::State::done)
+        const auto state = update::read_journal(p).state;
+        if (!finished && state != update::Journal::State::done && state != update::Journal::State::none)
         {
             assert(there(p.app + "/update-pending") && update::recover(p) == "1.3.0");
             update::drop(p); // too late to cancel
@@ -482,6 +493,48 @@ void installing()
     assert(!update::stage(p, m).empty() && !there(p.work) && holds(kOld) && holds(kUser));
 }
 
+// The app stores' notes follow the version; notes about anything else stay as they are.
+void stores()
+{
+    const update::Places p = places();
+    const std::string receipt = p.prospero + "/receipts/PPSA99061.json", marker = p.app + "/recompstore-install.json",
+                      installed = p.recomp + "/installed/gh-spot5.txt";
+    const auto receipt_of = [](const char *version, const std::string &location) {
+        return json{{"schema", 1},           {"titleId", "PPSA99061"},      {"location", location},
+                    {"contentVersion", version}, {"releaseTag", "v1.2.1"},  {"sha256", std::string(64, 'a')},
+                    {"installedAt", "2026-12-29T10:00:00Z"}, {"catalogId", "spot5"}};
+    };
+    const std::string home = kTemp + "/homebrew";
+    set_up();
+    write(receipt, receipt_of("01.002.001", home).dump());
+    write(marker, R"({"app":"gh-spot5","titleId":"PPSA99061","source":"github:abhi245y/spot5","version":"v1.2.1"})");
+    write(installed, "v1.2.1");
+    assert(update::install(p).empty());
+    json now = json::parse(read(receipt));
+    assert(now["contentVersion"] == "01.003.000" && now["releaseTag"] == "v1.3.0" && now["sha256"] == std::string(64, '0'));
+    assert(now["schema"] == 1 && now["catalogId"] == "spot5" && now["location"] == home);
+    now = json::parse(read(marker));
+    assert(now["version"] == "v1.3.0" && now["source"] == "github:abhi245y/spot5" && read(installed) == "v1.3.0");
+
+    // A copy somewhere else, another version, a form not known here: left alone.
+    for (const std::string &other : {receipt_of("01.002.001", "/mnt/usb0/homebrew").dump(),
+                                     receipt_of("01.001.000", home).dump(), std::string("not json"), std::string("[1]")})
+    {
+        set_up();
+        write(receipt, other);
+        write(marker, R"({"app":"../x","version":"v1.1.0"})");
+        write(installed, "v1.1.0");
+        assert(update::install(p).empty() && read(receipt) == other);
+        assert(read(marker) == R"({"app":"../x","version":"v1.1.0"})" && read(installed) == "v1.1.0");
+    }
+    // The store replaced Spot5 while our own update waited: the store's copy stays.
+    set_up();
+    write(p.app + "/sce_sys/param.json", R"({"titleId":"PPSA99061","contentVersion":"01.004.000"})");
+    write(receipt, receipt_of("01.004.000", home).dump());
+    assert(update::recover(p).empty() && !there(p.work) && !there(p.app + "/update-pending"));
+    assert(json::parse(read(receipt))["contentVersion"] == "01.004.000");
+}
+
 } // namespace
 
 int main()
@@ -495,6 +548,7 @@ int main()
     manifest_and_signature();
     zips();
     installing();
+    stores();
     update::remove_tree(kTemp);
     std::puts("update: ok");
 }
