@@ -113,6 +113,24 @@ class TrackPlayer : bell::Task {
   std::atomic<bool> prerollPending{false};
   std::shared_ptr<PrerollPlayer> prerollPlayer_;
 
+  // spot5: the background preroll's cancellation token. The detached ad thread
+  // captures a copy of the token - never raw `this` - so a reset, stop or the
+  // player's destruction cancels it by setting the token, with no use-after-
+  // free on TrackPlayer. A fresh preroll replaces the token, cancelling the
+  // previous thread. prerollCancelMutex guards the swap.
+  std::shared_ptr<std::atomic<bool>> prerollCancel_;
+  std::mutex prerollCancelMutex;
+
+  // Sets the current preroll's token, aborting its thread at its next alive
+  // check. resetState() calls it, and ~TrackPlayer()/stop() route through
+  // resetState(), so every teardown path cancels a running preroll.
+  void cancelPreroll() {
+    std::scoped_lock lock(prerollCancelMutex);
+    if (prerollCancel_) {
+      prerollCancel_->store(true);
+    }
+  }
+
   std::mutex runningMutex;
   std::mutex startMutex;
   std::condition_variable startCv;

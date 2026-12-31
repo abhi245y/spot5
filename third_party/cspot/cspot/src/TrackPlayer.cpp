@@ -107,6 +107,10 @@ void TrackPlayer::resetState(bool paused) {
   this->startPaused = paused;
   // spot5: a seek not done yet was meant for what played until now
   this->pendingSeekPositionMs = 0;
+  // spot5: a background preroll belongs to the session being reset - cancel it
+  // (sticky token; the ad thread aborts at its next alive check). ~TrackPlayer
+  // and stop() both route through here.
+  cancelPreroll();
 
   std::scoped_lock lock(dataOutMutex);
 
@@ -264,9 +268,21 @@ void TrackPlayer::runTask() {
         std::shared_ptr<PrerollPlayer> preroll = prerollPlayer_;
         const std::string contextUri = track->ref.context;
         const std::string trackUri = track->ref.uri;
-        std::thread([this, preroll, contextUri, trackUri]() {
+        // Cancel any previous preroll thread and hand this one a fresh token;
+        // the thread reads the token, never `this`, so a later reset/stop or
+        // the player's destruction cancels it without a use-after-free.
+        std::shared_ptr<std::atomic<bool>> cancel;
+        {
+          std::scoped_lock lock(prerollCancelMutex);
+          if (prerollCancel_) {
+            prerollCancel_->store(true);
+          }
+          cancel = std::make_shared<std::atomic<bool>>(false);
+          prerollCancel_ = cancel;
+        }
+        std::thread([preroll, cancel, contextUri, trackUri]() {
           preroll->consume(contextUri, trackUri,
-                          [this]() { return isRunning && !pendingReset; });
+                          [cancel]() { return !cancel->load(); });
         }).detach();
       }
     }

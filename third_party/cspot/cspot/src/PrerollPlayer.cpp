@@ -81,6 +81,12 @@ int64_t PrerollPlayer::consume(const std::string& contextUri,
     return 0;
   }
 
+  // spot5: cancelled before it started - a reset/stop landed while this thread
+  // was being spawned. Nothing to consume; no EndAd for an ad never touched.
+  if (alive && !alive()) {
+    return 0;
+  }
+
   // The whole operation is fail-open: a refusal, a dead stream, or any
   // network/CDN exception returns 0 and the caller proceeds to the music.
   // The gate runs this on the player thread, which has no exception boundary
@@ -148,6 +154,12 @@ int64_t PrerollPlayer::consume(const std::string& contextUri,
       auto sr = bell::HTTPClient::get(kStorageResolvePrefix +
                                           toHex(ad.oggFileId),
                                       sh);
+      // spot5: one 503 retry - the parity TrackQueue's storage-resolve does -
+      // so a transient server hiccup does not cost the preroll.
+      if (sr->statusCode() == 503) {
+        sr = bell::HTTPClient::get(kStorageResolvePrefix + toHex(ad.oggFileId),
+                                   sh);
+      }
       if (sr->statusCode() == 200) {
         std::vector<uint8_t> body = sr->bytes();
         StorageResolveResponse response = StorageResolveResponse_init_zero;
@@ -211,10 +223,9 @@ int64_t PrerollPlayer::consume(const std::string& contextUri,
         completed = true;
         break;
       }
-      if (total > 0 && read >= total) {
-        completed = true;
-        break;
-      }
+      // (No early exit on `read >= total`: when the ad's bytes run out before
+      // its clock, the target pacing below stops reading and the loop holds
+      // until durationMs, so `ended` fires at the ad's true duration.)
       if (!q1 && elapsedMs * 4 >= durationMs) {
         q1 = true;
         fire(ad.trackingEvents.firstQuartile);
