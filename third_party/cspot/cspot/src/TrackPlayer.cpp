@@ -63,6 +63,14 @@ static drflac_uint64 flacMsToFrame(uint64_t ms) {
   return (ms * 44100ULL) / 1000ULL;
 }
 
+// spot5: a seek target past the last frame fails forever; the known stream
+// length clamps it (a 0 total means unknown - keep the target).
+static drflac_uint64 flacClampTarget(const drflac *flac, drflac_uint64 target) {
+  if (flac->totalPCMFrameCount > 0 && target > flac->totalPCMFrameCount)
+    return flac->totalPCMFrameCount;
+  return target;
+}
+
 static size_t flacReadCb(void* pUserData, void* pBufferOut,
                          size_t bytesToRead) {
   return static_cast<TrackPlayer*>(pUserData)->_flacRead(pBufferOut,
@@ -512,6 +520,7 @@ void TrackPlayer::runTask() {
       const bool isFlac = (fileFormat == AudioFormat_FLAC_FLAC ||
                            fileFormat == AudioFormat_FLAC_FLAC_24BIT);
       bool gaveUp = false;
+      int flacSeekRetries = 0;
 
       if (isFlac) {
         drflac* flac = drflac_open(&flacReadCb, &flacSeekCb, &flacTellCb, this,
@@ -544,9 +553,11 @@ void TrackPlayer::runTask() {
 
         if (track->requestedPosition > 0) {
           if (!drflac_seek_to_pcm_frame(
-                  flac, flacMsToFrame(track->requestedPosition))) {
-            CSPOT_LOG(error, "FLAC seek to %u ms failed",
-                      track->requestedPosition);
+                  flac,
+                  flacClampTarget(flac, flacMsToFrame(track->requestedPosition)))) {
+            CSPOT_LOG(error, "FLAC seek to %u ms failed (at frame %llu)",
+                      track->requestedPosition,
+                      static_cast<unsigned long long>(flac->currentPCMFrame));
           }
         }
 
@@ -565,11 +576,20 @@ void TrackPlayer::runTask() {
             tryRunPreroll();
           }
           if (pendingSeekPositionMs > 0) {
-            const uint64_t seekPosition = pendingSeekPositionMs.exchange(0);
-            if (seekPosition > 0 &&
-                !drflac_seek_to_pcm_frame(flac, flacMsToFrame(seekPosition))) {
-              CSPOT_LOG(error, "FLAC seek to %llu ms failed",
-                        static_cast<unsigned long long>(seekPosition));
+            const uint64_t seekPosition = pendingSeekPositionMs.load();
+            if (drflac_seek_to_pcm_frame(
+                    flac, flacClampTarget(flac, flacMsToFrame(seekPosition)))) {
+              pendingSeekPositionMs = 0;
+              flacSeekRetries = 0;
+            } else if (++flacSeekRetries >= 3 || currentTrackStream->failed()) {
+              // spot5: a transient seek failure retries on the next pass (the
+              // decoder keeps playing from where it is); past the cap the
+              // pending seek is dropped and the read below reports a lost
+              // stream. The log names the frame the decoder is really at.
+              pendingSeekPositionMs = 0;
+              CSPOT_LOG(error, "FLAC seek to %llu ms failed (at frame %llu)",
+                        static_cast<unsigned long long>(seekPosition),
+                        static_cast<unsigned long long>(flac->currentPCMFrame));
             }
           }
 

@@ -573,6 +573,13 @@ void Controller::start_session(std::shared_ptr<cspot::LoginBlob> login, std::uin
             session_->engine().set_quality(settings_.quality);
         }
     }
+    // spot5: the effective quality is the controller's; publish it so the app
+    // can mirror the clamp into the settings file (app.cpp) instead of saving
+    // a stale 3 over it.
+    {
+        std::scoped_lock guard(lock_);
+        status_.quality = settings_.quality;
+    }
     session_since_ms_ = now_ms();
     home_asked_ms_ = 0; // a new session checks Home's age at once
     profile_asked_ms_ = 0;
@@ -610,6 +617,11 @@ void Controller::step_ready()
             settings_.quality = clamped;
             session_->engine().set_quality(settings_.quality);
         }
+    }
+    // spot5: as at login - the app mirrors the clamp into the settings file.
+    {
+        std::scoped_lock guard(lock_);
+        status_.quality = settings_.quality;
     }
     step_browser();
     report_playback();

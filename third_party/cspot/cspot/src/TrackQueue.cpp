@@ -460,9 +460,14 @@ void QueuedTrack::stepParseMetadata(Track* pbTrack, Episode* pbEpisode) {
   // file selection to KEY_REQUIRED where AudioFilesFetcher runs with the
   // access key. The free-account 160-cap must not touch FLAC formats - they
   // have their own per-file fallback chain.
+  // spot5: lossless only once the account is confirmed capable. Before
+  // PRODUCT_INFO lands, or on a plan without lossless, the legacy selection
+  // runs - quality applies from the next track, so the pending selection keeps
+  // the format the account was already hearing.
   AudioFormat wantedFormat = ctx->config.audioFormat;
   if (isFlacFormat(wantedFormat)) {
-    if (ref.type == TrackReference::Type::TRACK) {
+    if (ref.type == TrackReference::Type::TRACK &&
+        ctx->session->getLosslessCapable()) {
       if (trackId.empty()) {
         CSPOT_LOG(info,
                   "File not available for playback (country %s, %d files)",
@@ -473,6 +478,7 @@ void QueuedTrack::stepParseMetadata(Track* pbTrack, Episode* pbEpisode) {
         return;
       }
       losslessPending = true;
+      startLosslessDeadline();
       state = State::KEY_REQUIRED;
       return;
     }
@@ -965,20 +971,33 @@ void TrackQueue::processTrack(std::shared_ptr<QueuedTrack> track) {
           // extended-metadata offers (same wait pattern as stepLoadCDNUrl).
           break;
         }
-        const std::string uri = track->losslessTrackUri();
-        const auto offers = audioFilesFetcher->fetch(
-            uri, accessKey, accessKeyFetcher->getClientToken(),
-            [this]() { return isRunning.load(); });
-        if (!isRunning.load()) {
-          break;
-        }
-        bool readyForKey = false;
-        {
+        if (!track->losslessAlive()) {
+          // spot5: the phase is over - no more FLAC asks. Carry the legacy
+          // selection with a fresh budget instead of overrunning TrackPlayer's
+          // 20 s load wait.
           std::scoped_lock lock(tracksMutex);
-          readyForKey = track->stepApplyLosslessOffers(offers);
-        }
-        if (!readyForKey) {
-          break;
+          track->refuseAllFlac();
+          if (!track->stepApplyLosslessOffers({})) {
+            break;  // FAILED, with its reason already set
+          }
+        } else {
+          const std::string uri = track->losslessTrackUri();
+          const auto alive = [this, track]() {
+            return isRunning.load() && track->losslessAlive();
+          };
+          const auto offers = audioFilesFetcher->fetch(
+              uri, accessKey, accessKeyFetcher->getClientToken(), alive);
+          if (!isRunning.load()) {
+            break;
+          }
+          bool readyForKey = false;
+          {
+            std::scoped_lock lock(tracksMutex);
+            readyForKey = track->stepApplyLosslessOffers(offers);
+          }
+          if (!readyForKey) {
+            break;
+          }
         }
       }
 
@@ -1003,8 +1022,13 @@ void TrackQueue::processTrack(std::shared_ptr<QueuedTrack> track) {
             accessKeyFetcher->getClientToken(),
             // spot5: wake the retry sleeps on shutdown. An abandoned track
             // keeps loading (a later replay then finds it READY), so
-            // abandonment alone does not cancel the fetch.
-            [this]() { return isRunning.load(); });
+            // abandonment alone does not cancel the fetch. FLAC candidates
+            // also honour the lossless phase deadline.
+            [this, track]() {
+              return isRunning.load() &&
+                     (!isFlacFormat(track->getFileFormat()) ||
+                      track->losslessAlive());
+            });
         if (cipher) {
           CSPOT_LOG(info, "PlayPlay cipher for %s", track->identifier.c_str());
           track->setPlayPlayCipher(std::move(cipher));

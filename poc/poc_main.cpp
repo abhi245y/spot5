@@ -715,6 +715,14 @@ int main(int argc, char** argv) {
             flac->sampleRate, flac->channels, flac->bitsPerSample,
             static_cast<unsigned long long>(flac->totalPCMFrameCount));
         bool ok = flac->sampleRate == 44100 && flac->channels == 2;
+        if (!ok) {
+          // The PCM buffer is sized for stereo frames: anything else would
+          // write past it. The player rejects these streams before decoding;
+          // so does the proof.
+          drflac_close(flac);
+          std::printf("== lossless-proof: FAIL (unsupported stream) ==\n");
+          return 3;
+        }
 
         // Decode ~10 seconds and watch the samples.
         const drflac_uint64 wantFrames = 44100ULL * 10;

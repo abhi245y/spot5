@@ -713,6 +713,15 @@ void App::run()
             controller.apply(settings);
             save_at = now + 750000;
         }
+        // spot5: the plan clamp lives in the controller. Mirror it here so the
+        // file and the UI agree instead of saving a stale quality 3 over it;
+        // the save waits like the volume's.
+        if (const int quality = controller.status().quality; save_at == 0 && quality >= 0 && quality != settings.quality)
+        {
+            settings.quality = quality;
+            controller.apply(settings);
+            save_at = now + 750000;
+        }
         if (save_at != 0 && now >= save_at)
         {
             save_at = 0;

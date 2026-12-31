@@ -2,6 +2,7 @@
 
 #include <stddef.h>  // for size_t
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <deque>
 #include <functional>
@@ -109,6 +110,24 @@ class QueuedTrack {
   bool stepFallbackFromFlac(bool refused);
   bool stepFallbackToLegacy();
 
+  // spot5: the lossless selection phase shares one deadline: the offers fetch
+  // and every FLAC license request run against it, and past it the chain
+  // stops asking and the legacy selection carries the track. TrackPlayer
+  // waits 20 s for a load, so the phase plus one fresh legacy license budget
+  // has to converge inside that.
+  static constexpr int kLosslessPhaseBudgetMs = 8000;
+  void startLosslessDeadline() {
+    losslessDeadline = std::chrono::steady_clock::now() +
+                       std::chrono::milliseconds(kLosslessPhaseBudgetMs);
+  }
+  bool losslessAlive() const {
+    return std::chrono::steady_clock::now() < losslessDeadline;
+  }
+  void refuseAllFlac() {
+    refusedFlac24Bit = true;
+    refusedFlac16Bit = true;
+  }
+
   // --- Steps ---
   void stepLoadMetadata(
       Track* pbTrack, Episode* pbEpisode, std::mutex& trackListMutex,
@@ -145,6 +164,7 @@ class QueuedTrack {
   std::vector<AudioCandidate> legacyFiles;
   std::vector<AudioCandidate> flacCandidates;
   bool losslessPending = false;
+  std::chrono::steady_clock::time_point losslessDeadline{};
   bool refusedFlac24Bit = false;
   bool refusedFlac16Bit = false;
   bool loggedNoFlacOffers = false;

@@ -182,6 +182,11 @@ class NowPlaying final : public Screen
             art_in_.snap(0.0f);
             art_in_.target = 1.0f;
         }
+        // spot5: the flag follows the track's format, and a format can change
+        // without a new id (a replay that fell back to ogg, or back to FLAC).
+        // The id change above already carries it for new tracks; this keeps
+        // same-id replays honest. previous_ keeps the outgoing track's own.
+        current_.lossless = model.track.lossless;
         art_in_.update(dt, context_.settings.reduced_motion ? 40.0f : 6.0f);
         duration_ = std::max(1.0f, static_cast<float>(model.track.duration_ms) / 1000.0f);
         playing_ = !model.paused;
