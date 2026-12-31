@@ -23,6 +23,9 @@ const std::string kSettings = std::string(kDataDir) + "/settings.json";
 const std::string kHome = std::string(kDataDir) + "/home.json"; // last Home page
 const std::string kLibrary = std::string(kDataDir) + "/library.json"; // last Your Library
 const std::string kSearches = std::string(kDataDir) + "/searches.json"; // recent searches
+// The last look for a new version (service/updater). Everything here that is the user's
+// is also listed in helper/update_zip.cpp: a release must never replace it.
+const std::string kUpdateCheck = std::string(kDataDir) + "/update-check.json";
 // The web player's operation ids last read from the web-player-ids branch.
 const std::string kWebPlayerIds = std::string(kDataDir) + "/web-player-ids.json";
 // Downloaded covers, by URL hash. ponytail: never pruned (directory listing

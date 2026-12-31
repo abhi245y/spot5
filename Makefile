@@ -75,7 +75,12 @@ CSPOT_DIRS := third_party/cspot/cspot/src third_party/cspot/cspot/include $(BELL
 # Background play: the core payload, with the SceShellUI part (shell/) inside it.
 CORE_SOURCES := helper/core.cpp helper/shell_sink.cpp helper/core_system.cpp \
 	src/service/local_engine.cpp src/service/now_note.cpp src/audio/player.cpp helper/kernel_1423_shim.c \
-	src/platform/entropy_ps5.c build/generated/shell_elf.c build/generated/x509_bundle.c
+	src/platform/entropy_ps5.c build/generated/shell_elf.c build/generated/x509_bundle.c \
+	helper/update_task.cpp helper/update_install.cpp helper/update_zip.cpp helper/update_verify.cpp \
+	src/service/update_release.cpp src/service/update_http.cpp
+# The updater unpacks release zips: zlib's inflate, from the source the deps step fetches.
+ZLIB := .deps/native/zlib/zlib-1.3.2
+ZLIB_OBJECTS := $(patsubst %,build/core/zlib/%.o,adler32 crc32 inffast inflate inftrees zutil)
 CORE_OBJECTS := $(patsubst %,build/core/%.o,$(CORE_SOURCES))
 core: build/spot5-core.elf
 shell: | $(PAYLOAD_SDK_READY)
@@ -97,12 +102,18 @@ build/generated/x509_bundle.c: assets/x509_bundle.bin
 build/core/%.cpp.o: %.cpp Makefile | build/generated/build_id.h build/deps/libbell.a $(PAYLOAD_SDK_READY)
 	@mkdir -p $(@D)
 	$(PAYLOAD_CXX) -Wno-deprecated-literal-operator -MMD $(addprefix -D,$(APP_DEFINITIONS)) \
-		$(addprefix -I,$(APP_INCLUDE_PATHS)) -c $< -o $@
+		$(addprefix -I,$(APP_INCLUDE_PATHS)) -I$(ZLIB) -c $< -o $@
 build/core/%.c.o: %.c | $(PAYLOAD_SDK_READY)
 	@mkdir -p $(@D)
 	$(PAYLOAD_CC) -c $< -o $@
 -include $(wildcard $(CORE_OBJECTS:.o=.d))
-build/spot5-core.elf: $(CORE_OBJECTS) build/deps/libbell.a build/deps/libmbedtls.a
+$(ZLIB)/inflate.c: | $(SDK_READY)
+	@bash tools/setup-native-dependencies.sh
+$(ZLIB_OBJECTS): build/core/zlib/%.o: | $(ZLIB)/inflate.c $(PAYLOAD_SDK_READY)
+	@mkdir -p $(@D)
+	$(PAYLOAD_CC) -I$(ZLIB) -c $(ZLIB)/$*.c -o $@
+$(filter build/core/helper/update_%,$(CORE_OBJECTS)): | $(ZLIB)/inflate.c
+build/spot5-core.elf: $(CORE_OBJECTS) $(ZLIB_OBJECTS) build/deps/libbell.a build/deps/libmbedtls.a
 	$(PAYLOAD_CXX) $(PAYLOAD_LDFLAGS) -o $@ $^ -lpthread
 deps: | $(SDK_READY)
 	@bash tools/build-deps.sh

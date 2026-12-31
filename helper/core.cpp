@@ -41,6 +41,7 @@
 #include "service/core_protocol.hpp"
 #include "service/engine.hpp"
 #include "shell_sink.hpp"
+#include "update_task.hpp"
 
 extern "C"
 {
@@ -145,7 +146,6 @@ class AppLink
         return fd_ >= 0;
     }
 
-  private:
     void drop()
     {
         if (fd_ >= 0)
@@ -155,6 +155,7 @@ class AppLink
         out_.clear();
     }
 
+  private:
     int server_ = -1, fd_ = -1;
     std::string in_, out_;
 };
@@ -268,16 +269,39 @@ class Core
         return true;
     }
 
-    // Until asked to quit, or nobody needs it any more.
+    // After open() and the root certificates: a command may bring a download at once.
+    void start_updates()
+    {
+        if (!update_.start())
+            hui::sys::log("[CORE] no updater: its port is taken");
+    }
+
+    // Until asked to quit, or nobody needs it any more. An update under way comes first.
     void run()
     {
         std::int64_t busy_us = hui::sys::monotonic_us();
-        while (!quit_)
+        bool leaving = false; // asked to quit, but an update is still to be done
+        for (;;)
         {
+            if (quit_ || update_.replaced())
+            {
+                engine_.reset(); // the music stops now
+                if (replace_ || update_.replaced() || !update_.busy())
+                    break;
+                hui::sys::log("[CORE] quitting once the update is done");
+                app_.drop(); // Spot5 waits for this
+                quit_ = false;
+                leaving = true;
+                stage_ = "idle";
+            }
+            // A few seconds more, so Spot5 can still ask how the update ended.
+            if (leaving && !update_.busy() && !app_.connected() && hui::sys::monotonic_us() - busy_us > 5 * kSecond)
+                break;
             if (app_.accept_new())
             {
                 app_.send({{"build", SPOT5_BUILD_ID}});
                 last_state_.clear();
+                leaving = false; // Spot5 is back
                 hui::sys::log("[CORE] Spot5 connected");
             }
             bool asked = false;
@@ -314,7 +338,7 @@ class Core
             const std::int64_t now = hui::sys::monotonic_us();
             if (asked || now - published_us_ > kSecond / 10)
                 publish();
-            if (app_.connected() || (engine_ && !engine_->now_playing().paused))
+            if (app_.connected() || update_.busy() || (engine_ && !engine_->now_playing().paused))
                 busy_us = now;
             else if (now - busy_us > kIdleLimit)
             {
@@ -323,6 +347,7 @@ class Core
             }
         }
         engine_.reset();
+        update_.stop(); // a swap under way finishes first
         hui::sys::log("[CORE] end");
     }
 
@@ -335,6 +360,7 @@ class Core
         if (name == "quit")
         {
             quit_ = true;
+            replace_ = command.value("now", false); // another build's app: end, update or not
             return true;
         }
         if (name == "card")
@@ -603,7 +629,8 @@ class Core
     Covers covers_;
     service::CardWatch card_;
 
-    bool quit_ = false;
+    update::Task update_;
+    bool quit_ = false, replace_ = false;
     std::string stage_ = "idle", error_, device_name_, client_id_;
     int volume_ = 10;
     bool phone_volume_ = true;
@@ -629,6 +656,7 @@ int main()
     service::NowNote::remove(kNowNote); // of a core that crashed
     bell::setDefaultLogger();
     bell::X509Bundle::init(spot5_x509_bundle, spot5_x509_bundle_size);
+    spotify.start_updates();
     // The PlayPlay derivation resources; the payload runs outside the app's
     // sandbox so /app0 is not guaranteed. Fall back to the staging copy and
     // the standard homebrew/sandbox install paths.

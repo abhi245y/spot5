@@ -67,10 +67,11 @@ bool send_text(int fd, const std::string &text)
     return true;
 }
 
-// Asks the core on `fd` to end and waits until it has (its ports are free then).
-void quit_and_close(int fd)
+// Asks the core on `fd` to stop playing and end, and waits for it to close the link. With
+// an update under way it stays to finish that, unless `now` (another build's core).
+void quit_and_close(int fd, bool now = false)
 {
-    send_text(fd, R"({"cmd":"quit"})");
+    send_text(fd, now ? R"({"cmd":"quit","now":true})" : R"({"cmd":"quit"})");
     const std::int64_t until = hui::sys::monotonic_us() + 4 * 1000000;
     char bytes[4096];
     while (hui::sys::monotonic_us() < until)
@@ -96,7 +97,7 @@ std::unique_ptr<CoreEngine> CoreEngine::open(std::string &error)
     if (engine->fd_ >= 0)
     {
         hui::sys::log("[APP] ending another build's core (%s)", engine->build_.c_str());
-        quit_and_close(std::exchange(engine->fd_, -1));
+        quit_and_close(std::exchange(engine->fd_, -1), true);
         engine->drop();
     }
     if (!send_payload(kCore, error))
