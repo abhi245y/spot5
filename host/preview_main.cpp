@@ -893,6 +893,11 @@ int main(int argc, char **argv)
     const int out_w = out_h * 16 / 9;
     std::FILE *film = film_from.empty() ? nullptr : std::fopen((out + "/video.raw").c_str(), "wb");
     bool filming = false;
+    if (!film_from.empty() && !film)
+    {
+        std::fprintf(stderr, "cannot write %s/video.raw\n", out.c_str());
+        return 1;
+    }
     if (!target.create(out_w, out_h, 1))
         return 1;
 
@@ -928,7 +933,6 @@ int main(int argc, char **argv)
     }
     g_renderer = &renderer;
     g_fixture = assets + "/../tests/home-fixture";
-    std::remove((g_fixture + "/missing-covers.txt").c_str());
     g_home = load_home_fixture(g_fixture);
     load_rows_fixture(g_fixture);
     // Letters beyond ASCII: baked accents, Greek and Cyrillic; shaped scripts,
@@ -1032,7 +1036,11 @@ int main(int argc, char **argv)
             if (filming)
             {
                 render();
-                std::fwrite(pixels.data(), 1, pixels.size(), film);
+                if (std::fwrite(pixels.data(), 1, pixels.size(), film) != pixels.size())
+                {
+                    std::fprintf(stderr, "cannot write the film: disk full?\n");
+                    return 1;
+                }
             }
         }
         if (film)
@@ -1054,7 +1062,7 @@ int main(int argc, char **argv)
         std::printf("%s %s (draws=%zu shapes=%zu gl=0x%x)\n", ok ? "wrote" : "FAILED", path.c_str(),
                     renderer.last_draw_calls(), renderer.last_instances(), glGetError());
     }
-    if (film)
-        std::fclose(film);
+    if (film && std::fclose(film) != 0)
+        return 1;
     return 0;
 }

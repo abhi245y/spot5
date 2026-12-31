@@ -284,6 +284,16 @@ void settings_of_a_wrong_type()
         std::remove((here + "/settings.json").c_str());
         app::restore_copies(kept, here);
         assert(app::read_file(here + "/cspot-creds.json").empty() && app::read_file(here + "/settings.json") == "{}");
+        // One that cannot be put back: the copies stay, and the next start tries again.
+        app::write_file(kept + "/cspot-creds.json", "login");
+        assert(std::system(("rm -rf " + here + " && mkdir -p " + here + "/settings.json.tmp").c_str()) == 0);
+        app::restore_copies(kept, here);
+        app::write_file(here + "/settings.json", "defaults");
+        app::keep_copies(here, kept);
+        assert(app::read_file(kept + "/settings.json") == "{}" && !app::read_file(kept + "/restoring").empty());
+        assert(std::system(("rm -rf " + here + "/settings.json*").c_str()) == 0);
+        app::restore_copies(kept, here);
+        assert(app::read_file(here + "/settings.json") == "{}" && app::read_file(kept + "/restoring").empty());
     }
     const screens::Settings fresh = app::load_settings("build/tests/missing-settings.json", "PS5-LivingRoom");
     assert(fresh.device_name == "PS5-LivingRoom" && !fresh.device_name_custom);

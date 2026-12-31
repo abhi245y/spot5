@@ -111,13 +111,16 @@ for name in "$@"; do
         esac
         mbedtls=.deps/src/mbedtls-3.6.4
         zlib=.deps/native/zlib/zlib-1.3.2
-        if [[ ! -f build/tests/libupdate.a ]]; then
+        built_from="$("$cc" --version | head -1) $mbedtls $zlib"
+        if [[ ! -f build/tests/libupdate.a || $(cat build/tests/libupdate.from 2>/dev/null) != "$built_from" ]]; then
+            rm -rf build/tests/update-objects build/tests/libupdate.a
             mkdir -p build/tests/update-objects
             for source in $mbedtls/library/*.c $zlib/*.c; do
                 "$cc" -O1 -w -I$mbedtls/include -I$zlib -DHAVE_UNISTD_H -c "$source" \
                     -o "build/tests/update-objects/$(basename "$source" .c).o"
             done
             ar rcs build/tests/libupdate.a build/tests/update-objects/*.o
+            echo "$built_from" >build/tests/libupdate.from
         fi
         sources+=(src/service/update_release.cpp helper/update_verify.cpp helper/update_zip.cpp
             helper/update_install.cpp build/tests/libupdate.a)

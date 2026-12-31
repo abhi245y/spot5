@@ -345,9 +345,11 @@ bool tell_stores(const Places &places, const Journal &journal)
     for (const std::string &app : {text_of(note, "app"), std::string("PPSA99061")})
     {
         const std::string installed = places.recomp + "/installed/" + app + ".txt";
-        if (!app.empty() && app.find('/') == std::string::npos && is_file(installed) &&
-            plain_version(read_small(installed)) == journal.from)
+        if (app.empty() || app.find('/') != std::string::npos || !is_file(installed))
+            continue;
+        if (plain_version(read_small(installed)) == journal.from)
             ok = write_text(installed, tag) && ok;
+        break; // the title's own name can be another copy's
     }
     std::printf("[UPDATE] RecompStore %s of %s\n", ok ? "knows" : "could not be told", tag.c_str());
     return ok;
@@ -438,7 +440,7 @@ std::string stage(const Places &places, const Manifest &manifest, const std::fun
     if (why.empty())
     {
         std::vector<std::string> files, folders;
-        bool synced = walk(staged, "", files, folders) && sync_folder(staged);
+        bool synced = walk(staged, "", files, folders) && sync_folder(staged) && sync_folder(parent_of(places.work));
         for (const std::string &folder : folders)
             synced = sync_folder(staged + "/" + folder) && synced;
         std::string sha256;
@@ -501,7 +503,11 @@ std::string install(const Places &places)
             return kInUse;
         }
         if (!write_journal(places, "swapping", journal))
+        {
+            if (journal.state == Journal::State::staged)
+                write_mark(places, kMarkStaged); // nothing was moved: Spot5 may open
             return kNotReplaced;
+        }
         if (move_in(places) && write_journal(places, "done", journal))
         {
             finish(places, journal);
@@ -540,8 +546,11 @@ std::string recover(const Places &places)
     case Journal::State::none: // a download cut short
         drop(places);
         return {};
-    case Journal::State::done:
-        finish(places, journal); // cut before that
+    case Journal::State::done: // cut before that, or a store could not be told
+        if (installed_version(places) == journal.version)
+            finish(places, journal);
+        else // something else was installed since
+            drop(places);
         return {};
     case Journal::State::damaged:
         return {}; // kept for a person to look at

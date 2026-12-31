@@ -516,7 +516,8 @@ class Home final : public Screen
     void draw_tile(gfx::DrawList &list, const Card &card, const Rect &r, bool focused, float alpha) const
     {
         list.rounded_rect(r, 10, kWhite.with_alpha((focused ? 0.18f : 0.08f) * alpha));
-        draw_cover(list, card, card.image, {r.x, r.y, r.h, r.h}, 10, alpha);
+        if (!focused || !context_.flies(card.uri))
+            draw_cover(list, card, card.image, {r.x, r.y, r.h, r.h}, 10, alpha);
         const ui::Fonts &fonts = context_.fonts;
         const float width = r.w - r.h - 36.0f;
         ui::text(list, fonts.semibold, fonts.semibold.font->fit(card.title, 23, width), r.x + r.h + 20,

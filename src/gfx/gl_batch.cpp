@@ -247,7 +247,10 @@ void main()
             d = abs(d + 0.5 * v_params.y) - 0.5 * v_params.y;
         color = vec4(fill.rgb, fill.a * clamp(0.5 - d / px, 0.0, 1.0));
     }
-    color.a *= smoothstep(v_fade.x, v_fade.y, v_virtual.y) * (1.0 - smoothstep(v_fade.z, v_fade.w, v_virtual.y));
+    if (v_fade.x < v_fade.y) // equal edges are undefined for smoothstep
+        color.a *= smoothstep(v_fade.x, v_fade.y, v_virtual.y);
+    if (v_fade.z < v_fade.w)
+        color.a *= 1.0 - smoothstep(v_fade.z, v_fade.w, v_virtual.y);
     if (color.a <= 0.0)
         discard;
     frag_color = color;

@@ -593,8 +593,7 @@ void Controller::start_session(std::shared_ptr<cspot::LoginBlob> login, std::uin
     {
         profile_fetching_ = false;
         profile_.loading = false;
-        if (status().profile)
-            publish_profile();
+        publish_profile();
     }
     session_since_ms_ = now_ms();
     home_asked_ms_ = 0; // a new session checks Home's age at once
@@ -715,11 +714,11 @@ void Controller::adopt_profile(service::ProfileNews news)
             profile_.public_playlists = std::move(got.public_playlists);
             profile_.recent = std::move(got.recent);
         }
-        if (news.top)
-        {
+        if (!got.top_artists.empty())
             profile_.top_artists = std::move(got.top_artists);
+        if (!got.top_songs.empty())
             profile_.top_songs = std::move(got.top_songs);
-        }
+        profile_.failed = !news.view || !news.top;
         profile_.loading = false;
         profile_fetching_ = false;
     }
@@ -737,9 +736,6 @@ void Controller::publish_profile()
     auto page = std::make_shared<screens::Profile>(profile_);
     page->name = now.display_name;
     page->recent = service::library::recent_cards(now.home.get(), now.library.get(), profile_.recent);
-    page->failed = !page->loading && page->image.empty() && page->followers < 0 && page->following < 0 &&
-                   page->playlists < 0 && page->recent.empty() && page->top_artists.empty() &&
-                   page->top_songs.empty() && page->public_playlists.empty();
     std::scoped_lock guard(lock_);
     status_.profile = std::move(page);
 }

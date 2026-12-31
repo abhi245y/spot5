@@ -268,6 +268,10 @@ void Task::work()
                 set("idle");
             continue;
         }
+        if (state == "failed" && app_running(places_)) // opened again after a swap stopped half way
+            if (const auto left = read_journal(places_).state;
+                left == Journal::State::staged || left == Journal::State::swapping || left == Journal::State::restoring)
+                set("ready"); // tried again once it is closed
         if (state != "ready" || app_running(places_) || store_running(places_))
             continue;
         sleep(3); // let the console finish with the app's files
@@ -300,6 +304,8 @@ void Task::download(const Order &order)
     const Journal::State journal = read_journal(places_).state;
     if (journal == Journal::State::swapping || journal == Journal::State::restoring)
         return set("ready"); // that one is finished first
+    if (journal == Journal::State::done)
+        recover(places_); // the stores' notes, while the version they name is still there
     if (journal == Journal::State::damaged)
         remove_tree(places_.work); // a whole release replaces whatever was left
     if (!app_running(places_))

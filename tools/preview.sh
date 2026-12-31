@@ -58,6 +58,8 @@ grep -E 'src/screens.*warning|host/.*warning' -A4 "$build/build.log" | head -40 
 
 output=${1:-"$root/build/preview"}
 mkdir -p "$output"
+missing="$root/tests/home-fixture/missing-covers.txt"
+rm -f "$missing" # every shard adds to it
 run_preview() {
     local i shards=${PREVIEW_SHARDS:-4} pids=()
     for ((i = 0; i < shards; i++)); do
@@ -73,7 +75,6 @@ if [[ -n ${PREVIEW_VIDEO:-} ]]; then # one film of every frame in place of pictu
 fi
 run_preview
 # Home covers the fixture lacks: fetch them (public CDN), then render again.
-missing="$root/tests/home-fixture/missing-covers.txt"
 if [[ -s $missing ]]; then
     echo "fetching $(wc -l < "$missing") Home covers for the preview..."
     while read -r url file; do

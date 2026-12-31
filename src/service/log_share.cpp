@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <ctime>
+#include <functional>
 
 // From src/platform/entropy_ps5.c: the kernel's random numbers.
 extern "C" int mbedtls_hardware_poll(void *data, unsigned char *output, std::size_t len, std::size_t *olen);
@@ -65,12 +66,15 @@ small{display:block;margin-top:1.5rem;color:#84938b}</style><main><h1>Spot5 logs
            "no login details. Attach it to your GitHub issue.</small></main></html>";
 }
 
-bool send_all(int fd, std::string_view data)
+// `go_on` false: the link was closed meanwhile.
+bool send_all(int fd, std::string_view data, const std::function<bool()> &go_on)
 {
     const std::int64_t until = now_ms() + 60000;
     while (!data.empty())
     {
-        const ssize_t sent = send(fd, data.data(), data.size(), MSG_NOSIGNAL);
+        if (!go_on())
+            return false;
+        const ssize_t sent = send(fd, data.data(), std::min<std::size_t>(data.size(), 64u << 10), MSG_NOSIGNAL);
         if (sent <= 0 || now_ms() > until)
             return false;
         data.remove_prefix(static_cast<std::size_t>(sent));
@@ -78,13 +82,14 @@ bool send_all(int fd, std::string_view data)
     return true;
 }
 
-bool answer(int fd, const char *status, const std::string &extra, std::string_view body, bool head_only)
+bool answer(int fd, const char *status, const std::string &extra, std::string_view body, bool head_only,
+            const std::function<bool()> &go_on)
 {
     const std::string head = std::string("HTTP/1.1 ") + status + "\r\n" + extra + "Content-Length: " +
                              std::to_string(body.size()) +
                              "\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n"
                              "Referrer-Policy: no-referrer\r\nConnection: close\r\n\r\n";
-    return send_all(fd, head) && (head_only || send_all(fd, body));
+    return send_all(fd, head, go_on) && (head_only || send_all(fd, body, go_on));
 }
 
 // "GET /x HTTP/1.1" as "/x"; "" when it did not arrive whole.
@@ -255,6 +260,7 @@ void Share::serve(int server, const Report &report, const std::string &code, int
     const std::string home = "/" + code, file = home + "/" + report.name + ".zip";
     std::vector<int> open; // phones also open connections they do not use yet
     int wrong = 0;
+    const auto go_on = [this, turn] { return turn == turn_; }; // a download that began in time may end
     while (turn == turn_ && now_ms() < until && wrong < kWrongLimit)
     {
         std::vector<pollfd> wait = {{server, POLLIN, 0}};
@@ -272,13 +278,14 @@ void Share::serve(int server, const Report &report, const std::string &code, int
             if (turn != turn_ || now_ms() >= until) // ended while it was asking
                 path.clear();
             if (path == home || path == home + "/")
-                answer(fd, "200 OK", "Content-Type: text/html; charset=utf-8\r\n", page(report, code), head_only);
+                answer(fd, "200 OK", "Content-Type: text/html; charset=utf-8\r\n", page(report, code), head_only,
+                       go_on);
             else if (path == file)
             {
                 if (answer(fd, "200 OK",
                            "Content-Type: application/zip\r\nContent-Disposition: attachment; filename=\"" + report.name +
                                ".zip\"\r\n",
-                           report.zip, head_only) &&
+                           report.zip, head_only, go_on) &&
                     !head_only)
                 {
                     std::scoped_lock guard(lock_);
@@ -292,7 +299,7 @@ void Share::serve(int server, const Report &report, const std::string &code, int
                 if (path.find("icon") == std::string::npos)
                     ++wrong;
                 answer(fd, "404 Not Found", "Content-Type: text/plain; charset=utf-8\r\n",
-                       "Not found. Check the address on your TV.", head_only);
+                       "Not found. Check the address on your TV.", head_only, go_on);
             }
             close(fd);
             open.erase(std::find(open.begin(), open.end(), fd));
