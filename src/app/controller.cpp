@@ -37,10 +37,10 @@ constexpr std::int64_t kArtworkWaitMs = 45000;
 constexpr std::uint32_t kPairingHoldMs = 15000;
 // So often may the core end by itself before the app plays without it.
 constexpr int kMaxCoreFailures = 3;
-// Spotify does not say when it starts to limit an account. A guess, for the "[WEB] last 10 min" lines
-// of real logs to correct: a page is 1 to 6 requests.
-constexpr int kManyRequests = 80;
-constexpr std::int64_t kSlowAgainMs = 10 * 60 * 1000;
+// Spotify limits how many songs an account may start, not how many pages it opens, and does not say
+// where the limit is. A guess, for real logs to correct: this many new songs in 10 minutes is skipping.
+constexpr std::size_t kManySongs = 8;
+constexpr std::int64_t kSlowMs = 10 * 60 * 1000;
 
 std::int64_t now_ms()
 {
@@ -738,11 +738,6 @@ void Controller::step_browser()
 
     if (std::string notice = browser.take_notice(); !notice.empty())
         set_notice(notice);
-    if (service::Browser::requests_lately() >= kManyRequests && now_ms() - slow_told_ms_ > kSlowAgainMs)
-    {
-        slow_told_ms_ = now_ms();
-        set_notice("Take it slow for a few minutes. Opening many pages at once can make Spotify pause your music.");
-    }
     for (service::ProfileNews &news : browser.take_profile())
         adopt_profile(std::move(news));
     if (auto library = browser.take_library())
@@ -1418,6 +1413,18 @@ void Controller::set_step(screens::Step step)
 void Controller::publish_now_playing()
 {
     NowPlaying now = session_->engine().now_playing();
+    if (!now.title.empty() && now.track_id != counted_song_)
+    {
+        counted_song_ = now.track_id;
+        song_times_.push_back(now_ms());
+        while (now_ms() - song_times_.front() > kSlowMs)
+            song_times_.pop_front();
+        if (song_times_.size() >= kManySongs)
+        {
+            song_times_.clear(); // said once, then counted anew
+            set_notice("Take it slow for a few minutes. Skipping through many songs can make Spotify pause your music.");
+        }
+    }
     std::scoped_lock guard(lock_);
     const NowPlaying &was = status_.now_playing;
     if (!now.title.empty() && (now.track_id != was.track_id || now.paused != was.paused))
