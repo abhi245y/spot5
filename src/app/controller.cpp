@@ -208,6 +208,8 @@ void Controller::handle_commands()
             session_.reset(); // first: a fetch that still runs would save them again
             std::remove(paths::kHome.c_str()); // that account's Home and Library
             std::remove(paths::kLibrary.c_str());
+            if (const std::string user = status().username; !user.empty())
+                service::PageStore::erase(paths::kPages, user); // and its pages
             set_recent_searches({});
             search_query_.clear();
             page_ = {};
@@ -263,6 +265,8 @@ void Controller::handle_commands()
             library_asked_ms_ = 0; // fetched again with its art
             if (session_)
                 session_->browser().forget_library();
+            else if (const std::string user = status().username; !user.empty())
+                service::PageStore::erase(paths::kPages, user);
             {
                 std::scoped_lock guard(lock_);
                 std::erase_if(requests_, [](const screens::Request &request) { return request.kind == screens::Request::Kind::remember_search; });
@@ -796,7 +800,9 @@ void Controller::step_browser()
         if (artist->card.uri == artist_uri_)
         {
             std::scoped_lock guard(lock_);
-            // A second answer changes nothing, unless it is a page after a failure (opened again).
+            // A second answer is newer than a stored page, or a page after a failure (opened
+            // again). A failure never takes a page away.
+            const bool newer = status_.artist && artist->error.empty();
             const bool waiting = status_.artist && (status_.artist->loading ||
                                                     (!status_.artist->error.empty() && artist->error.empty()));
             if (waiting && !artist->error.empty())
@@ -805,7 +811,7 @@ void Controller::step_browser()
                 named->card = status_.artist->card; // the page says so, under the name it had
                 artist = std::move(named);
             }
-            if (waiting)
+            if (waiting || newer)
                 status_.artist = std::move(artist);
         }
     }
@@ -826,9 +832,10 @@ void Controller::step_browser()
     // A page's track list, then details as they arrive.
     if (std::optional<service::Resolved> opened = browser.take_opened())
     {
-        // Else: another page's, or a second answer. Tracks after a failure count (opened again).
+        // Else: another page's. A second answer counts when its tracks differ: Spotify's after an
+        // old stored list, or tracks after a failure (opened again).
         if (opened->context_uri == page_.card.uri &&
-            (page_.loading || (!page_.error.empty() && !opened->tracks.empty())))
+            (page_.loading || (!opened->tracks.empty() && opened->tracks != page_uris_)))
         {
             // A song radio's page becomes Spotify's radio playlist (keeping
             // the song's cover and name until the playlist has its own).

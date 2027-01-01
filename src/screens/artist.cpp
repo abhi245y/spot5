@@ -88,6 +88,12 @@ class ArtistScreen final : public Screen
             for (ui::Scroller &shelf : shelves_)
                 shelf.position.snap(0.0f);
         }
+        // A newer page of the same artist can be shorter than the stored one.
+        if (!page->loading)
+            for (int z = 1; z < 4; ++z)
+                index_[z] = std::max(0, std::min(index_[z], zone_size(*page, static_cast<Zone>(z)) - 1));
+        if (!page->loading && zone_size(*page, zone_) == 0)
+            zone_ = Zone::actions;
         const bool failed = !page->error.empty(); // only its name to show then
         if (failed)
         {

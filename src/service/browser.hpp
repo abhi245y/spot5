@@ -8,7 +8,8 @@
 //
 // Calls are kept few on purpose: bursts of requests got a research account
 // temporarily blocked (SPOTIFY_MOBILE_RESEARCH.md §11.4). Home is cached in
-// home.json, and metadata is only fetched for URIs not seen in the last day.
+// home.json, metadata is only fetched for URIs not seen in the last day, and
+// pages fetched before come from the PS5 (service/page_store).
 
 #pragma once
 
@@ -27,6 +28,7 @@
 #include "screens/model.hpp"
 #include "service/home.hpp"
 #include "service/lyrics.hpp"
+#include "service/page_store.hpp"
 
 namespace cspot
 {
@@ -93,7 +95,7 @@ class Browser
   public:
     // Loads the cached Home (if any) at once; nothing is fetched until asked.
     // `timezone` (IANA, e.g. "Asia/Kolkata") shapes Home's time-of-day shelves.
-    // Without `saved`, nothing of Home and the library is read: for the core's menu.
+    // Without `saved`, nothing of Home, the library and the pages is read: for the core's menu.
     Browser(std::shared_ptr<cspot::Context> ctx, std::string timezone, bool saved = true);
     // A new zone for the next Home fetch (Control Room > Device > Time zone).
     void set_timezone(std::string timezone);
@@ -142,7 +144,7 @@ class Browser
     void refresh_profile(const std::string &username);
     // ... and the rest of the user's page: two requests. The caller decides how often.
     void profile_page(const std::string &username);
-    // Clear cache: forget the library kept here, so the next check fetches it.
+    // Clear cache: forget the library and the pages kept here, so they are fetched again.
     void forget_library();
 
     // The newest page, once (after construction from the cache, and after
@@ -172,7 +174,7 @@ class Browser
     struct Job
     {
         enum class Kind { refresh, resolve, open, describe, library, artist, lyrics, canvas, search, profile,
-                          profile_page, liked, places, save, colors } kind = Kind::refresh;
+                          profile_page, liked, places, save, colors, forget_pages } kind = Kind::refresh;
         bool forget = false;                // refresh
         screens::PlayRequest play;          // resolve
         std::string uri;                    // open (a track's URI for radio), artist, canvas, liked, places, save, colors (a picture); search: the words
@@ -192,14 +194,23 @@ class Browser
     static bool aside(const Job &job)
     {
         return job.kind == Job::Kind::search || job.kind == Job::Kind::profile || job.kind == Job::Kind::profile_page ||
-               job.kind == Job::Kind::liked || job.kind == Job::Kind::places || job.kind == Job::Kind::save || job.kind == Job::Kind::colors;
+               job.kind == Job::Kind::liked || job.kind == Job::Kind::places || job.kind == Job::Kind::save || job.kind == Job::Kind::colors ||
+               job.kind == Job::Kind::forget_pages;
     }
     static bool waited_for(const Job &job)
     {
         return job.kind != Job::Kind::refresh && job.kind != Job::Kind::library && job.kind != Job::Kind::profile;
     }
     void fetch_home();
-    Resolved fetch_tracks(const screens::PlayRequest &request);
+    // `keep`: the list goes into the page store (not a song radio's).
+    Resolved fetch_tracks(const screens::PlayRequest &request, bool keep);
+    // A page's list and a card to play: from the store when it can be.
+    void open_list(const std::string &uri);
+    Resolved resolve_list(const screens::PlayRequest &request);
+    // The signed-in user's store; null without `saved`.
+    PageStore *store();
+    // Between jobs: rows are written and requests reported.
+    void housekeeping();
     Resolved fetch_radio(const std::string &track_uri);
     // One pathfinder operation by name, with its id from web-player-ids.json
     // when one was saved, else `built_in`. A 401 (a retired id) starts
@@ -236,6 +247,9 @@ class Browser
     std::string country_, catalogue_; // under lock_ (set_market, likewise)
     home::MetadataHeader metadata_header();
     std::shared_ptr<cspot::AccessKeyFetcher> keys_; // worker thread only
+    bool keeps_ = false;               // `saved`: pages are kept on the PS5
+    std::unique_ptr<PageStore> store_; // worker thread only
+    std::string store_user_;           // ... and whose it is
 
     // Worker thread only.
     std::vector<home::Section> sections_;

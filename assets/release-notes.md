@@ -13,6 +13,7 @@
 - Find Ko-fi and GitHub codes in Settings > About.
 
 ## Better
+- Pages you opened before show at once, and Spot5 asks Spotify less often.
 - The start screen shows what Spot5 is loading.
 - Select any setting to see what it does.
 - Spot5 uses your Spotify name and your PS5's name.
