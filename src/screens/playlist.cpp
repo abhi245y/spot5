@@ -152,6 +152,8 @@ class Playlist final : public Screen
                 request.play.shuffle = action_ == 1;
             else
                 request.play.index = row_;
+            if (zone_ == Zone::list && row_ < rows)
+                request.uris = {page->tracks[static_cast<std::size_t>(row_)].uri}; // a newer list may come first
             if (zone_ == Zone::actions || row_ < rows)
             {
                 context_.requests.push_back(request);

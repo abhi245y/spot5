@@ -53,6 +53,7 @@ struct Resolved
     std::vector<std::string> tracks; // all of them, in play order (shuffled if asked)
     bool shuffle = false;
     std::string error; // for the user; set when tracks is empty
+    bool emptied = false; // Spotify answered, and the list has no songs
     std::optional<screens::Card> card; // a page whose card comes with it (song radio)
 };
 

@@ -57,6 +57,8 @@ class PageStore
     void tick();
     // clear() without an open store: a log-out.
     static void erase(const std::string &root, const std::string &username);
+    // drop(Kind::tracks, key) without an open store.
+    static void forget_list(const std::string &root, const std::string &username, const std::string &key);
 
   private:
     struct Row
@@ -69,6 +71,7 @@ class PageStore
     void load_rows();
     void write_rows();
     void trim(); // the size limit
+    void trim_rows();
 
     std::string dir_;
     Clock clock_;

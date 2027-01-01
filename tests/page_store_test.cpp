@@ -239,6 +239,17 @@ int main()
         store.clear();
     }
 
+    { // a list forgotten without an open store: only that one, of that user
+        PageStore store(kRoot, "me", clock_now);
+        store.put(Kind::tracks, "spotify:playlist:one", pages::encode(std::vector<std::string>{"spotify:track:1"}));
+        store.put(Kind::tracks, "spotify:playlist:two", pages::encode(std::vector<std::string>{"spotify:track:2"}));
+        PageStore::forget_list(kRoot, "other", "spotify:playlist:one");
+        assert(store.get(Kind::tracks, "spotify:playlist:one"));
+        PageStore::forget_list(kRoot, "me", "spotify:playlist:one");
+        assert(!store.get(Kind::tracks, "spotify:playlist:one") && store.get(Kind::tracks, "spotify:playlist:two"));
+        store.clear();
+    }
+
     { // at most 20000 rows
         PageStore store(kRoot, "alice", clock_now);
         const json small = pages::encode(row);

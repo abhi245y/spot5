@@ -1047,6 +1047,7 @@ void Browser::fetch_lyrics(const service::lyrics::Song &song)
         lyrics_ = std::move(lyrics);
     };
     std::string stored; // what shows from the PS5, as JSON text
+    bool stored_synced = false;
     if (PageStore *kept = store())
         if (const auto entry = kept->get(PageStore::Kind::lyrics, song.uri))
         {
@@ -1055,6 +1056,7 @@ void Browser::fetch_lyrics(const service::lyrics::Song &song)
             if (pages::decode(entry->body, *lyrics))
             {
                 stored = entry->body.dump();
+                stored_synced = lyrics->synced;
                 from_store("lyrics", entry->age_ms);
                 publish(std::move(lyrics));
                 if (entry->fresh)
@@ -1112,7 +1114,7 @@ void Browser::fetch_lyrics(const service::lyrics::Song &song)
         found->failed = false;
     hui::sys::log("[HOME] lyrics: %zu lines%s%s%s", found->lines.size(), found->synced ? ", timed" : "",
                   found->source.empty() ? "" : ", from ", found->source.c_str());
-    if (!stored.empty() && found->lines.empty())
+    if (!stored.empty() && (found->lines.empty() || (stored_synced && !found->synced)))
         return; // the stored words stay
     if (!found->lines.empty())
         if (PageStore *kept = store())
@@ -1236,8 +1238,8 @@ void Browser::send_save(const Job &job)
         graphql("applyCurations", library::kApplyCurations, library::save_variables(job.uri, job.place, job.on));
     if (reply.status != 200 || !library::parse_save(reply.body))
         saved.error = reply.status == 401 ? outdated("save songs") : kNotSaved;
-    else if (PageStore *kept = store())
-        kept->drop(PageStore::Kind::tracks, job.place); // that list has changed
+    else // that list has changed. Without opening the store: the core has none
+        PageStore::forget_list(app::paths::kPages, ctx_->config.username, job.place);
     hui::sys::log("[HOME] save %s: HTTP %d%s", job.on ? "on" : "off", reply.status, saved.error.empty() ? "" : ", refused");
     std::scoped_lock guard(lock_);
     saved_.push_back(std::move(saved));
@@ -1432,8 +1434,11 @@ void Browser::open_list(const std::string &uri)
             fresh = found->fresh;
             from_store(list_word(context), found->age_ms);
             // The rows that need no asking come with the list (old ones when the page asks).
+            // Only the first: the page asks for the others as it is scrolled.
             for (const std::string &track : stored.tracks)
             {
+                if (rows.size() == 100)
+                    break;
                 screens::TrackRow row;
                 if (const auto known = kept->get(PageStore::Kind::row, track);
                     known && known->fresh && pages::decode(known->body, row))
@@ -1454,7 +1459,9 @@ void Browser::open_list(const std::string &uri)
     try
     {
         Resolved asked = fetch_tracks({uri, false}, true);
-        if (!have || (!asked.tracks.empty() && asked.tracks != stored.tracks))
+        if (have && asked.emptied)
+            asked.error = "This list is empty now.";
+        if (!have || asked.emptied || (!asked.tracks.empty() && asked.tracks != stored.tracks))
             publish(std::move(asked));
     }
     catch (const std::exception &e)
@@ -1485,7 +1492,7 @@ Resolved Browser::resolve_list(const screens::PlayRequest &request)
         try
         {
             Resolved asked = fetch_tracks(request, true);
-            if (!asked.tracks.empty() || stored.tracks.empty())
+            if (!asked.tracks.empty() || asked.emptied || stored.tracks.empty())
                 return asked;
         }
         catch (const std::exception &e)
@@ -1509,7 +1516,8 @@ Resolved Browser::fetch_tracks(const screens::PlayRequest &request, bool keep)
     // Artists and similar resolve to their top tracks / radio on the server.
     const Reply reply = call(*keys_, "context-resolve/v1/" + resolved.context_uri, nullptr);
     const auto json = parse_reply(reply.body);
-    if (reply.status == 200 && json.is_object() && json.contains("pages"))
+    const bool answered = reply.status == 200 && json.is_object() && json.contains("pages");
+    if (answered)
     {
         for (const auto &page : json["pages"])
             for (const auto &track : page.value("tracks", nlohmann::json::array()))
@@ -1519,12 +1527,18 @@ Resolved Browser::fetch_tracks(const screens::PlayRequest &request, bool keep)
                     resolved.tracks.push_back(uri);
             }
     }
-    if (PageStore *kept = keep && !resolved.tracks.empty() ? store() : nullptr)
-        kept->put(PageStore::Kind::tracks, list_key(resolved.context_uri), pages::encode(resolved.tracks));
+    resolved.emptied = answered && resolved.tracks.empty();
+    if (PageStore *kept = keep ? store() : nullptr)
+    {
+        if (!resolved.tracks.empty())
+            kept->put(PageStore::Kind::tracks, list_key(resolved.context_uri), pages::encode(resolved.tracks));
+        else if (resolved.emptied)
+            kept->drop(PageStore::Kind::tracks, list_key(resolved.context_uri));
+    }
     if (resolved.shuffle)
         shuffle(resolved.tracks);
     if (resolved.tracks.empty())
-        resolved.error = reply.status == 200 ? "This can't be played here yet"
+        resolved.error = answered ? "This can't be played here yet"
                                              : "Couldn't load it. Try again in a moment.";
     hui::sys::log("[HOME] resolved %s: %zu tracks%s", resolved.context_uri.c_str(),
                   resolved.tracks.size(), resolved.shuffle ? " (shuffled)" : "");

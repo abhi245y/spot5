@@ -835,7 +835,7 @@ void Controller::step_browser()
         // Else: another page's. A second answer counts when its tracks differ: Spotify's after an
         // old stored list, or tracks after a failure (opened again).
         if (opened->context_uri == page_.card.uri &&
-            (page_.loading || (!opened->tracks.empty() && opened->tracks != page_uris_)))
+            (page_.loading || ((opened->emptied || !opened->tracks.empty()) && opened->tracks != page_uris_)))
         {
             // A song radio's page becomes Spotify's radio playlist (keeping
             // the song's cover and name until the playlist has its own).
@@ -979,6 +979,10 @@ void Controller::handle_request(const screens::Request &request)
             resolved.tracks = page_uris_;
             resolved.shuffle = request.play.shuffle;
             std::size_t start = static_cast<std::size_t>(std::max(0, request.play.index));
+            // A newer list came between the press and now: still the song that was pressed.
+            if (!request.uris.empty() && (start >= page_uris_.size() || page_uris_[start] != request.uris[0]))
+                if (const auto at = std::find(page_uris_.begin(), page_uris_.end(), request.uris[0]); at != page_uris_.end())
+                    start = static_cast<std::size_t>(at - page_uris_.begin());
             if (resolved.shuffle)
             {
                 std::minstd_rand random(static_cast<std::uint32_t>(now_ms()));

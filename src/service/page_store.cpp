@@ -43,6 +43,7 @@ constexpr Rule kRules[] = {
 constexpr std::size_t kMaxRows = 20000;
 constexpr std::size_t kMaxFiles = 2000;
 constexpr std::uint64_t kMaxBytes = 64 << 20;
+constexpr off_t kMaxFile = 24 << 20; // rows.json with kMaxRows is about 10 MB
 constexpr int kTrimEvery = 50; // writes
 constexpr std::int64_t kRowsEveryMs = 30 * 1000;
 constexpr const char *kRowsFile = "rows.json";
@@ -63,8 +64,17 @@ std::string hash_name(const std::string &text)
     return name;
 }
 
+std::string file_name(PageStore::Kind kind, const std::string &key)
+{
+    return hash_name(std::string(rule_of(kind).name) + " " + key) + ".json";
+}
+
+// Nothing when it is larger than this app ever writes.
 std::string read(const std::string &path)
 {
+    struct stat info{};
+    if (stat(path.c_str(), &info) != 0 || info.st_size > kMaxFile)
+        return {};
     std::ifstream file(path, std::ios::binary);
     std::ostringstream text;
     text << file.rdbuf();
@@ -127,7 +137,7 @@ PageStore::~PageStore()
 
 std::string PageStore::file_of(Kind kind, const std::string &key) const
 {
-    return dir_ + "/" + hash_name(std::string(rule_of(kind).name) + " " + key) + ".json";
+    return dir_ + "/" + file_name(kind, key);
 }
 
 std::optional<PageStore::Found> PageStore::get(Kind kind, const std::string &key)
@@ -191,9 +201,7 @@ void PageStore::put(Kind kind, const std::string &key, const json &body)
             rows_[key] = {now, now, dump(body)};
             rows_changed_ = true;
             if (rows_.size() > kMaxRows)
-                rows_.erase(std::min_element(rows_.begin(), rows_.end(), [](const auto &a, const auto &b) {
-                    return a.second.used < b.second.used;
-                }));
+                trim_rows();
             return;
         }
         const json doc = {{"v", 1}, {"kind", rule_of(kind).name}, {"key", key}, {"fetched", now}, {"body", body}};
@@ -223,6 +231,11 @@ void PageStore::clear()
 void PageStore::erase(const std::string &root, const std::string &username)
 {
     empty_folder(root + "/" + hash_name(username));
+}
+
+void PageStore::forget_list(const std::string &root, const std::string &username, const std::string &key)
+{
+    std::remove((root + "/" + hash_name(username) + "/" + file_name(Kind::tracks, key)).c_str());
 }
 
 // To a temporary file first, so a cut leaves the old one.
@@ -275,6 +288,19 @@ void PageStore::tick()
     const std::int64_t now = clock_();
     if (rows_changed_ && (now < rows_written_ms_ || now - rows_written_ms_ >= kRowsEveryMs))
         write_rows();
+}
+
+// The tenth that was not used for the longest goes: looking for it takes a walk through all.
+void PageStore::trim_rows()
+{
+    std::vector<std::pair<std::int64_t, std::string>> used;
+    used.reserve(rows_.size());
+    for (const auto &[uri, row] : rows_)
+        used.emplace_back(row.used, uri);
+    const auto end = used.begin() + kMaxRows / 10;
+    std::nth_element(used.begin(), end, used.end());
+    for (auto at = used.begin(); at != end; ++at)
+        rows_.erase(at->second);
 }
 
 // Page files over the limit go, the longest unused first. Half-written ones too.
