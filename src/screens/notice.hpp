@@ -14,7 +14,7 @@ struct Notice
 {
     // What is said for as long as NowPlaying::held, whenever nothing else is.
     static constexpr const char *kHeldText =
-        "Spotify is limiting requests. Playback will resume automatically.";
+        "Spotify is limiting requests. Playback will resume in a few minutes.";
 
     std::string text;
     float age = 100.0f;
