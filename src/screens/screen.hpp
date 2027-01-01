@@ -84,6 +84,7 @@ struct Context
     const ui::Fonts &fonts;
     Settings &settings;            // live: Control Room edits it
     bool settings_changed = false; // set by a screen; the app saves and applies, then clears
+    bool settings_noted = false; // only something the app remembers: written, nothing to apply
     // Covers by URL: returns what is loaded and asks for the rest. Cheap to
     // call every frame for every visible card.
     std::function<Art(const std::string &url)> art;

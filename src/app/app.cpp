@@ -19,6 +19,7 @@
 #include <string>
 #include <vector>
 #include <type_traits>
+#include <utility>
 
 #include "BellLogger.h"
 #include "nlohmann/json.hpp"
@@ -799,7 +800,7 @@ void App::run()
                 save_at = now + 750000;
             }
         }
-        if ((save_at != 0 && now >= save_at) || settings.minutes >= minutes_kept + 5)
+        if (std::exchange(context.settings_noted, false) || (save_at != 0 && now >= save_at) || settings.minutes >= minutes_kept + 5)
         {
             save_at = 0;
             minutes_kept = settings.minutes;

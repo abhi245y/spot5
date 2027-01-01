@@ -260,7 +260,7 @@ void Shell::update(const Model &model, const InputFrame &input, float dt, ui::Fe
     if (context_.news == NewsView::pages && context_.settings.news_seen != kNews)
     {
         context_.settings.news_seen = kNews; // seen once it is up: quitting from it counts too
-        context_.settings_changed = true;
+        context_.settings_noted = true;
     }
     const Id next = wanted(model);
     if (next != current_)
@@ -483,7 +483,7 @@ void Shell::consider_notes(const Model &model, const InputFrame &input, float dt
     if (star_.update(input, dt, context_.settings.reduced_motion, feedback))
     {
         context_.settings.star_asked = true;
-        context_.settings_changed = true;
+        context_.settings_noted = true;
     }
     if (note_.up() || star_.is_open() || menu_open_ || song_menu_.is_open() || transition_.running || !is_tab(current_) ||
         model.connection != Connection::ready || still_ < 1.0f || (current_ == Id::search && search_typing(*search_)))
@@ -508,7 +508,7 @@ void Shell::consider_notes(const Model &model, const InputFrame &input, float dt
         note_.show("Spot5 " + update.version + (ready ? " is ready" : " is out"),
                    ready ? "Install it from Settings." : "See what's new in Settings.", "Open", 14.0f);
         settings.update_skipped = news;
-        context_.settings_changed = true;
+        context_.settings_noted = true;
         feedback.play(audio::Cue::modal_open);
     }
     else if (!settings.star_asked && settings.minutes >= kStarMinutes && model.has_track && !model.paused && still_ >= kStarStill)
