@@ -114,7 +114,9 @@ void pause(std::chrono::milliseconds time) { std::this_thread::sleep_for(time); 
 
 #define reach(...) assert(comesTrue([&] { return __VA_ARGS__; }))
 bool comesTrue(const std::function<bool()>& done, int ms = 8000) {
-  for (int i = 0; i < ms / 10 && !done(); ++i) {
+  // The first yes counts: asked again, it may be over already.
+  for (int i = 0; i < ms / 10; ++i) {
+    if (done()) return true;
     pause(10ms);
   }
   return done();
@@ -377,7 +379,9 @@ struct Console : App {
 // seek is kept, and the next song is held behind music that is still heard.
 void recover() {
   Rig rig(300, 60000);
-  gAnswerMs = 700;
+  // With the wait not a multiple of 500: the player looks that often, and could
+  // miss every wait.
+  gAnswerMs = 600;
   rig.start();
   reach(rig.notices == 1);
   rig.player->seekMs(5000);
