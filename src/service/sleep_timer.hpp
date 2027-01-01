@@ -49,8 +49,10 @@ class SleepTimer
         float gain = 1.0f;
         bool pause = false;
     };
-    Step step(std::int64_t now_us, const std::string &track, std::uint32_t position_ms, std::uint32_t duration_ms)
+    Step step(std::int64_t now_us, const std::string &track, std::uint32_t position_ms, std::uint32_t duration_ms, bool held = false)
     {
+        if (held && now_us < leave_until_us_) // Spotify limits the requests: the picked song takes minutes
+            leave_until_us_ = now_us + 15000000;
         std::int64_t left = kFadeMs;
         bool done = false;
         const bool back = track == seen_ && position_ms < seen_ms_; // it began again

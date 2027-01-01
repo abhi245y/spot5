@@ -39,6 +39,7 @@
 #include "card_menu.hpp"
 #include "nlohmann/json.hpp"
 #include "platform/ps5/system.hpp"
+#include "screens/notice.hpp"
 #include "service/card_state.hpp"
 #include "service/core_protocol.hpp"
 #include "service/engine.hpp"
@@ -533,7 +534,7 @@ class Core
         const NowPlaying now = engine_->now_playing();
         if (std::exchange(seeks_, now.seeks) != now.seeks) // from the phone too
             sleep_.sought(hui::sys::monotonic_us());
-        const auto step = sleep_.step(hui::sys::monotonic_us(), now.track_id, now.position_ms, now.duration_ms);
+        const auto step = sleep_.step(hui::sys::monotonic_us(), now.track_id, now.position_ms, now.duration_ms, now.held);
         if (step.pause)
         {
             hui::sys::log("[CORE] sleep timer: paused");
@@ -751,7 +752,7 @@ class Core
         card.position_ms = now.position_ms;
         card.paused = now.paused;
         card.still = now.silent && !now.paused;
-        card.failure = failure_.card();
+        card.failure = now.held ? screens::Notice::kHeldText : failure_.card();
         card.volume = volume_;
         card.device = device_name_;
         if (engine_)
