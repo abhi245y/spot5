@@ -311,12 +311,16 @@
 
   function newList(of) { return { of: of, total: null, rows: {}, stale: true, busy: false, tries: 0, home: false }; }
   function openPage(name, song, title) {
+    var old = page;
     page = { name: name, song: song || "", title: title || "", state: "ready", error: "", radio: null, places: [] };
     if (name !== "next" || !spots.next) spots[name] = { row: 0, y: 0 };
     stopAsked = 0;
     version++;
     inside(); // the songs may have gone on meanwhile
-    moving(0.35);
+    moving(old.view ? 0 : 0.35);
+    if (motion() && old.view) page.under = old; // it stays until the words of the new one are drawn
+    old.under = null;
+    for (var id in refs) if (/^row/.test(id)) refs[id] = null; // but takes no focus any more
     if (name === "next") load(name);
   }
   function say(text, bad) { note = { text: text, bad: !!bad, until: Date.now() + 3500 }; }
@@ -590,12 +594,15 @@
 
   // Every focusable thing. The PS5 draws its own focus ring around it.
   function tap(id, label, style, extra) {
-    var kids = Array.prototype.slice.call(arguments, 4);
+    var kids = Array.prototype.slice.call(arguments, 4), mine = null;
     return h.apply(null, [RN.View, mix({
       key: id,
       name: "spot5-" + id,
       testID: "spot5-" + id,
-      ref: function (node) { refs[id] = node; },
+      ref: function (node) { // the page that goes has a row of the same name: it must not take the new one's place
+        if (node) refs[id] = mine = node;
+        else if (refs[id] === mine) refs[id] = null;
+      },
       focusable: true,
       accessibilityLabel: label,
       onFocus: function () { focused = id; emit(); },
@@ -793,12 +800,13 @@
     spot.y = y;
     place(true, runs);
   }
+  function GLIDE(t) { return 1 - Math.pow(1 - t, 1.5); }
   function place(slide, runs) {
     if (!motion()) return;
     var y = spots[page.name].y, scroll = moving().scroll;
-    // Held: longer than until the next step and at one speed. The list never stands still between two
-    // steps, and steps that come unevenly do not show.
-    if (slide) RN.Animated.timing(scroll, { toValue: -y, duration: runs ? 120 : 180, easing: runs ? function (t) { return t; } : EASE, useNativeDriver: true }).start();
+    // Held: longer than until the next step (50 ms) and at nearly one speed. The list never stands still
+    // between two steps, and runs out softly after the last.
+    if (slide) RN.Animated.timing(scroll, { toValue: -y, duration: runs ? 150 : 180, easing: runs ? GLIDE : EASE, useNativeDriver: true }).start();
     else { scroll.stopAnimation && scroll.stopAnimation(); scroll.setValue(-y); }
   }
   // Each page has its own movement and its own views: it takes the last one's place in one go, with no
@@ -806,7 +814,7 @@
   function moving(from) {
     if (motion() && !page.scroll) {
       page.scroll = new RN.Animated.Value(-spots[page.name].y);
-      page.enter = new RN.Animated.Value(from || 1);
+      page.enter = new RN.Animated.Value(from === undefined ? 1 : from); // 0 to 1 it comes, 1 to 2 it goes
       page.run = ++runs;
     }
     return page;
@@ -827,7 +835,7 @@
   function step(way) {
     return consume(function (e) {
       held = isRepeat(e) ? held + 1 : 0;
-      var i = Math.max(0, Math.min(count() - 1, spots[page.name].row + way * (held > 20 ? 2 : 1)));
+      var i = Math.max(0, Math.min(count() - 1, spots[page.name].row + way * (held > 60 ? 2 : 1)));
       if (i === spots[page.name].row) return;
       show(i, held > 0);
       wanted = "row" + i;
@@ -857,7 +865,10 @@
     return [V({ width: 52, height: 52, borderRadius: 6, backgroundColor: TILE }),
       V({ marginLeft: 16 }, V({ width: 260, height: 16, borderRadius: 5, backgroundColor: TILE }), V({ width: 160, height: 13, marginTop: 10, borderRadius: 5, backgroundColor: TILE }))];
   }
-  function blankRow(i) { return h.apply(null, [RN.View, { key: "blank" + i, style: rowBox(i) }].concat(blank())); }
+  function blankRow(i) {
+    if (motion() && !page.veil) page.veil = new RN.Animated.Value(1);
+    return h.apply(null, [motion() ? RN.Animated.View : RN.View, { key: "blank" + i, style: motion() ? mix(rowBox(i), { opacity: page.veil }) : rowBox(i) }].concat(blank()));
+  }
   function drawRow(i, item) {
     var id = "row" + i, on = focused === id;
     var box = rowBox(i);
@@ -885,7 +896,7 @@
       where ? T(where, 21, { marginLeft: 20, color: DIM }) : null);
   }
   function paneSig() {
-    return JSON.stringify([page.name, page.state, version, spots[page.name], /^row/.test(focused || "") ? focused : "", online(), model.queue, light(), nav.picker, nav.open, Date.now() < page.blanks,
+    return JSON.stringify([page.name, page.state, version, !!page.under, spots[page.name], /^row/.test(focused || "") ? focused : "", online(), model.queue, light(), nav.picker, nav.open, Date.now() < page.blanks,
       page.name === "settings" && [model.quality, model.maxQuality, model.playing, model.sleep, model.sleepLeft, Date.now() - stopAsked < 5000]]);
   }
   function Pane() {
@@ -893,7 +904,12 @@
     React.useEffect(function () {
       if (page.enter && !page.entered) {
         page.entered = true;
-        RN.Animated.timing(page.enter, { toValue: 1, duration: 160, easing: EASE, useNativeDriver: true }).start();
+        RN.Animated.timing(page.enter, { toValue: 1, delay: page.under ? 60 : 0, duration: 140, easing: EASE, useNativeDriver: true }).start();
+        if (page.under) {
+          var mine = page;
+          RN.Animated.timing(mine.under.enter, { toValue: 2, delay: 80, duration: 80, useNativeDriver: true }).start();
+          setTimeout(function () { mine.under = null; emit(); }, 190);
+        }
       }
       // After every change: a row that had to be drawn first.
       if (wanted && refs[wanted]) { var id = wanted; wanted = null; focusItem(id); }
@@ -902,9 +918,10 @@
     var spot = spots[page.name], n = count(), rows = [], i;
     var waits = !n && (page.state === "loading" || (page.name !== "add" && page.name !== "settings" && online()));
     if (waits) page.blanks = Infinity;
-    else if (page.blanks === Infinity) { // the grey rows stay under the new ones until their words are drawn
+    else if (page.blanks === Infinity) { // the grey rows go as the words of the new ones come
       page.blanks = Date.now() + 180;
       setTimeout(emit, 200);
+      if (motion()) RN.Animated.timing(page.veil, { toValue: 0, delay: 40, duration: 80, useNativeDriver: true }).start();
     }
     if (Date.now() < page.blanks) for (i = 0; i < FIT; i++) rows.push(blankRow(i));
     if (!waits) for (i = Math.max(0, Math.floor(spot.y / ROW_H) - 10); i < Math.min(n, Math.ceil((spot.y + VIEW_H) / ROW_H) + 10); i++) rows.push(rowView(i));
@@ -916,7 +933,10 @@
       page.name === "settings" ? evening(744, { position: "absolute", left: 0, bottom: EDGE }, model.sleep > 0 ? [time(model.sleepLeft * 1000), "until the music stops"] : null) : null,
       long ? V({ position: "absolute", right: 7, top: 8 + Math.round((VIEW_H - 24 - thumb) * spot.y / furthest()), width: 4, height: thumb, borderRadius: 2, backgroundColor: "#ffffff4d" }) : null);
     var style = { position: "absolute", left: EDGE + SLEEVE + 6, top: 0, width: WIDE - EDGE - SLEEVE - 6, height: HEIGHT };
-    return motion() ? h(RN.Animated.View, { key: "page" + page.run, style: mix(style, { opacity: page.enter, transform: [{ translateY: page.enter.interpolate({ inputRange: [0, 1], outputRange: [12, 0] }) }] }) }, header(), body) : V(style, header(), body);
+    if (!motion()) return V(style, header(), body);
+    var fade = page.enter.interpolate({ inputRange: [0, 1, 2], outputRange: [0, 1, 0] }), rise = page.enter.interpolate({ inputRange: [0, 1, 2], outputRange: [12, 0, 0] });
+    page.view = h(RN.Animated.View, { key: "page" + page.run, style: mix(FILL, { opacity: fade, transform: [{ translateY: rise }] }) }, header(), body);
+    return V(style, page.under ? page.under.view : null, page.view);
   }
   // The evening picture: under the settings, and where nothing plays.
   function evening(width, style, says) {
@@ -1041,6 +1061,7 @@
   function Spot5Card() {
     if (!ui.open) { // opened: always on the same page, from its top
       spots = {};
+      page.view = null;
       openPage("next");
     }
     useModel(function () { return [kind(), focused === "stop"].join(); });

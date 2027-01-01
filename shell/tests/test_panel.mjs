@@ -46,7 +46,7 @@ function world(motion = true) {
     class Value {
       constructor(v) { this.v = v; }
       setValue(v) { this.v = v; }
-      interpolate({ outputRange: [a, b] }) { const from = this; return { get v() { return a + (b - a) * from.v; } }; }
+      interpolate({ outputRange: o }) { const from = this; return { get v() { const i = from.v < 1 ? 0 : o.length - 2; return o[i] + (o[i + 1] - o[i]) * (from.v - i); } }; }
     }
     const timing = (value, to) => { assert.equal(to.useNativeDriver, true); return { start() { value.v = to.toValue; if (to.toValue < 0) w.slid = to.toValue; } }; };
     RN.Animated = { Value, View: "View", timing, sequence: (all) => ({ start: () => all.forEach((one) => one.start()) }) };
@@ -117,8 +117,9 @@ function world(motion = true) {
     }
     const out = walk(element, "root");
     if (root === "popup") w.drawn = w.renders; // what the refs and effects change comes after
-    for (const r of tree.refs) r.ref(null);
-    for (const r of next) r.ref(r.node);
+    const same = (list, r) => list.some((o) => o.ref === r.ref); // an element that stayed is not told again
+    for (const r of tree.refs) if (!same(next, r)) r.ref(null);
+    for (const r of next) if (!same(tree.refs, r)) r.ref(r.node);
     tree.refs = next;
     for (const [id, list] of instances) if (!seen.has(id)) { list.forEach((s) => s.cleanup?.()); instances.delete(id); }
     pending.splice(0).forEach((f) => f());
@@ -174,6 +175,7 @@ const rowsOf = (from, n) => Array.from({ length: n }, (_, i) => "row" + (from + 
   let popup, drawn = null, shownAt = 0;
   const difference = (a, b) => { let i = 0; while (a[i] === b[i]) i++; return a.slice(i - 80, i + 60) + " / was " + b.slice(i - 20, i + 60); };
   function card() {
+    w.runTimers(190); // the page before has gone
     const found = { text: [], tap: {}, images: [] };
     (function walk(el) {
       if (Array.isArray(el)) return el.forEach(walk);
@@ -417,6 +419,9 @@ const rowsOf = (from, n) => Array.from({ length: n }, (_, i) => "row" + (from + 
   w.commands.length = 0;
   card().tap.settings.onFocus();
   press("settings");
+  const both = JSON.stringify(w.render(button.props.getMenu()));
+  assert.ok(both.includes('"Up next"') && both.includes('"Sleep timer"'), "the page before stays until the new one is there");
+  assert.ok(!card().text.includes("Up next"));
   c = card();
   assert.ok(c.text.includes("Settings") && c.text.includes("You hear 320 kbps now") && c.images.some((u) => u.endsWith("/dusk.png")));
   assert.equal(w.focused, "spot5-row0", "the page takes the focus");
@@ -473,7 +478,7 @@ const rowsOf = (from, n) => Array.from({ length: n }, (_, i) => "row" + (from + 
   c = card();
   assert.ok(c.text.includes("61 of 214") && c.text.includes("Title 61") && Object.keys(c.tap).length < 44, "only the rows around the focus are drawn");
   assert.ok(w.slid < -1000 && Math.abs(w.slid) % 76 === 0, "the top row is never cut");
-  for (let i = 0; i < 90; i++) down({ keyEventType: "Repeat" });
+  for (let i = 0; i < 110; i++) down({ keyEventType: "Repeat" });
   assert.equal(w.focused, "spot5-row213", "held: faster, and it ends at the last");
   assert.ok(card().text.includes("Title 214"));
   // The next song begins: the focus goes with its row.
@@ -558,7 +563,13 @@ const rowsOf = (from, n) => Array.from({ length: n }, (_, i) => "row" + (from + 
   show(linked);
   focus("radio");
   first = 1; total = 50;
+  let songsLater; // the radio is there at once, its songs are not: the rows of the page before take no focus
+  w.core = (name, f) => name === "list" && f.of === "radio" ? (answer) => { songsLater = () => answer(normal(name, f)); } : normal(name, f);
   press("radio");
+  card();
+  assert.equal(w.focused, "spot5-radio");
+  songsLater();
+  w.core = normal;
   card();
   c = card();
   assert.ok(c.text.includes("Song radio") && c.text.includes("Start radio") && c.text.includes("Title 1"));
