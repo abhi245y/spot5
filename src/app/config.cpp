@@ -146,7 +146,10 @@ screens::Settings load_settings(const std::string &path, const std::string &defa
     settings.device_name = fallback_name;
     auto json = nlohmann::json::parse(read_file(path), nullptr, false);
     if (json.is_discarded() || !json.is_object())
+    {
+        settings.news_seen = screens::kNews; // the first start: nothing is new to this user
         return settings;
+    }
     // A member of the wrong type keeps its default.
     const auto read = [&json](const char *key, auto &value) {
         using Value = std::remove_reference_t<decltype(value)>;
@@ -198,6 +201,7 @@ screens::Settings load_settings(const std::string &path, const std::string &defa
     read("minutes", settings.minutes);
     read("star_asked", settings.star_asked);
     read("update_skipped", settings.update_skipped);
+    read("news_seen", settings.news_seen);
     settings.updates = std::clamp(settings.updates, 0, 2);
     settings.starts = std::clamp(settings.starts, 0, 99);
     settings.minutes = std::clamp(settings.minutes, 0, 30);
@@ -232,7 +236,8 @@ bool save_settings(const screens::Settings &settings)
                                  {"starts", settings.starts},
                                  {"minutes", settings.minutes},
                                  {"star_asked", settings.star_asked},
-                                 {"update_skipped", settings.update_skipped}};
+                                 {"update_skipped", settings.update_skipped},
+                                 {"news_seen", settings.news_seen}};
     const std::string temporary = paths::kSettings + ".tmp";
     const bool saved = write_file(temporary, json.dump(2)) && std::rename(temporary.c_str(), paths::kSettings.c_str()) == 0;
     keep_copies();

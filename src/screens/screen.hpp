@@ -61,11 +61,30 @@ struct Clip // a picture of a Canvas
     float w = 0.0f, h = 0.0f;
 };
 
+// Where Settings opens: on a row another screen sends the user to.
+enum class SettingsAt : std::uint8_t
+{
+    top,
+    quality,
+    updates,
+    check_update,
+    news,
+    notes,
+};
+
+enum class NewsView : std::uint8_t
+{
+    closed,
+    pages, // a page for each feature
+    notes, // the release notes
+};
+
 struct Context
 {
     const ui::Fonts &fonts;
     Settings &settings;            // live: Control Room edits it
     bool settings_changed = false; // set by a screen; the app saves and applies, then clears
+    bool settings_noted = false; // only something the app remembers: written, nothing to apply
     // Covers by URL: returns what is loaded and asks for the rest. Cheap to
     // call every frame for every visible card.
     std::function<Art(const std::string &url)> art;
@@ -98,7 +117,9 @@ struct Context
     // How much of the outline round `uri` is there: it comes with the cover's last steps.
     float landed(const std::string &uri) const { return flies(uri) ? hui::tween::smoothstep((flown - 0.45f) / 0.3f) : 1.0f; }
     bool open_settings = false; // a screen's Settings button; the shell takes it
-    bool settings_at_updates = false; // Settings opens on its update row the next time
+    SettingsAt settings_at = SettingsAt::top; // the next time
+    NewsView news = NewsView::closed; // "What's new" over everything else (screens/news.hpp)
+    std::string release_notes;        // assets/release-notes.md
     bool logo_flying = false;
 };
 

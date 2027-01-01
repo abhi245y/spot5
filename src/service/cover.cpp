@@ -275,6 +275,12 @@ void CoverLoader::take_download_stats(int &count, long long &total_ms, int &conn
 
 std::vector<std::uint8_t> CoverLoader::fetch(const std::string &url, Connection &connection)
 {
+    // One of the app's own pictures (screens/news.cpp). Addresses come from Spotify's replies too: no other file.
+    if (url.starts_with("/app0/assets/news/") && url.find("..") == std::string::npos)
+    {
+        const std::string own = app::read_file(url);
+        return {own.begin(), own.end()};
+    }
     const std::string path = cache_dir_.empty() ? std::string() : cache_dir_ + "/" + cache_name(url);
     if (!path.empty())
     {

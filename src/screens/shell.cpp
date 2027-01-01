@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <utility>
 
 #include "gfx/renderer.hpp"
 #include "platform/ps5/system.hpp"
@@ -16,6 +17,7 @@
 #include "screens/links.hpp"
 #include "screens/home.hpp"
 #include "screens/launch.hpp"
+#include "screens/news.hpp"
 #include "screens/now_playing.hpp"
 #include "screens/artist.hpp"
 #include "screens/library.hpp"
@@ -57,7 +59,7 @@ Shell::Shell(Context &context)
       playing_(make_now_playing(context)), menu_(make_control_room(context)),
       page_(make_playlist(context)), library_(make_library(context)), artist_(make_artist(context)),
       search_(make_search(context)),
-      profile_(make_profile(context)), song_menu_(context)
+      profile_(make_profile(context)), news_(make_news(context)), song_menu_(context)
 {
 }
 
@@ -85,12 +87,16 @@ Screen &Shell::screen(Id id)
         return *search_;
     case Id::profile:
         return *profile_;
+    case Id::news:
+        return *news_;
     }
     return *launch_;
 }
 
 Shell::Id Shell::wanted(const Model &model) const
 {
+    if (context_.news != NewsView::closed)
+        return Id::news;
     if (menu_open_)
         return Id::menu;
     if (model.connection == Connection::error || model.connection == Connection::pairing)
@@ -138,7 +144,7 @@ std::optional<KeyCover> Shell::cover_of(Id id, Id other, const Model &model) con
 
 void Shell::go(Id next, Move move, float seconds, const Model &model)
 {
-    static const char *kNames[] = {"launch", "home", "playing", "control room", "page", "library", "artist", "search", "profile"};
+    static const char *kNames[] = {"launch", "home", "playing", "control room", "page", "library", "artist", "search", "profile", "what's new"};
     static const char *kMoves[] = {"none", "arrive", "black", "slide"};
     sys::log("[UI] screen: %s -> %s (%s)", kNames[static_cast<int>(current_)],
              kNames[static_cast<int>(next)], kMoves[static_cast<int>(move)]);
@@ -149,7 +155,7 @@ void Shell::go(Id next, Move move, float seconds, const Model &model)
         song_menu_.dismiss(); // a page it opened is the only move it survives
     // How far in each screen is; on the same level (an artist's album) the stack decides.
     const auto depth = [](Id id) {
-        constexpr int kDepth[] = {0, 1, 6, 7, 5, 2, 5, 3, 4}; // in Id's order
+        constexpr int kDepth[] = {0, 1, 6, 7, 5, 2, 5, 3, 4, 8}; // in Id's order
         return kDepth[static_cast<int>(id)];
     };
     deeper_ = depth(next) != depth(current_) ? depth(next) > depth(current_) : stack_.size() > stack_was_;
@@ -249,6 +255,13 @@ void Shell::update(const Model &model, const InputFrame &input, float dt, ui::Fe
     if (!model.has_track)
         playing_open_ = false;
 
+    if (current_ == Id::news && context_.news == NewsView::closed)
+        menu_open_ = std::exchange(context_.open_settings, false) || menu_open_; // straight on to a setting
+    if (context_.news == NewsView::pages && context_.settings.news_seen != kNews)
+    {
+        context_.settings.news_seen = kNews; // seen once it is up: quitting from it counts too
+        context_.settings_noted = true;
+    }
     const Id next = wanted(model);
     if (next != current_)
     {
@@ -306,10 +319,16 @@ void Shell::update(const Model &model, const InputFrame &input, float dt, ui::Fe
     quit_shown_.target = touch_held_ >= kTapSeconds || quit_progress_ > 0.0f || quit_sent_ ? 1.0f : 0.0f;
     quit_shown_.update(dt, context_.settings.reduced_motion ? 40.0f : 12.0f);
 
-    if ((tapped || context_.open_settings) && !menu_open_ && !picking)
+    if (tapped && context_.news != NewsView::closed)
+    {
+        context_.news = NewsView::closed;
+        feedback.play(audio::Cue::back);
+    }
+    else if ((tapped || context_.open_settings) && !menu_open_ && !picking)
     {
         context_.open_settings = false;
-        context_.settings_at_updates = tapped && note_.up();
+        if (tapped && note_.up())
+            context_.settings_at = SettingsAt::check_update;
         note_.dismiss();
         menu_open_ = true;
         feedback.play(audio::Cue::modal_open);
@@ -464,12 +483,20 @@ void Shell::consider_notes(const Model &model, const InputFrame &input, float dt
     if (star_.update(input, dt, context_.settings.reduced_motion, feedback))
     {
         context_.settings.star_asked = true;
-        context_.settings_changed = true;
+        context_.settings_noted = true;
     }
     if (note_.up() || star_.is_open() || menu_open_ || song_menu_.is_open() || transition_.running || !is_tab(current_) ||
-        model.connection != Connection::ready || still_ < 2.0f)
+        model.connection != Connection::ready || still_ < 1.0f || (current_ == Id::search && search_typing(*search_)))
         return;
     Settings &settings = context_.settings;
+    if (settings.news_seen != kNews) // the first start of a new version
+    {
+        context_.news = NewsView::pages;
+        feedback.play(audio::Cue::welcome);
+        return;
+    }
+    if (still_ < 2.0f)
+        return;
     const Update &update = model.update;
     const bool ready = update.state == Update::State::ready;
     // "+" marks the second note about a version: that it can go in now.
@@ -481,11 +508,10 @@ void Shell::consider_notes(const Model &model, const InputFrame &input, float dt
         note_.show("Spot5 " + update.version + (ready ? " is ready" : " is out"),
                    ready ? "Install it from Settings." : "See what's new in Settings.", "Open", 14.0f);
         settings.update_skipped = news;
-        context_.settings_changed = true;
+        context_.settings_noted = true;
         feedback.play(audio::Cue::modal_open);
     }
-    else if (!settings.star_asked && settings.minutes >= kStarMinutes && model.has_track && !model.paused && still_ >= kStarStill &&
-             !(current_ == Id::search && search_typing(*search_)))
+    else if (!settings.star_asked && settings.minutes >= kStarMinutes && model.has_track && !model.paused && still_ >= kStarStill)
         star_.open(feedback);
 }
 
