@@ -85,6 +85,44 @@ int main()
     // Nothing left to skip to: stop at once.
     assert(streak.add(false) && !streak.repeated());
 
+    // The 20 s load limit does not see time held by the license cooldown.
+    {
+        using Verdict = cspot::LoadWait::Verdict;
+        cspot::LoadWait stalled{600000};
+        for (int i = 0; i < 39; ++i)
+            assert(stalled.add(500, false) == Verdict::WAIT);
+        assert(stalled.add(500, false) == Verdict::TIMED_OUT && stalled.heldMs == 0);
+
+        // Nearly timed out, then held for two minutes: 20 s again after it.
+        cspot::LoadWait held{600000};
+        for (int i = 0; i < 39; ++i)
+            assert(held.add(500, false) == Verdict::WAIT);
+        for (int i = 0; i < 240; ++i)
+            assert(held.add(500, true) == Verdict::WAIT);
+        for (int i = 0; i < 39; ++i)
+            assert(held.add(500, false) == Verdict::WAIT);
+        assert(held.add(500, false) == Verdict::TIMED_OUT);
+
+        // The hold has its own limit, and the retries in between count.
+        cspot::LoadWait forever{600000};
+        for (int i = 0; i < 1199; ++i)
+            assert(forever.add(500, i % 100 != 99) == Verdict::WAIT);
+        assert(forever.add(500, true) == Verdict::HELD_TOO_LONG);
+
+        // It starts when the song before is over, however long that is paused.
+        cspot::LoadWait ahead{600000};
+        for (int i = 0; i < 5000; ++i)
+            assert(ahead.add(500, true, false) == Verdict::WAIT);
+        assert(ahead.heldMs == 0);
+        assert(ahead.add(500, true) == Verdict::WAIT && ahead.heldMs == 500);
+
+        // The console slept for an hour: that is no reason to give up.
+        cspot::LoadWait slept{600000};
+        assert(slept.add(3600000, false) == Verdict::WAIT);
+        assert(slept.add(3600000, true) == Verdict::WAIT);
+        assert(slept.heldMs == cspot::LoadWait::MAX_STEP_MS);
+    }
+
     using cspot::accountType;
     using cspot::losslessCapable;
     assert(accountType("<?xml version=\"1.0\"?><products><product><type>premium</type>"

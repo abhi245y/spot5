@@ -386,16 +386,8 @@ void Shell::update(const Model &model, const InputFrame &input, float dt, ui::Fe
         ui::Feedback quiet;
         screen(previous_).update(model, none, dt, quiet, ignored);
     }
-    if (model.notice_id != notice_id_)
-    {
-        notice_id_ = model.notice_id;
-        notice_ = model.notice;
-        notice_stays_ = model.notice_stays;
-        notice_age_ = 0.0f;
-        if (!notice_.empty())
-            feedback.play(audio::Cue::error, 1.0f, 0.0f, 0.6f);
-    }
-    notice_age_ += dt;
+    if (notice_.update(model.notice_id, model.notice, model.notice_stays, model.held, dt))
+        feedback.play(audio::Cue::error, 1.0f, 0.0f, 0.6f);
     consider_notes(model, input, dt, feedback);
     // ---- top bar: now-playing bar and the status pill ----
     const bool hub = is_tab(current_) || current_ == Id::page || current_ == Id::artist;
@@ -839,16 +831,14 @@ void Shell::draw_overlays(gfx::DrawList &list, const Model &model)
     note_.draw(list, context_, glass_texture_);
 
     // A short message from the app ("This can't be played here yet").
-    // Longer texts need longer to read.
-    const float kNoticeSeconds = std::max(3.2f, 0.07f * static_cast<float>(notice_.size()));
-    if (!notice_.empty() && (notice_stays_ || notice_age_ < kNoticeSeconds))
+    if (notice_.up())
     {
-        const float in = tween::cubic_out(notice_age_ / 0.3f);
+        const float in = tween::cubic_out(notice_.age / 0.3f);
         const float out =
-            notice_stays_ ? 1.0f : 1.0f - tween::smoothstep((notice_age_ - (kNoticeSeconds - 0.4f)) / 0.4f);
+            notice_.stays ? 1.0f : 1.0f - tween::smoothstep((notice_.age - (notice_.seconds() - 0.4f)) / 0.4f);
         const float max_text_w = gfx::kVirtualWidth - 2.0f * kMargin - 64.0f;
         std::vector<std::string> lines =
-            fonts.semibold.font->wrap(notice_, 24, max_text_w);
+            fonts.semibold.font->wrap(notice_.text, 24, max_text_w);
         const bool clipped = lines.size() > 3;
         const std::size_t shown = std::min<std::size_t>(lines.size(), 3);
         if (clipped)

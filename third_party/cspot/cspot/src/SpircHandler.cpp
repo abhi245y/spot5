@@ -28,26 +28,43 @@ SpircHandler::SpircHandler(std::shared_ptr<cspot::Context> ctx) {
   this->trackQueue = std::make_shared<cspot::TrackQueue>(ctx, playbackState);
 
   auto EOFCallback = [this]() {
-    sendEvent(EventType::DEPLETED);
+    std::scoped_lock lock(pauseMutex);
+    // spot5: only the player, which calls this, takes a reset back. So one
+    // that waits means that this was the end of what played before it.
+    if (!trackPlayer->resetPending()) {
+      sendEvent(EventType::DEPLETED, playback);
+    }
   };
 
   auto trackLoadedCallback = [this](std::shared_ptr<QueuedTrack> track,
-                                    bool paused = false) {
-    playbackState->setPlaybackState(paused ? PlaybackState::State::Paused
-                                           : PlaybackState::State::Playing);
-    playbackState->updatePositionMs(track->requestedPosition);
+                                    bool) {
+    {
+      // spot5: paused or not as it is now: a pause may have come since the
+      // player looked, and its event must not be undone by this one.
+      std::scoped_lock lock(pauseMutex);
+      const bool paused = trackPlayer->startsPaused();
+      playbackState->setPlaybackState(paused ? PlaybackState::State::Paused
+                                             : PlaybackState::State::Playing);
+      playbackState->updatePositionMs(track->requestedPosition);
 
-    this->notify();
-
-    // Send playback start event, pause/unpause per request
-    sendEvent(EventType::PLAYBACK_START, (int)track->requestedPosition);
-    sendEvent(EventType::PLAY_PAUSE, paused);
+      // Send playback start event, pause/unpause per request
+      sendEvent(EventType::PLAYBACK_START, (int)track->requestedPosition);
+      sendEvent(EventType::PLAY_PAUSE, paused);
+    }
+    this->notify();  // last: it waits while the connection is lost
   };
 
   // spot5: say why a track was given up; after too many, pause.
-  auto failedCallback = [this](const TrackFailure& failure, bool halt) {
+  auto failedCallback = [this](const TrackFailure& failure,
+                               const std::function<bool()>& halt) {
     // Paused first: whoever reads the failure then also sees the pause.
     if (halt) {
+      std::scoped_lock lock(pauseMutex);
+      // Something else was started, or the list replaced: not about that one.
+      if (trackPlayer->resetPending() || !halt()) {
+        return false;
+      }
+      trackPlayer->setStartPaused(true);
       playbackState->setPlaybackState(PlaybackState::State::Paused);
       sendEvent(EventType::PLAY_PAUSE, true);
     }
@@ -56,11 +73,17 @@ SpircHandler::SpircHandler(std::shared_ptr<cspot::Context> ctx) {
     if (halt) {
       notify();
     }
+    return true;
   };
 
   this->ctx = ctx;
   this->trackPlayer = std::make_shared<TrackPlayer>(
       ctx, trackQueue, EOFCallback, trackLoadedCallback, failedCallback);
+  trackPlayer->setHeldCallback(
+      [this](bool held) { playbackState->setHeld(held); });
+  trackPlayer->setLimitedCallback([this](bool limited) {
+    sendEvent(EventType::RATE_LIMITED, limited);
+  });
 
   // Subscribe to mercury on session ready
   ctx->session->setConnectedHandler([this]() { this->subscribeToMercury(); });
@@ -99,7 +122,6 @@ bool SpircHandler::loadContext(const std::string& contextUri,
   if (index >= trackUris.size()) {
     return false;
   }
-  this->trackPlayer->start();
 
   // The same state a Load frame leaves behind (see handleFrame).
   // Note: remoteTracks is also rewritten by every frame decoded on the
@@ -128,8 +150,11 @@ bool SpircHandler::loadContext(const std::string& contextUri,
   // preroll generation (and before notify()), so an old track reaching READY
   // in the meantime cannot consume the fresh session's preroll.
   trackQueue->updateTracks(0, true);
-  trackPlayer->resetState();
+  startOver();
   trackPlayer->requestPreroll();
+  // spot5: only now, or a player that was stopped could still take a song
+  // from the queue before.
+  trackPlayer->start();
   this->notify();
   return true;
 }
@@ -141,9 +166,13 @@ std::string SpircHandler::contextUri() {
 
 void SpircHandler::seekMs(uint32_t position) {
   // The Seek frame's steps (handleFrame), started here.
-  this->trackPlayer->seekMs(position);
-  playbackState->updatePositionMs(position);
-  sendEvent(EventType::SEEK, (int)position);
+  {
+    std::scoped_lock lock(pauseMutex);
+    ++playback;
+    this->trackPlayer->seekMs(position);
+    playbackState->updatePositionMs(position);
+    sendEvent(EventType::SEEK, (int)position);
+  }
   notify();  // last: it waits while the connection is lost
 }
 
@@ -154,7 +183,7 @@ bool SpircHandler::jumpTo(uint32_t index) {
   playbackState->updatePositionMs(0);
   playbackState->setPlaybackState(PlaybackState::State::Playing);
   this->notify();
-  trackPlayer->resetState();
+  startOver();
   return true;
 }
 
@@ -177,10 +206,16 @@ void SpircHandler::cutContext(size_t end) {
   this->notify();
 }
 
-void SpircHandler::notifyAudioEnded() {
-  playbackState->updatePositionMs(0);
+void SpircHandler::notifyAudioEnded(int ended) {
+  {
+    std::scoped_lock lock(pauseMutex);
+    if (ended != playback) {
+      return;
+    }
+    playbackState->updatePositionMs(0);
+    startOverLocked(true);
+  }
   notify();
-  trackPlayer->resetState(true);
 }
 
 void SpircHandler::notifyAudioReachedPlayback(std::string_view identifier) {
@@ -239,6 +274,7 @@ void SpircHandler::handleFrame(std::vector<uint8_t>& data) {
         playbackState->setActive(false);
 
         this->trackPlayer->stop();
+        trackQueue->abandonPreloaded();
         sendEvent(EventType::DISC);
       }
       break;
@@ -269,8 +305,6 @@ void SpircHandler::handleFrame(std::vector<uint8_t>& data) {
       }
       break;
     case MessageType_kMessageTypeLoad: {
-      this->trackPlayer->start();
-
       CSPOT_LOG(debug, "Load frame %d!", playbackState->remoteTracks.size());
 
       if (playbackState->remoteTracks.size() == 0) {
@@ -291,8 +325,9 @@ void SpircHandler::handleFrame(std::vector<uint8_t>& data) {
 
       // spot5: stop the previous track before bumping the preroll generation
       // (and before notify()), so an old track reaching READY cannot steal it.
-      trackPlayer->resetState();
+      startOver();
       trackPlayer->requestPreroll();
+      trackPlayer->start();  // spot5: last, see loadContext()
 
       this->notify();
       break;
@@ -300,13 +335,26 @@ void SpircHandler::handleFrame(std::vector<uint8_t>& data) {
     case MessageType_kMessageTypeReplace: {
       CSPOT_LOG(debug, "Got replace frame %d",
                 playbackState->remoteTracks.size());
+
+      // spot5: if the song stays, so does a pause, and the sender may have
+      // counted on through a pause or a hold.
+      int index = -1;
+      const auto tracks = trackQueue->snapshot(index);
+      const auto& remote = playbackState->remoteFrame.state;
+      const bool same =
+          index >= 0 && static_cast<size_t>(index) < tracks.size() &&
+          remote.playing_track_index < playbackState->remoteTracks.size() &&
+          tracks[index].gid ==
+              playbackState->remoteTracks[remote.playing_track_index].gid;
+      const bool paused = same && trackPlayer->startsPaused();
+
       playbackState->syncWithRemote();
 
       // 1st track is the current one, but update the position
       bool cleared = trackQueue->updateTracks(
-          playbackState->remoteFrame.state.position_ms +
-              ctx->timeProvider->getSyncedTimestamp() -
-              playbackState->innerFrame.state.position_measured_at,
+          paused || (same && playbackState->isHeld())
+              ? playbackState->positionNow()
+              : remote.position_ms + playbackState->sinceMeasuredMs(),
           false);
 
       this->notify();
@@ -314,7 +362,7 @@ void SpircHandler::handleFrame(std::vector<uint8_t>& data) {
       // need to re-load all if streaming track is completed
       if (cleared) {
         sendEvent(EventType::FLUSH);
-        trackPlayer->resetState();
+        startOver(paused);
       }
       break;
     }
@@ -342,11 +390,30 @@ void SpircHandler::notify() {
   this->sendCmd(MessageType_kMessageTypeNotify);
 }
 
+void SpircHandler::startOver(bool paused) {
+  std::scoped_lock lock(pauseMutex);
+  startOverLocked(paused);
+}
+
+void SpircHandler::startOverLocked(bool paused) {
+  ++playback;
+  trackPlayer->resetState(paused);
+  // spot5: now, not when there is sound: until then a press of Pause would be
+  // taken for Play. Another device plays: nothing starts here.
+  if (playbackState->isActive()) {
+    sendEvent(EventType::STARTING, paused);
+  }
+}
+
 bool SpircHandler::skipSong(TrackQueue::SkipDirection dir) {
   bool skipped = trackQueue->skipTrack(dir);
+  if (skipped) {
+    // spot5: nothing of the new song was heard yet, however long it takes
+    playbackState->updatePositionMs(0);
+  }
 
   // Reset track state
-  trackPlayer->resetState(!skipped);
+  startOver(!skipped);
 
   // send NEXT or PREV event only when successful
   return skipped;
@@ -383,22 +450,27 @@ void SpircHandler::setEventHandler(EventHandler handler) {
 }
 
 void SpircHandler::setPause(bool isPaused) {
-  if (isPaused) {
-    CSPOT_LOG(debug, "External pause command");
-    playbackState->setPlaybackState(PlaybackState::State::Paused);
-  } else {
-    CSPOT_LOG(debug, "External play command");
+  {
+    std::scoped_lock lock(pauseMutex);
+    trackPlayer->setStartPaused(isPaused);
+    if (isPaused) {
+      CSPOT_LOG(debug, "External pause command");
+      playbackState->setPlaybackState(PlaybackState::State::Paused);
+    } else {
+      CSPOT_LOG(debug, "External play command");
 
-    playbackState->setPlaybackState(PlaybackState::State::Playing);
+      playbackState->setPlaybackState(PlaybackState::State::Playing);
+    }
+    // spot5: the event first; notify() waits while the connection is lost
+    sendEvent(EventType::PLAY_PAUSE, isPaused);
   }
-  // spot5: the event first; notify() waits while the connection is lost
-  sendEvent(EventType::PLAY_PAUSE, isPaused);
   notify();
   // spot5: Play after playback stopped on failures tries again
-  if (!isPaused && trackQueue->resumeHalted()) {
-    playbackState->updatePositionMs(0);
+  uint32_t position = 0;
+  if (!isPaused && trackQueue->resumeHalted(&position)) {
+    playbackState->updatePositionMs(position);
     notify();
-    trackPlayer->resetState();
+    startOver();
   }
 }
 

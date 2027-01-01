@@ -40,7 +40,9 @@ struct NowPlaying
     std::uint32_t duration_ms = 0;
     std::uint32_t position_ms = 0; // of the audio being heard, not decoded
     std::uint32_t seeks = 0;       // goes up with each seek, from here or from the phone
-    bool paused = true;
+    bool paused = true;    // as the user left it, also while the song still loads
+    bool silent = true;    // no sound right now, for whatever reason: the position stands still
+    bool held = false;     // silent though not paused: Spotify limits the key requests
     bool lossless = false; // FLAC_FLAC or FLAC_FLAC_24BIT
     int format = -1;       // what is heard, as Settings::quality (0..3); -1: unknown
     bool operator==(const NowPlaying &) const = default;
@@ -99,6 +101,7 @@ class Player
     Resampler resampler_{44100, 48000};
     std::string stream_track_, play_track_;
     bool paused_ = true, playlist_end_ = false;
+    int ending_ = 0; // which playback playlist_end_ is about, for notifyAudioEnded()
     bool hold_play_ = false, held_play_ = false;
     std::optional<cspot::TrackFailure> failure_;
     std::atomic<int> volume_{65535}; // spirc volume, 0..65535

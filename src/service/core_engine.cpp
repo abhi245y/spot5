@@ -18,6 +18,7 @@
 #include "nlohmann/json.hpp"
 #include "platform/ps5/system.hpp"
 #include "service/core_protocol.hpp"
+#include "service/now_json.hpp"
 #include "service/pairing.hpp"
 
 using nlohmann::json;
@@ -234,15 +235,7 @@ void CoreEngine::handle(const std::string &text)
             next.queue = from.value("queue", std::vector<std::string>());
             next.context = from.value("context", std::string());
             next.index = from.value("index", -1);
-            const json now = from.value("now", json::object());
-            next.now.track_id = now.value("track_id", std::string());
-            next.now.title = now.value("title", std::string());
-            next.now.artist = now.value("artist", std::string());
-            next.now.album = now.value("album", std::string());
-            next.now.image_url = now.value("image_url", std::string());
-            next.now.duration_ms = now.value("duration", 0u);
-            next.now.paused = now.value("paused", true);
-            next.now.lossless = now.value("lossless", false);
+            next.now = core::now_from_json(from.value("now", json::object()));
             asked_volume_.heard(next.volume);
             asked_quality_.heard(next.quality);
             asked_repeat_.heard(next.repeat);
@@ -257,7 +250,7 @@ void CoreEngine::handle(const std::string &text)
             failure_ = cspot::TrackFailure{
                 static_cast<cspot::TrackFailure::Reason>(
                     std::clamp(from.value("reason", 2), 0,
-                              static_cast<int>(cspot::TrackFailure::Reason::KEY_OUTDATED))),
+                              static_cast<int>(cspot::TrackFailure::Reason::NO_MEMORY))),
                 from.value("name", std::string()), from.value("repeated", false)};
         }
         if (message.contains("position"))
@@ -305,12 +298,7 @@ Engine::Health CoreEngine::health() const
 NowPlaying CoreEngine::now_playing()
 {
     NowPlaying now = state_.now;
-    if (!now.paused)
-    {
-        const std::int64_t elapsed = (hui::sys::monotonic_us() - position_at_us_) / 1000;
-        now.position_ms = static_cast<std::uint32_t>(
-            std::min<std::int64_t>(now.position_ms + elapsed, std::max(now.duration_ms, now.position_ms)));
-    }
+    now.position_ms = core::position_after(now, (hui::sys::monotonic_us() - position_at_us_) / 1000);
     return now;
 }
 

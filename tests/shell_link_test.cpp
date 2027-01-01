@@ -135,6 +135,30 @@ void card_lines()
     card.paused = true;
     assert(watch.changed(card, 1100000)); // at once
     assert(!watch.changed(card, 900000000)); // paused: time stands still
+    card.paused = false;
+    assert(watch.changed(card, 900100000));
+    card.still = true; // no sound: the card must stop counting, at once too
+    assert(watch.changed(card, 900200000));
+    assert(nlohmann::json::parse(service::to_json(card))["still"] == true);
+}
+
+// Why playback stopped: said at once, also beside the longest names, and not when there is nothing.
+void card_failure()
+{
+    service::CardState card;
+    card.signed_in = true;
+    service::CardWatch watch;
+    assert(watch.changed(card, 0) && service::to_json(card).find("failure") == std::string::npos);
+    card.failure = "Paused: Spot5 ran short of memory for the next song. Press Play to try again.";
+    assert(watch.changed(card, 1) && !watch.changed(card, 2));
+    assert(nlohmann::json::parse(service::to_json(card))["failure"] == card.failure);
+    card.failure.clear();
+    assert(watch.changed(card, 3) && service::to_json(card).find("failure") == std::string::npos);
+    card.failure = card.title = card.artist = card.album = card.device = std::string(1000, '"');
+    assert(service::to_json(card).size() <= shell_link::kMaxState);
+    assert(nlohmann::json::parse(service::to_json(card)).contains("failure"));
+    card.signed_in = false;
+    assert(service::to_json(card).find("failure") == std::string::npos);
 }
 
 // The menu's fields and its second line, with the longest names there can be.
@@ -453,6 +477,7 @@ int main()
     ring_keeps_every_frame();
     messages_split_and_join();
     card_lines();
+    card_failure();
     card_menu_lines();
     card_commands();
     sleep_timer();

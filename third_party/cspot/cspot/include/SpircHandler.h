@@ -3,6 +3,7 @@
 #include <stdint.h>     // for uint32_t, uint8_t
 #include <functional>   // for function
 #include <memory>       // for shared_ptr, unique_ptr
+#include <mutex>        // for mutex
 #include <string>       // for string
 #include <string_view>  // for string_view
 #include <variant>      // for variant
@@ -28,10 +29,12 @@ class SpircHandler {
     NEXT,
     PREV,
     SEEK,
-    DEPLETED,
+    DEPLETED,  // spot5: int, for notifyAudioEnded()
     FLUSH,
     PLAYBACK_START,
-    TRACK_FAILED  // spot5: data is the TrackFailure
+    TRACK_FAILED,  // spot5: data is the TrackFailure
+    RATE_LIMITED,  // spot5: bool, see TrackPlayer::setLimitedCallback
+    STARTING  // spot5: bool, paused or not: a song is to start, and may take long
   };
 
   typedef std::variant<TrackInfo, int, bool, TrackFailure> EventData;
@@ -55,7 +58,9 @@ class SpircHandler {
   bool nextSong();
 
   void notifyAudioReachedPlayback(std::string_view identifier = {});
-  void notifyAudioEnded();
+  // spot5: `playback` is what came with DEPLETED. Nothing happens if something
+  // else was started, or a seek made, since then.
+  void notifyAudioEnded(int playback);
   void updatePositionMs(uint32_t position);
   void setRemoteVolume(int volume);
   void loadTrackFromURI(const std::string& uri);
@@ -107,12 +112,21 @@ class SpircHandler {
 
   std::shared_ptr<cspot::PlaybackState> playbackState;
 
+  // spot5: a pause and a song that starts tell the sound output in turn; held
+  // for that only, never while a frame is sent.
+  std::mutex pauseMutex;
+  // spot5: goes up whenever the player starts over or seeks. With pauseMutex.
+  int playback = 0;
+
   void sendCmd(MessageType typ);
 
   void sendEvent(EventType type);
   void sendEvent(EventType type, EventData data);
 
   bool skipSong(TrackQueue::SkipDirection dir);
+  // spot5: the player starts over with what the queue has now.
+  void startOver(bool paused = false);
+  void startOverLocked(bool paused);  // with pauseMutex
   void handleFrame(std::vector<uint8_t>& data);
   void notify();
 };

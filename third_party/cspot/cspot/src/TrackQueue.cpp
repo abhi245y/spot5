@@ -499,6 +499,7 @@ void QueuedTrack::stepParseMetadata(Track* pbTrack, Episode* pbEpisode) {
   {
     std::scoped_lock lock(ctx->losslessMutex);
     wantedFormat = ctx->config.audioFormat;
+    askedGeneration = ctx->qualityGeneration;
   }
   if (isFlacFormat(wantedFormat)) {
     if (ref.type == TrackReference::Type::TRACK &&
@@ -754,6 +755,44 @@ void QueuedTrack::expire() {
   }
 }
 
+void QueuedTrack::stepHold(std::chrono::steady_clock::time_point since) {
+  heldSince = since;
+  if (!wasHeld()) {
+    firstHeldAt = since;
+  }
+  CSPOT_LOG(info, "PP_HOLD track=%s cd_ms=%lld", identifier.c_str(),
+            static_cast<long long>(ctx->licenseCooldown->remainingMs()));
+  state = State::RATE_LIMITED;
+}
+
+void QueuedTrack::stepResume() {
+  if (losslessDeadlineStarted) {
+    losslessDeadline += std::chrono::steady_clock::now() - heldSince;
+  }
+  // The throttled request was no answer: ask for the same file again.
+  playPlayTried = false;
+  CSPOT_LOG(info, "PP_RESUME track=%s held_ms=%lld", identifier.c_str(),
+            static_cast<long long>(heldMs()));
+  state = State::KEY_REQUIRED;
+}
+
+bool QueuedTrack::qualityChanged() const {
+  std::scoped_lock lock(ctx->losslessMutex);
+  return ctx->qualityGeneration != askedGeneration;
+}
+
+void QueuedTrack::stepReselect() {
+  CSPOT_LOG(info, "PP_RESELECT track=%s", identifier.c_str());
+  losslessPending = losslessDeadlineStarted = false;
+  refusedFlac24Bit = refusedFlac16Bit = false;
+  countedFlacExhaustion = false;
+  playPlayTried = false;
+  flacCandidates.clear();
+  fileId.clear();  // stepParseMetadata takes one that is there for a find
+  legacyNotBefore = {};
+  state = State::QUEUED;
+}
+
 void QueuedTrack::stepLoadMetadata(
     Track* pbTrack, Episode* pbEpisode, std::mutex& trackListMutex,
     std::shared_ptr<bell::WrappedSemaphore> updateSemaphore) {
@@ -968,24 +1007,44 @@ void TrackQueue::telemetryTask() {
 }
 
 std::shared_ptr<QueuedTrack> TrackQueue::consumeTrack(
-    std::shared_ptr<QueuedTrack> prevTrack, int& offset) {
+    std::shared_ptr<QueuedTrack> prevTrack, int& offset,
+    std::optional<unsigned>* noRoom) {
   std::scoped_lock lock(tracksMutex);
+  playerGone = false;
 
-  if (currentTracksIndex == -1 || currentTracksIndex >= currentTracks.size() ||
-      preloadedTracks.empty()) {
+  if (currentTracksIndex == -1 || currentTracksIndex >= currentTracks.size()) {
     return nullptr;
   }
+  // spot5: the entry that is needed now could not be created in its turn.
+  const auto create = [&](size_t at) {
+    if (!missingPositionMs || currentTracksIndex + at >= currentTracks.size()) {
+      return false;
+    }
+    const bool created = queueNextTrack(at, *missingPositionMs);
+    if (!created && noRoom) {
+      *noRoom = selection;
+    }
+    return created;
+  };
+  if (preloadedTracks.empty() && !create(0)) {
+    return nullptr;
+  }
+
+  const auto take = [this](const std::shared_ptr<QueuedTrack>& track) {
+    consumed = track;
+    rearm(track);
+    if (track->state == QueuedTrack::State::READY ||
+        track->state == QueuedTrack::State::RATE_LIMITED) {
+      processSemaphore->give();
+    }
+    return track;
+  };
 
   // No previous track, return head
   if (prevTrack == nullptr) {
     offset = 0;
-
-    consumed = preloadedTracks[0];
     consumedSequential = false;
-    if (preloadedTracks[0]->state == QueuedTrack::State::READY) {
-      processSemaphore->give();
-    }
-    return preloadedTracks[0];
+    return take(preloadedTracks[0]);
   }
 
   // if (currentTracksIndex + preloadedTracks.size() >= currentTracks.size()) {
@@ -998,25 +1057,59 @@ std::shared_ptr<QueuedTrack> TrackQueue::consumeTrack(
   auto prevTrackIter =
       std::find(preloadedTracks.begin(), preloadedTracks.end(), prevTrack);
 
-  if (prevTrackIter != preloadedTracks.end()) {
+  // spot5: kept, as create() below invalidates the iterator
+  const bool foundPrevious = prevTrackIter != preloadedTracks.end();
+
+  if (foundPrevious) {
     // Get offset of next track
     offset = prevTrackIter - preloadedTracks.begin() + 1;
   } else {
     offset = 0;
   }
 
-  if (offset >= preloadedTracks.size()) {
+  if (offset >= preloadedTracks.size() && !create(offset)) {
     // Last track in preloaded queue
     return nullptr;
   }
 
   // Return the current track
-  consumed = preloadedTracks[offset];
-  consumedSequential = (prevTrackIter != preloadedTracks.end());
-  if (preloadedTracks[offset]->state == QueuedTrack::State::READY) {
-    processSemaphore->give();
+  consumedSequential = foundPrevious;
+  return take(preloadedTracks[offset]);
+}
+
+void TrackQueue::rearm(const std::shared_ptr<QueuedTrack>& track) {
+  if (track->state != QueuedTrack::State::READY &&
+      track->state != QueuedTrack::State::FAILED) {
+    track->abandonned = false;
   }
-  return preloadedTracks[offset];
+}
+
+void TrackQueue::abandonPreloaded() {
+  std::scoped_lock lock(tracksMutex);
+  playerGone = true;
+  missingPositionMs.reset();
+  preloadedTracks.clear();
+  consumed.reset();
+}
+
+bool TrackQueue::keepsAsking(const std::shared_ptr<QueuedTrack>& track) {
+  std::scoped_lock lock(tracksMutex);
+  // Skipped, or the queue was replaced.
+  if (playerGone ||
+      std::find(preloadedTracks.begin(), preloadedTracks.end(), track) ==
+          preloadedTracks.end()) {
+    return false;
+  }
+  if (!track->wasHeld()) {
+    return true;
+  }
+  // The player limits its own wait (LoadWait), and abandons the track then.
+  // A song that is only loaded ahead, maybe behind one that stays paused all
+  // night, must not ask on and on: it rests until it is needed. The head is
+  // the song that was picked, also before the player has taken it.
+  return !track->abandonned &&
+         (track->wanted || track == preloadedTracks.front() ||
+          track->heldMs() < ctx->licenseCooldown->holdLimitMs);
 }
 
 void TrackQueue::processTrack(std::shared_ptr<QueuedTrack> track) {
@@ -1025,6 +1118,21 @@ void TrackQueue::processTrack(std::shared_ptr<QueuedTrack> track) {
       track->stepLoadMetadata(&pbTrack, &pbEpisode, tracksMutex,
                               processSemaphore);
       break;
+    case QueuedTrack::State::RATE_LIMITED:
+      // Without a token nothing can be asked, and taking the track up again
+      // would only run down its lossless deadline.
+      if (accessKey.empty() || ctx->licenseCooldown->remainingMs() > 0 ||
+          !keepsAsking(track)) {
+        break;
+      }
+      if (track->qualityChanged()) {
+        std::scoped_lock lock(tracksMutex);
+        track->stepReselect();
+        processSemaphore->give();
+        break;
+      }
+      track->stepResume();
+      [[fallthrough]];
     case QueuedTrack::State::KEY_REQUIRED: {
       const bool canPlayPlay =
           pplay::resourcesReady() &&
@@ -1032,6 +1140,9 @@ void TrackQueue::processTrack(std::shared_ptr<QueuedTrack> track) {
       const bool usePlayPlay = canPlayPlay && !playPlayRetired;
       if (usePlayPlay && accessKey.empty()) {
         // spot5: wait for login5 before starting the offers deadline.
+        break;
+      }
+      if (playerGone) {
         break;
       }
       if (track->isLosslessPending()) {
@@ -1070,18 +1181,29 @@ void TrackQueue::processTrack(std::shared_ptr<QueuedTrack> track) {
       }
       bool playPlayTriedThisTrack = false;
       if (usePlayPlay && !track->playPlayTried) {
+        const auto askedAt = std::chrono::steady_clock::now();
+        if (ctx->licenseCooldown->remainingMs() > 0) {
+          track->stepHold(askedAt);
+          break;
+        }
         const bool flac = isFlacFormat(track->getFileFormat());
         track->playPlayTried = true;
         playPlayTriedThisTrack = true;
+        bool dropped = false;
         auto cipher = playPlayKeyFetcher->fetchCipher(
             track->getFileId(), accessKey,
             accessKeyFetcher->getClientToken(),
             // spot5: wake the retry sleeps on shutdown. An abandoned track
             // keeps loading (a later replay then finds it READY), so
-            // abandonment alone does not cancel the fetch. FLAC candidates
-            // also honour the lossless phase deadline.
-            [this, track, flac]() {
-              return isRunning.load() &&
+            // abandonment alone does not cancel the fetch. Leaving the queue
+            // does: a 429 for it would hold up the song picked instead. FLAC
+            // candidates also honour the lossless phase deadline.
+            [this, track, flac, &dropped]() {
+              if (!isRunning.load()) {
+                return false;
+              }
+              dropped = !keepsAsking(track);
+              return !dropped &&
                      (!flac || (!ctx->losslessDisabled && track->losslessAlive()));
             },
             // spot5: one POST per FLAC candidate. Only a refusal tries
@@ -1097,6 +1219,13 @@ void TrackQueue::processTrack(std::shared_ptr<QueuedTrack> track) {
           break;
         }
         if (!isRunning.load()) {
+          break;
+        }
+        if (dropped || playPlayKeyFetcher->lastOutcome() ==
+                           PlayPlayKeyFetcher::Outcome::RateLimited) {
+          // spot5: says nothing about this file, and the next one would be
+          // asked for at the same endpoint: keep the file and wait.
+          track->stepHold(askedAt);
           break;
         }
         if (flac) {
@@ -1247,6 +1376,22 @@ bool TrackQueue::queueNextTrack(int offset, uint32_t positionMs) {
     return false;
   }
 
+  // spot5: each entry brings a lock of its own, and the system may refuse one
+  // in the middle of playback. Nobody up the stack catches that.
+  std::shared_ptr<QueuedTrack> entry;
+  try {
+    entry = std::make_shared<QueuedTrack>(currentTracks[requestedRefIndex], ctx,
+                                          positionMs);
+  } catch (const std::exception& e) {
+    CSPOT_LOG(error, "Cannot queue track %d: %s", requestedRefIndex, e.what());
+    missingPositionMs = positionMs;
+    if (offset <= 0) {
+      preloadedTracks.clear();  // the head is missing, not what follows it
+    }
+    return false;
+  }
+  missingPositionMs.reset();
+
   // in case we re-queue current track, make sure position is updated (0)
   if (offset == 0 && preloadedTracks.size() &&
       preloadedTracks[0]->ref == currentTracks[currentTracksIndex]) {
@@ -1254,11 +1399,9 @@ bool TrackQueue::queueNextTrack(int offset, uint32_t positionMs) {
   }
 
   if (offset <= 0) {
-    preloadedTracks.push_front(std::make_shared<QueuedTrack>(
-        currentTracks[requestedRefIndex], ctx, positionMs));
+    preloadedTracks.push_front(entry);
   } else {
-    preloadedTracks.push_back(std::make_shared<QueuedTrack>(
-        currentTracks[requestedRefIndex], ctx, positionMs));
+    preloadedTracks.push_back(entry);
   }
 
   return true;
@@ -1294,27 +1437,64 @@ bool TrackQueue::preloadAfter(const std::shared_ptr<QueuedTrack>& track) {
   return true;
 }
 
-void TrackQueue::halt(const std::shared_ptr<QueuedTrack>& firstFailed) {
+bool TrackQueue::halt(const std::shared_ptr<QueuedTrack>& firstFailed,
+                      uint32_t positionMs) {
   std::scoped_lock lock(tracksMutex);
   auto found = std::find(preloadedTracks.begin(), preloadedTracks.end(),
                          firstFailed);
   haltedIndex = found == preloadedTracks.end()
                     ? -1
                     : currentTracksIndex + (found - preloadedTracks.begin());
+  haltedPositionMs = positionMs;
+  return haltedIndex >= 0;
 }
 
-bool TrackQueue::resumeHalted() {
+bool TrackQueue::haltAfter(const std::shared_ptr<QueuedTrack>& last,
+                           unsigned selection) {
+  std::scoped_lock lock(tracksMutex);
+  // The entry that is missing now may be another one's.
+  if (!missingPositionMs || selection != this->selection) {
+    return false;
+  }
+  const auto found =
+      std::find(preloadedTracks.begin(), preloadedTracks.end(), last);
+  haltedIndex = currentTracksIndex;
+  if (found != preloadedTracks.end()) {
+    haltedIndex += found - preloadedTracks.begin() + 1;
+  }
+  haltedPositionMs = *missingPositionMs;
+  return true;
+}
+
+void TrackQueue::seekHalted(uint32_t positionMs) {
+  std::scoped_lock lock(tracksMutex);
+  // Stopped at a later song, the seek is for the one still heard.
+  if (haltedIndex >= 0 && haltedIndex == currentTracksIndex) {
+    haltedPositionMs = positionMs;
+  }
+}
+
+bool TrackQueue::resumeHalted(uint32_t* positionMs) {
   int index;
+  uint32_t position;
   {
     std::scoped_lock lock(tracksMutex);
     index = haltedIndex;
+    position = haltedPositionMs;
   }
-  return index >= 0 && jumpTo(index);
+  if (index < 0 || !jumpTo(index, position)) {
+    return false;
+  }
+  if (positionMs) {
+    *positionMs = position;
+  }
+  return true;
 }
 
 bool TrackQueue::skipTrack(SkipDirection dir, bool expectNotify) {
   std::scoped_lock lock(tracksMutex);
   haltedIndex = -1;
+  ++selection;
 
   return skipTrackUnlocked(dir, expectNotify);
 }
@@ -1323,14 +1503,7 @@ bool TrackQueue::skipTrackUnlocked(SkipDirection dir, bool expectNotify) {
   bool skipped = true;
 
   if (dir == SkipDirection::PREV) {
-    uint64_t position =
-        !playbackState->innerFrame.state.has_position_ms
-            ? 0
-            : playbackState->innerFrame.state.position_ms +
-                  ctx->timeProvider->getSyncedTimestamp() -
-                  playbackState->innerFrame.state.position_measured_at;
-
-    if (currentTracksIndex > 0 && position < 3000) {
+    if (currentTracksIndex > 0 && playbackState->positionNow() < 3000) {
       queueNextTrack(-1);
 
       if (preloadedTracks.size() > MAX_TRACKS_PRELOAD) {
@@ -1343,7 +1516,12 @@ bool TrackQueue::skipTrackUnlocked(SkipDirection dir, bool expectNotify) {
     }
   } else {
     if (currentTracks.size() > currentTracksIndex + 1) {
-      preloadedTracks.pop_front();
+      if (!preloadedTracks.empty()) {  // see abandonPreloaded()
+        preloadedTracks.pop_front();
+      }
+      if (!preloadedTracks.empty()) {
+        rearm(preloadedTracks.front());
+      }
 
       if (!queueNextTrack(preloadedTracks.size() + 1)) {
         CSPOT_LOG(info, "Failed to queue next track");
@@ -1479,17 +1657,18 @@ size_t TrackQueue::tracksRemaining() {
   return currentTracks.size() - currentTracksIndex - 1;
 }
 
-bool TrackQueue::jumpTo(size_t index) {
+bool TrackQueue::jumpTo(size_t index, uint32_t positionMs) {
   std::scoped_lock lock(tracksMutex);
   if (index >= currentTracks.size()) {
     return false;
   }
   // As updateTracks(initial = true), for a list we already have.
   haltedIndex = -1;
+  ++selection;
   currentTracksIndex = index;
   playbackState->innerFrame.state.playing_track_index = index;
   preloadedTracks.clear();
-  queueNextTrack(0, 0);
+  queueNextTrack(0, positionMs);
   notifyPending = true;
   playableSemaphore->give();
   return true;
@@ -1528,15 +1707,94 @@ std::string TrackQueue::nameOf(const std::shared_ptr<QueuedTrack>& track) {
   return track->trackInfo.name;
 }
 
+size_t TrackQueue::heldEntries() {
+  const auto taken = std::find(preloadedTracks.begin(), preloadedTracks.end(),
+                               consumed.lock());
+  if (taken == preloadedTracks.end()) {
+    return 0;
+  }
+  // The player went past a song it gave up. Until the one it took instead is
+  // heard, loading the list again would bring that song back.
+  const bool past =
+      std::any_of(preloadedTracks.begin(), taken,
+                  [](const auto& track) { return track->abandonned.load(); });
+  if (!past) {
+    if (!(*taken)->wasHeld()) {
+      return 0;
+    }
+    // With its key or a verdict the wait is over, unless playback stopped
+    // there.
+    if (haltedIndex < 0 && ((*taken)->state == QueuedTrack::State::READY ||
+                            (*taken)->state == QueuedTrack::State::FAILED)) {
+      return 0;
+    }
+  }
+  const size_t kept = taken - preloadedTracks.begin() + 1;
+  for (size_t i = 0; i < kept; ++i) {
+    if (currentTracksIndex + i >= currentTracks.size() ||
+        preloadedTracks[i]->ref.gid !=
+            currentTracks[currentTracksIndex + i].gid) {
+      return 0;
+    }
+  }
+  return kept;
+}
+
 bool TrackQueue::updateTracks(uint32_t requestedPosition, bool initial) {
   std::scoped_lock lock(tracksMutex);
   bool cleared = true;
-  haltedIndex = -1;
+  const int indexBefore = currentTracksIndex;
   ++loadCount;
+  ++selection;
 
   // Copy requested track list
   currentTracks = playbackState->remoteTracks;
   currentTracksIndex = playbackState->innerFrame.state.playing_track_index;
+
+  const size_t kept = initial ? 0 : heldEntries();
+  if (kept > 0) {
+    CSPOT_LOG(info, "Keeping %zu tracks from %d on", kept, currentTracksIndex);
+    preloadedTracks.erase(preloadedTracks.begin() + kept,
+                          preloadedTracks.end());
+    if (haltedIndex >= 0) {
+      haltedIndex += currentTracksIndex - indexBefore;
+      return false;
+    }
+    // The one after it is queued when it becomes READY. If it was already, or
+    // was given up and never is, that is done here.
+    const bool givenUp = preloadedTracks.back()->abandonned;
+    const bool hasNext = currentTracksIndex + kept < currentTracks.size();
+    if (hasNext &&
+        (givenUp || (preloadedTracks.back()->state == QueuedTrack::State::READY &&
+                     kept < MAX_TRACKS_PRELOAD))) {
+      queueNextTrack(kept);
+      processSemaphore->give();
+    }
+    // Given up and none left: the player tries again.
+    if (hasNext || !givenUp) {
+      return false;
+    }
+  } else if (!initial && haltedIndex < 0) {
+    // What follows a song that was given up is another one now. Go on with
+    // that one, not with the song itself.
+    int next = currentTracksIndex;
+    for (const auto& track : preloadedTracks) {
+      if (!track->abandonned || next + 1 >= currentTracks.size() ||
+          track->ref.gid != currentTracks[next].gid) {
+        break;
+      }
+      ++next;
+    }
+    if (next != currentTracksIndex) {
+      currentTracksIndex = next;
+      playbackState->innerFrame.state.playing_track_index = next;
+      playbackState->updatePositionMs(0);
+      requestedPosition = 0;
+      notifyPending = true;
+      preloadedTracks.clear();
+    }
+  }
+  haltedIndex = -1;
 
   if (initial) {
     // Clear preloaded tracks

@@ -99,7 +99,7 @@
   // ---- State: the worker answers "pull" with __spot5Feed(text) before console.log returns ----
   // position is where the track was at the time `at`; it is counted on from there.
   // null: the core does not say it, and the part that would show it is left out.
-  var OFF = { running: false, signedIn: false, track: "", title: "", artist: "", album: "", cover: "", duration: 0, position: 0, at: 0, paused: false, volume: 0,
+  var OFF = { running: false, signedIn: false, track: "", title: "", artist: "", album: "", cover: "", duration: 0, position: 0, at: 0, paused: false, still: false, failure: "", volume: 0,
     shuffle: null, repeat: null, quality: null, maxQuality: null, playing: null, sleep: null, sleepLeft: 0, queue: null,
     menu: "", list: null, image: "", small: "" };
   var model = OFF;
@@ -176,7 +176,7 @@
     var next = !d ? OFF : {
       running: true, signedIn: d.signed_in === true, track: str(d.track), title: str(d.title), artist: str(d.artist),
       album: str(d.album), cover: str(d.cover), duration: num(d.duration, 1e9), position: num(d.position, 1e9), at: lineAt,
-      paused: d.paused === true, volume: Math.round(num(d.volume, 10)),
+      paused: d.paused === true, still: d.still === true, failure: str(d.failure), volume: Math.round(num(d.volume, 10)),
       shuffle: flag(d.shuffle), repeat: flag(d.repeat), quality: whole(d.quality, 0, 3), maxQuality: whole(d.max_quality, 0, 3),
       playing: whole(d.playing, 0, 3), sleep: whole(d.sleep, -1, 60), sleepLeft: num(d.sleep_left, 3600),
       queue: queueOf(more),
@@ -193,9 +193,10 @@
   }
 
   function kind() { return !model.running ? "off" : !model.signedIn ? "out" : !model.track ? "idle" : "track"; }
+  function failed() { return model.paused ? model.failure : ""; } // gone at once when Play is pressed
   function position() {
     if (seeking) return seeking.to;
-    var p = model.position + (model.paused ? 0 : Math.max(0, Date.now() - model.at));
+    var p = model.position + (model.paused || model.still ? 0 : Math.max(0, Date.now() - model.at));
     return model.duration ? Math.min(p, model.duration) : p;
   }
 
@@ -571,8 +572,8 @@
     left = left.replace(/\(\s*\)|\[\s*\]/g, "").replace(/\s+/g, " ").replace(/^[\s\-|:,.\/&]+|[\s\-|:,\/&]+$/g, "");
     return /[^\s!-\/:-@\[-`{-~\d]/.test(left) ? left : text;
   }
-  function T(text, size, style) {
-    return h(RN.Text, { style: mix({ color: WHITE, fontSize: font(size) }, style), numberOfLines: 1 }, seen(text));
+  function T(text, size, style, lines) {
+    return h(RN.Text, { style: mix({ color: WHITE, fontSize: font(size) }, style), numberOfLines: lines || 1 }, seen(text));
   }
   function P(name, size, color, style) { // the icons are white: `color` dyes them
     return h(RN.Image, { source: { uri: ASSETS + name + ".png" }, style: mix({ width: size, height: size }, color ? { tintColor: color } : null, style) });
@@ -685,12 +686,13 @@
       }
     }
     var top = h(RN.Image, { key: "now-" + now, source: { uri: now || ASSETS + "no-cover.png" }, style: style });
-    return V({ width: COVER, height: COVER }, picture(motion() ? art.before || now : now, style), motion() ? A(mix(style, { opacity: coverIn }), top) : top);
+    return V({ width: COVER, height: COVER }, picture(motion() ? art.before || now : now, style), motion() ? A(mix(style, { opacity: coverIn }), top) : top,
+      failed() ? V({ position: "absolute", left: 0, right: 0, bottom: 0, padding: 14, borderRadius: 12, backgroundColor: "#15131ce6" }, T(failed(), 21, { color: AMBER }, 8)) : null);
   }
 
   function stageSig() {
     var said = noteNow();
-    return JSON.stringify([model.title, model.artist, model.album, coverOf(), art.before, model.small, model.paused, model.volume, model.shuffle, model.repeat,
+    return JSON.stringify([model.title, model.artist, model.album, coverOf(), art.before, model.small, model.paused, failed(), model.volume, model.shuffle, model.repeat,
       model.playing, look, focused, page.name, page.state, intoList(), railIds().length, said && said.text]);
   }
   function Stage() {
@@ -1014,10 +1016,10 @@
     idle: ["Nothing playing", "Pick a song in Spot5."]
   };
   function messageView(view) {
-    var says = SAYS[view];
+    var says = view === "idle" && failed() ? [SAYS.idle[0], failed()] : SAYS[view];
     return [tap("note", says.join(". "), { position: "absolute", left: EDGE, top: EDGE, borderRadius: 14 }, null,
       evening(NOTE_W - 2 * EDGE),
-      V({ position: "absolute", left: 36, top: 36 }, P("dock", 64), T(says[0], 32, { marginTop: 24, fontWeight: "bold" }), T(says[1], 24, { marginTop: 8, color: "#e4e6f0" })))
+      V({ position: "absolute", left: 36, right: 36, top: 36 }, P("dock", 64), T(says[0], 32, { marginTop: 24, fontWeight: "bold" }), T(says[1], 24, { marginTop: 8, color: "#e4e6f0" }, failed() && 4)))
     ].concat(view === "off" ? [] : tap("stop", "Stop Spot5", { position: "absolute", left: EDGE, right: EDGE, top: NOTE_H + 2, height: 56, alignItems: "center", justifyContent: "center", backgroundColor: focused === "stop" ? FAINT : "#00000000" }, null, T("Stop Spot5", 24, { color: DIM })));
   }
 
@@ -1061,7 +1063,7 @@
       page.view = null;
       openPage("next");
     }
-    useModel(function () { return [kind(), focused === "stop"].join(); });
+    useModel(function () { return [kind(), focused === "stop", kind() === "idle" && failed()].join(); });
     var view = kind();
     React.useEffect(function () {
       ui.open = true;

@@ -42,6 +42,8 @@
 #include "service/card_state.hpp"
 #include "service/core_protocol.hpp"
 #include "service/engine.hpp"
+#include "service/failure.hpp"
+#include "service/now_json.hpp"
 #include "service/sleep_timer.hpp"
 #include "shell_sink.hpp"
 #include "update_task.hpp"
@@ -382,6 +384,7 @@ class Core
     void end_engine()
     {
         engine_.reset(); // first: the menu may have to wait for an answer
+        failure_ = {};
         menu_.stop();
     }
 
@@ -678,10 +681,9 @@ class Core
     void publish()
     {
         // Before the state: the player pauses first and then reports, so the pause is in it.
-        if (engine_)
-            if (auto failure = engine_->take_failure())
-                failure_ = std::move(failure);
+        auto failure = engine_ ? engine_->take_failure() : std::nullopt;
         const NowPlaying now = engine_ ? engine_->now_playing() : NowPlaying{};
+        failure_.update(std::move(failure), now.paused, app_.connected());
         const std::int64_t time = hui::sys::monotonic_us();
         published_us_ = time;
 
@@ -707,9 +709,7 @@ class Core
             state["index"] = index;
             state["queue"] = std::move(queue);
             state["context"] = engine_->queue_context();
-            state["now"] = {{"track_id", now.track_id}, {"title", now.title},         {"artist", now.artist},
-                            {"album", now.album},       {"image_url", now.image_url}, {"duration", now.duration_ms},
-                            {"paused", now.paused},     {"lossless", now.lossless}};
+            state["now"] = core::to_json(now);
         }
         if (app_.write()) // else Spot5 is suspended or slow: the newest state goes out later
         {
@@ -728,19 +728,11 @@ class Core
                 position_sent_ms_ = now.position_ms;
             }
             // After the state: a pause that goes with it is known by then.
-            if (failure_)
-                app_.send({{"failure", {{"reason", static_cast<int>(failure_->reason)},
-                                        {"name", failure_->name},
-                                        {"repeated", failure_->repeated}}}});
-            failure_.reset();
+            if (const auto told = failure_.take())
+                app_.send({{"failure", {{"reason", static_cast<int>(told->reason)},
+                                        {"name", told->name},
+                                        {"repeated", told->repeated}}}});
         }
-        else if (!app_.connected() && failure_ && !failure_->repeated &&
-                 !now.track_id.empty())
-            // spot5: drop it only when the music went on (a transient
-            // failure of a queue that continued); an idle player means the
-            // failure stopped the queue - keep it, the app learns it when it
-            // reconnects.
-            failure_.reset();
 
         service::CardState card;
         card.signed_in = engine_ != nullptr;
@@ -758,6 +750,8 @@ class Core
         card.duration_ms = now.duration_ms;
         card.position_ms = now.position_ms;
         card.paused = now.paused;
+        card.still = now.silent && !now.paused;
+        card.failure = failure_.card();
         card.volume = volume_;
         card.device = device_name_;
         if (engine_)
@@ -804,7 +798,7 @@ class Core
     std::uint32_t seeks_ = 0;
     std::string list_context_, list_name_;
     std::string last_state_;
-    std::optional<cspot::TrackFailure> failure_; // for the app
+    service::FailureNews failure_;
     std::int64_t published_us_ = 0, position_sent_us_ = 0;
     std::uint32_t position_sent_ms_ = 0;
 };

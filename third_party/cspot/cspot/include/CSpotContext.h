@@ -1,6 +1,7 @@
 #pragma once
 
 #include <stdint.h>
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <memory>
@@ -26,6 +27,91 @@
 #endif
 
 namespace cspot {
+// spot5: Spotify answered a license request with 429. Everyone who asks for
+// keys (music and the preroll) waits it out together: PlayPlayKeyFetcher
+// checks this inside its license gate before every POST and arms it before
+// the gate is released.
+class LicenseCooldown {
+ public:
+  using Clock = std::chrono::steady_clock;
+
+  // The limit is the account's: signing in again makes a new Context, which
+  // goes on with what is left of it. Kept until the process ends.
+  static std::shared_ptr<LicenseCooldown> of(const std::string& username) {
+    if (username.empty()) {
+      return std::make_shared<LicenseCooldown>();
+    }
+    // Never destroyed: a detached preroll may outlive main().
+    static auto* const mutex = new std::mutex();
+    static auto* const known =
+        new std::unordered_map<std::string, std::shared_ptr<LicenseCooldown>>();
+    std::scoped_lock lock(*mutex);
+    auto& cooldown = (*known)[username];
+    if (!cooldown) {
+      cooldown = std::make_shared<LicenseCooldown>();
+    }
+    return cooldown;
+  }
+
+  // Set before the threads start; the tests use short ones.
+  int64_t baseMs = 5000;            // after the first 429, doubling from there
+  int64_t capMs = 64000;            // a longer Retry-After still wins
+  int64_t holdLimitMs = 10 * 60000; // one track waits this long at most
+
+  // 0 when a request may go out.
+  int64_t remainingMs() const {
+    std::scoped_lock lock(mutex);
+    const auto now = Clock::now();
+    // Rounded up, so 0 really means over.
+    return until <= now ? 0
+                        : std::chrono::ceil<std::chrono::milliseconds>(
+                              until - now)
+                              .count();
+  }
+
+  // Counts a 429 and returns the wait. retryAfterMs: 0 when there was none.
+  int64_t throttled(int64_t retryAfterMs) {
+    std::scoped_lock lock(mutex);
+    int64_t waitMs = baseMs;
+    for (int i = 0; i < streak && waitMs < capMs; ++i) {
+      waitMs *= 2;
+    }
+    ++streak;
+    waitMs = std::max(std::min(waitMs, capMs), retryAfterMs);
+    until = Clock::now() + std::chrono::milliseconds(waitMs);
+    return waitMs;
+  }
+
+  void succeeded() {
+    std::scoped_lock lock(mutex);
+    streak = 0;
+    until = {};
+    lastSuccess = Clock::now();
+  }
+
+  // -1 before the first success.
+  int64_t sinceSuccessMs() const {
+    std::scoped_lock lock(mutex);
+    return lastSuccess == Clock::time_point{}
+               ? -1
+               : std::chrono::duration_cast<std::chrono::milliseconds>(
+                     Clock::now() - lastSuccess)
+                     .count();
+  }
+
+  // For the tests.
+  void reset() {
+    std::scoped_lock lock(mutex);
+    streak = 0;
+    until = lastSuccess = {};
+  }
+
+ private:
+  mutable std::mutex mutex;
+  int streak = 0;  // 429s in a row
+  Clock::time_point until{}, lastSuccess{};
+};
+
 struct Context {
   struct ConfigState {
     // Setup default bitrate to 160
@@ -65,6 +151,26 @@ struct Context {
   };
   std::mutex offersCacheMutex;
   std::unordered_map<std::string, OffersCacheEntry> offersCache;
+
+  // Never null; replaced (LicenseCooldown::of) only before the threads start.
+  std::shared_ptr<LicenseCooldown> licenseCooldown =
+      std::make_shared<LicenseCooldown>();
+
+  // spot5: goes up with each change of audioFormat, so that one that was
+  // changed and changed back is seen too. Under losslessMutex.
+  unsigned qualityGeneration = 0;
+
+  // Changing the quality gives lossless another try.
+  void setAudioFormat(AudioFormat format) {
+    std::scoped_lock lock(losslessMutex);
+    if (config.audioFormat == format) {
+      return;
+    }
+    config.audioFormat = format;
+    ++qualityGeneration;
+    clearFlacExhaustionUnlocked();
+    losslessDisabled = false;
+  }
 
   void clearFlacExhaustionUnlocked() {
     exhaustedFlacTracks = 0;

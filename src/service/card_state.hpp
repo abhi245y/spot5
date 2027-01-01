@@ -19,6 +19,8 @@ struct CardState
     std::string track, title, artist, album, cover, device;
     std::uint32_t duration_ms = 0, position_ms = 0;
     bool paused = true;
+    bool still = false; // not paused, but silent: the position does not go on
+    std::string failure; // why playback stopped; "": it did not, or was only paused
     int volume = 10;
     // The menu's own; only said when signed in.
     bool shuffle = false, repeat = false;
@@ -84,10 +86,13 @@ inline std::string to_json(const CardState &card, std::size_t share = 1)
                                  {"duration", card.duration_ms},
                                  {"position", card.position_ms},
                                  {"paused", card.paused},
+                                 {"still", card.still},
                                  {"volume", card.volume},
                                  {"device", cut(card.device, 60 / share)}};
     if (card.signed_in)
     {
+        if (!card.failure.empty())
+            line["failure"] = cut(card.failure, 360 / share);
         line["shuffle"] = card.shuffle;
         line["repeat"] = card.repeat;
         line["sleep"] = card.sleep;

@@ -8,7 +8,7 @@ cxx=${CXX:-clang++-18}
 cspot=third_party/cspot/cspot
 bell=$cspot/bell
 h=.deps/src/harfbuzz-11.2.1/src # text only; `make deps` fetches it
-[ $# -gt 0 ] || set -- shell_link library search profile home palette resampler connect playback free_ads playplay_gate audio_files flac lossless now_note list_loop lyrics mp4 logs text update
+[ $# -gt 0 ] || set -- shell_link library search profile home palette resampler connect playback free_ads playplay_gate audio_files flac semaphore lossless player notice now_note list_loop lyrics mp4 logs text update
 jobs=()
 for name in "$@"; do
     sources=("tests/${name}_test.cpp")
@@ -19,6 +19,7 @@ for name in "$@"; do
     lyrics) sources+=(src/service/lyrics.cpp) ;;
     logs) sources+=(src/service/log_report.cpp src/service/log_share.cpp) ;;
     shell_link) sources+=(src/app/config.cpp) ;;
+    notice) flags+=(-Ithird_party/cspot/cspot/include) ;;
     now_note)
         sources+=(src/service/now_note.cpp)
         flags+=(-Ithird_party/cspot/cspot/include)
@@ -66,30 +67,44 @@ for name in "$@"; do
             -isystem $bell/external/nanopb \
             -I$cspot/include -I$cspot/src -Ithird_party/cspot/generated)
         ;;
-    lossless)
+    lossless | player)
         case $cxx in
         *clang++*) cc=${CC:-${cxx/clang++/clang}} ;;
         *) cc=${CC:-${cxx/g++/gcc}} ;;
         esac
         nanopb_flags=(-DPB_ENABLE_MALLOC -DPB_FIELD_32BIT -I$bell/external/nanopb -Ithird_party/cspot/generated)
-        "$cc" -O1 -w -fsanitize=address,undefined "${nanopb_flags[@]}" -c $bell/external/nanopb/pb_common.c -o build/tests/lossless_pb_common.o
-        "$cc" -O1 -w -fsanitize=address,undefined "${nanopb_flags[@]}" -c $bell/external/nanopb/pb_decode.c -o build/tests/lossless_pb_decode.o
-        "$cc" -O1 -w -fsanitize=address,undefined "${nanopb_flags[@]}" -c $bell/external/nanopb/pb_encode.c -o build/tests/lossless_pb_encode.o
-        "$cc" -O1 -w -fsanitize=address,undefined "${nanopb_flags[@]}" -c third_party/cspot/generated/protobuf/metadata.pb.c -o build/tests/lossless_metadata.pb.o
-        "$cc" -O1 -w -fsanitize=address,undefined "${nanopb_flags[@]}" -c third_party/cspot/generated/protobuf/storage_resolve.pb.c -o build/tests/lossless_storage_resolve.pb.o
+        "$cc" -O1 -w -fsanitize=address,undefined "${nanopb_flags[@]}" -c $bell/external/nanopb/pb_common.c -o build/tests/${name}_pb_common.o
+        "$cc" -O1 -w -fsanitize=address,undefined "${nanopb_flags[@]}" -c $bell/external/nanopb/pb_decode.c -o build/tests/${name}_pb_decode.o
+        "$cc" -O1 -w -fsanitize=address,undefined "${nanopb_flags[@]}" -c $bell/external/nanopb/pb_encode.c -o build/tests/${name}_pb_encode.o
+        "$cc" -O1 -w -fsanitize=address,undefined "${nanopb_flags[@]}" -c third_party/cspot/generated/protobuf/metadata.pb.c -o build/tests/${name}_metadata.pb.o
+        "$cc" -O1 -w -fsanitize=address,undefined "${nanopb_flags[@]}" -c third_party/cspot/generated/protobuf/storage_resolve.pb.c -o build/tests/${name}_storage_resolve.pb.o
+        "$cc" -O1 -w -fsanitize=address,undefined "${nanopb_flags[@]}" -c third_party/cspot/generated/protobuf/spirc.pb.c -o build/tests/${name}_spirc.pb.o
         sources+=($bell/main/utilities/BellLogger.cpp $bell/main/utilities/NanoPBHelper.cpp \
+            $bell/main/utilities/NanoPBExtensions.cpp \
             $bell/main/platform/linux/WrappedSemaphore.cpp \
             $cspot/src/AudioFilesFetcher.cpp $cspot/src/CDNAudioFile.cpp \
-            $cspot/src/PlayPlayKeyFetcher.cpp $cspot/src/TrackQueue.cpp \
+            $cspot/src/PlaybackState.cpp $cspot/src/PlayPlayKeyFetcher.cpp \
+            $cspot/src/TrackQueue.cpp $cspot/src/TrackReference.cpp \
             $cspot/src/Utils.cpp \
-            build/tests/lossless_pb_common.o build/tests/lossless_pb_decode.o \
-            build/tests/lossless_pb_encode.o build/tests/lossless_metadata.pb.o \
-            build/tests/lossless_storage_resolve.pb.o)
+            build/tests/${name}_pb_common.o build/tests/${name}_pb_decode.o \
+            build/tests/${name}_pb_encode.o build/tests/${name}_metadata.pb.o \
+            build/tests/${name}_storage_resolve.pb.o build/tests/${name}_spirc.pb.o)
         flags=(-DBELL_DISABLE_REGEX -DPB_ENABLE_MALLOC -DPB_FIELD_32BIT \
             -Itests/stubs -isystem $bell/main/io/include -isystem $bell/main/utilities/include \
             -isystem $bell/main/platform -isystem $bell/external/nlohmann_json/include \
             -isystem $bell/external/nanopb -I$cspot/include -I$cspot/src \
             -Ithird_party/cspot/generated)
+        if [ "$name" = player ]; then
+            "$cc" -std=c11 -O1 -w -fsanitize=address,undefined -I$bell/external/drflac \
+                -c $bell/external/drflac/dr_flac.c -o build/tests/player_dr_flac.o
+            sources+=(src/audio/player.cpp $cspot/src/TrackPlayer.cpp $cspot/src/SpircHandler.cpp build/tests/player_dr_flac.o)
+            # Checked iterators: the queue is a deque that changes a lot.
+            flags+=(-D_GLIBCXX_DEBUG -Isrc -isystem $bell/external/tremor -isystem $bell/external/drflac)
+        fi
+        ;;
+    semaphore)
+        sources+=($bell/main/platform/linux/WrappedSemaphore.cpp)
+        flags=(-isystem $bell/main/platform)
         ;;
     flac)
         case $cxx in

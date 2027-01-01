@@ -7,6 +7,7 @@
 #include <deque>
 #include <functional>
 #include <mutex>
+#include <optional>
 #include <string_view>
 #include <thread>
 #include <vector>
@@ -60,7 +61,8 @@ class QueuedTrack {
     PENDING_KEY,
     CDN_REQUIRED,
     READY,
-    FAILED
+    FAILED,
+    RATE_LIMITED  // spot5: the key waits for Context::licenseCooldown
   };
 
   std::shared_ptr<bell::WrappedSemaphore> loadedSemaphore;
@@ -74,6 +76,8 @@ class QueuedTrack {
   std::string identifier;
   bool loading = false;
   std::atomic <bool> abandonned = false;
+  // spot5: the player is silent until this track comes (see keepsAsking).
+  std::atomic<bool> wanted = false;
   // spot5: why state became FAILED
   std::atomic<TrackFailure::Reason> failReason = TrackFailure::Reason::DOWNLOAD;
 
@@ -155,6 +159,25 @@ class QueuedTrack {
 
   void expire();
 
+  // spot5: parks the track, chosen file and all, until the license cooldown
+  // is over, and takes it up again. The lossless phase stands still from
+  // `since`: a request that was throttled does not use it up either.
+  void stepHold(std::chrono::steady_clock::time_point since);
+  void stepResume();
+  // spot5: the quality was changed after the file was chosen. Start over
+  // from the metadata; a parked track has nothing to lose by it.
+  bool qualityChanged() const;
+  void stepReselect();
+  bool wasHeld() const {
+    return firstHeldAt.load() != std::chrono::steady_clock::time_point{};
+  }
+  // Since it was parked the first time.
+  int64_t heldMs() const {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::steady_clock::now() - firstHeldAt.load())
+        .count();
+  }
+
  private:
   std::shared_ptr<cspot::Context> ctx;
 
@@ -177,6 +200,11 @@ class QueuedTrack {
   bool losslessDeadlineStarted = false;
   std::chrono::steady_clock::time_point losslessDeadline{};
   std::chrono::steady_clock::time_point legacyNotBefore{};
+  std::chrono::steady_clock::time_point heldSince{};
+  // Atomic: the player and whoever edits the list look at it too.
+  std::atomic<std::chrono::steady_clock::time_point> firstHeldAt{
+      std::chrono::steady_clock::time_point{}};
+  unsigned askedGeneration = 0;  // Context::qualityGeneration then
   bool refusedFlac24Bit = false;
   bool refusedFlac16Bit = false;
   bool countedFlacExhaustion = false;
@@ -212,6 +240,10 @@ class TrackQueue : public bell::Task {
   // spot5: its title; empty if Spotify never sent one.
   std::string nameOf(const std::shared_ptr<QueuedTrack>& track);
   bool skipTrack(SkipDirection dir, bool expectNotify = true);
+  // spot5: not `initial`, the list was only edited. What the player waits for
+  // or stopped at because of the license cooldown then stays if it is still in
+  // its place: an edit is no reason to start the wait over. True when the
+  // player has to start over.
   bool updateTracks(uint32_t requestedPosition = 0, bool initial = false);
   // Adds tracks after the current list, without touching what plays now
   // (a device paging in a long context it started itself).
@@ -230,20 +262,36 @@ class TrackQueue : public bell::Task {
   size_t tracksRemaining();
   // Starts the track at `index` of the current list (a queue row picked on
   // this device). Returns false if there is no such track.
-  bool jumpTo(size_t index);
+  bool jumpTo(size_t index, uint32_t positionMs = 0);
   // spot5: `track` was given up, so the one after it is queued (only a
   // READY track queues the next by itself). False when none follows.
   bool preloadAfter(const std::shared_ptr<QueuedTrack>& track);
-  // spot5: skipping stopped at `firstFailed`. resumeHalted() starts again
-  // there with fresh entries; false when nothing was stopped. halt(nullptr)
-  // forgets it (the player started over by another way).
-  void halt(const std::shared_ptr<QueuedTrack>& firstFailed);
-  bool resumeHalted();
+  // spot5: playback stopped at `firstFailed`. resumeHalted() starts again
+  // there, at `positionMs`, with fresh entries; false when nothing was
+  // stopped. halt(nullptr) forgets it (the player started over by another
+  // way). seekHalted() is a seek made while it is stopped. False when the
+  // track is not in the queue any more: the list was replaced meanwhile.
+  bool halt(const std::shared_ptr<QueuedTrack>& firstFailed,
+            uint32_t positionMs = 0);
+  // haltAfter(): at the track after `last` (nullptr: at the head), which has no
+  // entry, see consumeTrack(). False when it has one by now, or when something
+  // else was picked or loaded since consumeTrack() gave `selection`.
+  bool haltAfter(const std::shared_ptr<QueuedTrack>& last, unsigned selection);
+  void seekHalted(uint32_t positionMs);
+  bool resumeHalted(uint32_t* positionMs = nullptr);
+  // spot5: the player was stopped because another device plays. No licenses
+  // are asked for until it takes a track again: the limit is the account's,
+  // and that device needs it now. What was loaded ahead is dropped; the list
+  // stays.
+  void abandonPreloaded();
   // A copy of the list and the playing index (-1 when nothing is loaded).
   std::vector<TrackReference> snapshot(int& index);
   TrackInfo getTrackInfo(std::string_view identifier);
+  // spot5: `noRoom` is set when a track is next, but the system refused what its
+  // entry needs, now again. Asking later may work. Its value is for haltAfter().
   std::shared_ptr<QueuedTrack> consumeTrack(
-      std::shared_ptr<QueuedTrack> prevSong, int& offset);
+      std::shared_ptr<QueuedTrack> prevSong, int& offset,
+      std::optional<unsigned>* noRoom = nullptr);
 
   // spot5: the player took `track` and opened its stream: enqueue its
   // track-start event (telemetryTask publishes it). The event fires here,
@@ -296,7 +344,14 @@ class TrackQueue : public bell::Task {
 
   int16_t currentTracksIndex = -1;
   int haltedIndex = -1;  // spot5: see halt()
+  uint32_t haltedPositionMs = 0;
+  // spot5: an entry could not be created; where its track was to start.
+  std::optional<uint32_t> missingPositionMs;
+  std::atomic<bool> playerGone = false;  // spot5: see abandonPreloaded()
   unsigned loadCount = 0;
+  // spot5: changes whenever something else is to be played: a list that is
+  // loaded or replaced, a skip, a jump. Not when a song just follows another.
+  unsigned selection = 0;
   // spot5: the PlayPlay license endpoint refused the key (403) at least once
   // this session - the token this build carries is stale. Latched on the
   // queue thread; from then on the dead token is not requested again and the
@@ -312,10 +367,22 @@ class TrackQueue : public bell::Task {
   bool taskEntered = false;
 
   void processTrack(std::shared_ptr<QueuedTrack> track);
+  // spot5: whether a license request for the track still makes sense. Asked
+  // again right before it goes out (with the license gate's mutex held:
+  // nothing may wait for the gate with tracksMutex).
+  bool keepsAsking(const std::shared_ptr<QueuedTrack>& track);
+  // spot5: a track the player gave up waiting for was picked again: it may
+  // load after all. Call with tracksMutex.
+  void rearm(const std::shared_ptr<QueuedTrack>& track);
+  // spot5: how many entries an edit of the list leaves alone (see
+  // updateTracks): up to the one the player took last, if that is held or
+  // comes after one that was given up; else 0. Call with tracksMutex.
+  size_t heldEntries();
   void enqueueTelemetryUnlocked(const std::shared_ptr<QueuedTrack>& track,
                                 bool isSequential);
   // spot5: drains pendingTelemetry on its own thread (see above).
   void telemetryTask();
+  // spot5: false also when the entry could not be created, see consumeTrack().
   bool queueNextTrack(int offset = 0, uint32_t positionMs = 0);
   bool skipTrackUnlocked(SkipDirection dir, bool expectNotify);
 };

@@ -42,8 +42,13 @@ class TrackPlayer : bell::Task {
       DataCallback;
   // spot5: the last track of the queue is decoded (not yet heard).
   typedef std::function<void()> EOFCallback;
-  // spot5: a track was given up; `halt` says playback must pause.
-  typedef std::function<void(const TrackFailure&, bool halt)> FailedCallback;
+  // spot5: a track was given up. With `halt` playback must stop: the callback
+  // calls it, and pauses if it says true, with no reset coming in between. When
+  // one came before, the failure is about what played until then: it does
+  // neither, and returns false.
+  typedef std::function<bool(const TrackFailure&,
+                             const std::function<bool()>& halt)>
+      FailedCallback;
 
   TrackPlayer(std::shared_ptr<cspot::Context> ctx,
               std::shared_ptr<cspot::TrackQueue> trackQueue,
@@ -56,6 +61,20 @@ class TrackPlayer : bell::Task {
   void setDataCallback(DataCallback callback);
   // spot5: true once everything given to the data callback was played.
   void setDrainedCallback(std::function<bool()> callback) { drained = callback; }
+  // spot5: true once when the music stops because Spotify limits the key
+  // requests (QueuedTrack::State::RATE_LIMITED): the position stands still.
+  // False when there is sound again, or nothing is waited for any more.
+  void setHeldCallback(std::function<void(bool)> callback) { heldCallback = callback; }
+  // spot5: what the user is told about it: true while Spotify's wait runs and
+  // the music goes on by itself after it. False as soon as that is not so:
+  // paused, skipped, given up, or only the network is slow.
+  void setLimitedCallback(std::function<void(bool)> callback) { limitedCallback = callback; }
+  // spot5: whether playback is paused, as the user left it. A track that is
+  // still loading starts that way; resetState() says what the next one does.
+  void setStartPaused(bool paused) { startPaused = paused; }
+  bool startsPaused() const { return startPaused; }
+  // spot5: resetState() was called and the player has not started over yet.
+  bool resetPending() const { return pendingReset; }
 
   // CDNTrackStream::TrackInfo getCurrentTrackInfo();
   void seekMs(size_t ms);
@@ -93,6 +112,7 @@ class TrackPlayer : bell::Task {
   TrackLoadedCallback trackLoaded;
   DataCallback dataCallback = nullptr;
   std::function<bool()> drained;
+  std::function<void(bool)> heldCallback, limitedCallback;
   EOFCallback eofCallback;
   FailedCallback failedCallback;
 
@@ -137,6 +157,10 @@ class TrackPlayer : bell::Task {
   // Navigation - resetState() - deliberately does not, so Next or seek never
   // cuts a running ad short.
   void cancelPrerollTeardown();
+
+  // spot5: nothing is left to decode. False when a seek waits: it goes on there.
+  // One that comes later finds decodedToEnd, and resets the player.
+  bool commitEnd();
 
   std::mutex runningMutex;
   std::mutex startMutex;

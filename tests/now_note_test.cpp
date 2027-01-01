@@ -27,6 +27,7 @@ int main()
     song.duration_ms = 200000;
     song.position_ms = 1000;
     song.paused = false;
+    song.silent = false;
     {
         service::NowNote note;
         note.set_path(path);
@@ -81,6 +82,19 @@ int main()
         note.set_on(true);
         note.update(song, 37 * kSecond, 132);
         assert(there());
+
+        // Held or still loading: readers must not count the position on.
+        song.paused = false;
+        note.update(song, 39 * kSecond, 134);
+        assert(read()["paused"] == false);
+        song.silent = true;
+        note.update(song, 41 * kSecond, 136);
+        assert(read()["paused"] == true && read()["updated"] == 136);
+        note.update(song, 50 * kSecond, 145);
+        assert(read()["updated"] == 136); // the position stands still, no write
+        song.silent = false;
+        note.update(song, 51 * kSecond, 146);
+        assert(read()["paused"] == false);
     }
     assert(!there()); // gone with the engine
     assert(access((path + ".tmp").c_str(), F_OK) != 0);

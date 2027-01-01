@@ -38,6 +38,7 @@ class CliPlayer : public bell::Task {
   std::atomic<bool> isRunning = true;
   std::mutex runningMutex;
   std::atomic<bool> playlistEnd = false;
+  std::atomic<int> endedPlayback = 0;
 
   std::string streamTrackId, playTrackId;
   std::mutex trackMutex;
