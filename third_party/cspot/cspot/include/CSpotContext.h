@@ -53,9 +53,9 @@ class LicenseCooldown {
     return cooldown;
   }
 
-  // Measured on a PS5: a limited account gets its next key only after about
-  // five minutes without any request. Asking again after 5 s to 3 min was
-  // always refused, and each time the five minutes began anew.
+  // Measured on a PS5: a limited account got its next key after about five
+  // and a half minutes without any request (once not even then). Asking again
+  // after 5 s to 3 min was always refused, and kept the limit alive.
   // Set before the threads start; the tests use short ones.
   int64_t baseMs = 330000;          // after the first 429, doubling from there
   int64_t capMs = 330000;           // a longer Retry-After still wins
