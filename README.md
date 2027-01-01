@@ -71,7 +71,7 @@
 | <img src="docs/screenshots/profile.jpg" alt="Your profile"> | <img src="docs/screenshots/whats-new.jpg" alt="What's new"> |
 | Your profile | What's new |
 
-The songs, covers and names in these pictures are made up.
+The songs, covers and names in these pictures are made up, except in the song menu picture.
 
 ## Requirements
 
