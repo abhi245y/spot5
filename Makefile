@@ -80,6 +80,7 @@ CORE_SOURCES := helper/core.cpp helper/shell_sink.cpp helper/core_system.cpp \
 	src/service/update_release.cpp src/service/update_http.cpp \
 	src/service/log_report.cpp src/service/log_share.cpp \
 	helper/card_menu.cpp src/service/browser.cpp src/service/home.cpp src/service/library.cpp src/service/lyrics.cpp \
+	src/service/page_store.cpp \
 	src/app/config.cpp
 # The updater unpacks release zips and the logs go into one: zlib, from the source the deps step fetches.
 ZLIB := .deps/native/zlib/zlib-1.3.2

@@ -37,6 +37,10 @@ constexpr std::int64_t kArtworkWaitMs = 45000;
 constexpr std::uint32_t kPairingHoldMs = 15000;
 // So often may the core end by itself before the app plays without it.
 constexpr int kMaxCoreFailures = 3;
+// Spotify limits how many songs an account may start, not how many pages it opens, and does not say
+// where the limit is. A guess, for real logs to correct: this many new songs in 10 minutes is skipping.
+constexpr std::size_t kManySongs = 8;
+constexpr std::int64_t kSlowMs = 10 * 60 * 1000;
 
 std::int64_t now_ms()
 {
@@ -208,6 +212,8 @@ void Controller::handle_commands()
             session_.reset(); // first: a fetch that still runs would save them again
             std::remove(paths::kHome.c_str()); // that account's Home and Library
             std::remove(paths::kLibrary.c_str());
+            if (const std::string user = status().username; !user.empty())
+                service::PageStore::erase(paths::kPages, user); // and its pages
             set_recent_searches({});
             search_query_.clear();
             page_ = {};
@@ -263,6 +269,8 @@ void Controller::handle_commands()
             library_asked_ms_ = 0; // fetched again with its art
             if (session_)
                 session_->browser().forget_library();
+            else if (const std::string user = status().username; !user.empty())
+                service::PageStore::erase(paths::kPages, user);
             {
                 std::scoped_lock guard(lock_);
                 std::erase_if(requests_, [](const screens::Request &request) { return request.kind == screens::Request::Kind::remember_search; });
@@ -702,6 +710,7 @@ void Controller::forget_profile()
     profile_ = {};
     profile_page_ms_ = 0;
     profile_fetching_ = false;
+    song_times_.clear(); // another account
 }
 
 void Controller::step_browser()
@@ -800,7 +809,9 @@ void Controller::step_browser()
         if (artist->card.uri == artist_uri_)
         {
             std::scoped_lock guard(lock_);
-            // A second answer changes nothing, unless it is a page after a failure (opened again).
+            // A second answer is newer than a stored page, or a page after a failure (opened
+            // again). A failure never takes a page away.
+            const bool newer = status_.artist && artist->error.empty();
             const bool waiting = status_.artist && (status_.artist->loading ||
                                                     (!status_.artist->error.empty() && artist->error.empty()));
             if (waiting && !artist->error.empty())
@@ -809,7 +820,7 @@ void Controller::step_browser()
                 named->card = status_.artist->card; // the page says so, under the name it had
                 artist = std::move(named);
             }
-            if (waiting)
+            if (waiting || newer)
                 status_.artist = std::move(artist);
         }
     }
@@ -830,9 +841,10 @@ void Controller::step_browser()
     // A page's track list, then details as they arrive.
     if (std::optional<service::Resolved> opened = browser.take_opened())
     {
-        // Else: another page's, or a second answer. Tracks after a failure count (opened again).
+        // Else: another page's. A second answer counts when its tracks differ: Spotify's after an
+        // old stored list, or tracks after a failure (opened again).
         if (opened->context_uri == page_.card.uri &&
-            (page_.loading || (!page_.error.empty() && !opened->tracks.empty())))
+            (page_.loading || ((opened->emptied || !opened->tracks.empty()) && opened->tracks != page_uris_)))
         {
             // A song radio's page becomes Spotify's radio playlist (keeping
             // the song's cover and name until the playlist has its own).
@@ -976,6 +988,10 @@ void Controller::handle_request(const screens::Request &request)
             resolved.tracks = page_uris_;
             resolved.shuffle = request.play.shuffle;
             std::size_t start = static_cast<std::size_t>(std::max(0, request.play.index));
+            // A newer list came between the press and now: still the song that was pressed.
+            if (!request.uris.empty() && (start >= page_uris_.size() || page_uris_[start] != request.uris[0]))
+                if (const auto at = std::find(page_uris_.begin(), page_uris_.end(), request.uris[0]); at != page_uris_.end())
+                    start = static_cast<std::size_t>(at - page_uris_.begin());
             if (resolved.shuffle)
             {
                 std::minstd_rand random(static_cast<std::uint32_t>(now_ms()));
@@ -1402,6 +1418,19 @@ void Controller::set_step(screens::Step step)
 void Controller::publish_now_playing()
 {
     NowPlaying now = session_->engine().now_playing();
+    if (!now.title.empty() && now.track_id != counted_song_)
+    {
+        counted_song_ = now.track_id;
+        const std::int64_t at = now_ms();
+        song_times_.push_back(at);
+        while (at - song_times_.front() > kSlowMs)
+            song_times_.pop_front();
+        if (song_times_.size() >= kManySongs)
+        {
+            song_times_.clear(); // said once, then counted anew
+            set_notice("Take it slow for a few minutes. Skipping through many songs can make Spotify pause your music.");
+        }
+    }
     std::scoped_lock guard(lock_);
     const NowPlaying &was = status_.now_playing;
     if (!now.title.empty() && (now.track_id != was.track_id || now.paused != was.paused))

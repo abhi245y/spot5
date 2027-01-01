@@ -172,6 +172,8 @@ class Controller
     bool configured_ = false;  // settings_ holds the saved settings
     bool volume_told_ = false;       // once
     bool refused_told_ = false;      // once for each refusal of the login
+    std::string counted_song_;             // the last one in song_times_
+    std::deque<std::int64_t> song_times_;  // when each song of the last 10 minutes began
     std::int64_t home_asked_ms_ = 0; // last refresh request, to keep calls rare
     std::int64_t artwork_since_ms_ = 0; // launch: when Step::artwork began
     std::int64_t library_asked_ms_ = 0; // last library request, to keep calls rare

@@ -46,6 +46,73 @@ std::int64_t now_ms()
     return duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
 }
 
+// Requests to Spotify in the last 10 minutes, by what they were for: counted, not limited.
+// One Browser at a time, and only its worker thread, so no lock.
+const char *g_asking = "other"; // the job that runs
+std::deque<std::pair<std::int64_t, const char *>> g_requests;
+std::int64_t g_reported_ms = 0;
+
+void forget_old_requests()
+{
+    while (!g_requests.empty() && now_ms() - g_requests.front().first > 10 * 60 * 1000)
+        g_requests.pop_front();
+}
+
+void count_request()
+{
+    if (g_requests.empty())
+        g_reported_ms = now_ms(); // the first line comes a minute later
+    g_requests.emplace_back(now_ms(), g_asking);
+    forget_old_requests();
+}
+
+// One line a minute while there is something to say.
+void report_requests()
+{
+    const std::int64_t now = now_ms();
+    forget_old_requests();
+    if (g_requests.empty() || now - g_reported_ms < 60 * 1000)
+        return;
+    g_reported_ms = now;
+    std::map<std::string, int> kinds;
+    for (const auto &[at, kind] : g_requests)
+        ++kinds[kind];
+    std::string list;
+    for (const auto &[kind, count] : kinds)
+        list += (list.empty() ? "" : ", ") + kind + " " + std::to_string(count);
+    hui::sys::log("[WEB] last 10 min: %zu requests (%s)", g_requests.size(), list.c_str());
+}
+
+// A page that came from the store. No names in the log.
+void from_store(const char *what, std::int64_t age_ms)
+{
+    hui::sys::log("[STORE] %s from the PS5, %lld min old", what, static_cast<long long>(age_ms / 60000));
+}
+
+// Home's and the Library's Liked Songs -> the user's own, which plays.
+std::string context_of(const std::string &uri, const std::string &username)
+{
+    return library::playable_uri(home::playable_uri(uri, username), username);
+}
+
+// ... and what the list is kept under, without the username in it.
+std::string list_key(const std::string &context)
+{
+    const bool liked = context.rfind("spotify:user:", 0) == 0 && context.ends_with(":collection");
+    return liked ? screens::kLikedSongs : context;
+}
+
+const char *list_word(const std::string &context)
+{
+    return context.rfind("spotify:album:", 0) == 0 ? "album" : "playlist";
+}
+
+void shuffle(std::vector<std::string> &tracks)
+{
+    std::minstd_rand random(static_cast<std::uint32_t>(now_ms()));
+    std::shuffle(tracks.begin(), tracks.end(), random);
+}
+
 // One authorised spclient call. Status 0 means it never got an answer.
 Reply call(cspot::AccessKeyFetcher &keys, const std::string &path, const char *accept,
            const std::string *post_body = nullptr, const char *log_label = nullptr)
@@ -69,6 +136,7 @@ Reply call(cspot::AccessKeyFetcher &keys, const std::string &path, const char *a
         if (accept)
             headers.push_back({"Accept", accept});
         std::unique_ptr<bell::HTTPClient::Response> response;
+        count_request();
         if (post_body)
         {
             headers.push_back({"Content-Type", "application/protobuf"});
@@ -153,6 +221,7 @@ Reply pathfinder(cspot::AccessKeyFetcher &keys, const char *operation, const std
                                              {"app-platform", "WebPlayer"},
                                              {"Content-Type", "application/json"},
                                              {"Accept", "application/json"}};
+        count_request();
         auto response = bell::HTTPClient::post("https://api-partner.spotify.com/pathfinder/v1/query", headers,
                                                std::vector<std::uint8_t>(body.begin(), body.end()));
         reply.body = std::string(response->body());
@@ -175,7 +244,7 @@ Reply pathfinder(cspot::AccessKeyFetcher &keys, const char *operation, const std
 } // namespace
 
 Browser::Browser(std::shared_ptr<cspot::Context> ctx, std::string timezone, bool saved)
-    : ctx_(std::move(ctx)), timezone_(std::move(timezone))
+    : ctx_(std::move(ctx)), timezone_(std::move(timezone)), keeps_(saved)
 {
     // spot5: the context's fetcher when there is one - the queue and the
     // browser then share one token session, so a device_id mints one
@@ -408,6 +477,30 @@ void Browser::forget_library()
     library_fetched_ms_ = 0;
     // library_kept_ belongs to the worker; a fresh fetch replaces it, and its
     // wide art is still valid (only URLs).
+    Job job; // the pages belong to the worker too
+    job.kind = Job::Kind::forget_pages;
+    jobs_.push_front(std::move(job));
+    wake_.notify_all();
+}
+
+PageStore *Browser::store()
+{
+    const std::string &user = ctx_->config.username;
+    if (!keeps_ || user.empty())
+        return nullptr;
+    if (!store_ || store_user_ != user) // another account's is not read
+    {
+        store_user_ = user;
+        store_ = std::make_unique<PageStore>(app::paths::kPages, user, now_ms);
+    }
+    return store_.get();
+}
+
+void Browser::housekeeping()
+{
+    if (store_)
+        store_->tick();
+    report_requests();
 }
 
 std::string Browser::operation_id(const char *name, const char *built_in) const
@@ -625,7 +718,12 @@ void Browser::run()
         Job job;
         {
             std::unique_lock guard(lock_);
-            wake_.wait(guard, [this] { return stop_ || !jobs_.empty(); });
+            while (!wake_.wait_for(guard, std::chrono::seconds(10), [this] { return stop_ || !jobs_.empty(); }))
+            {
+                guard.unlock();
+                housekeeping();
+                guard.lock();
+            }
             if (stop_)
                 return;
             job = std::move(jobs_.front());
@@ -633,6 +731,7 @@ void Browser::run()
             working_ = !aside(job);
         }
         work(std::move(job));
+        housekeeping();
         std::scoped_lock guard(lock_);
         working_ = false;
     }
@@ -661,6 +760,11 @@ bool Browser::serve_waiting()
 
 void Browser::work(Job job)
 {
+    // In the order of Job::Kind: what its requests are counted as.
+    static constexpr const char *kAsking[] = {"home",    "lists",   "lists",   "rows",  "library", "artists",
+                                              "lyrics",  "canvas",  "search",  "profile", "profile", "saves",
+                                              "saves",   "saves",   "colors",  "other"};
+    const char *const outer = std::exchange(g_asking, kAsking[static_cast<int>(job.kind)]); // a refresh serves others
     // Replies are network input: a surprise in one must not end the app.
     try
     {
@@ -671,20 +775,27 @@ void Browser::work(Job job)
             {
                 sections_.clear();
                 entities_.clear();
+                if (PageStore *kept = store())
+                    kept->clear();
             }
             fetch_home();
             break;
         case Job::Kind::resolve:
         {
-            Resolved resolved = fetch_tracks(job.play);
+            Resolved resolved = resolve_list(job.play);
             std::scoped_lock guard(lock_);
             resolved_ = std::move(resolved);
             break;
         }
         case Job::Kind::open:
         {
-            Resolved opened = job.radio ? fetch_radio(job.uri) : fetch_tracks({job.uri, false});
-            opened.context_uri = job.uri; // the card's own URI (Liked Songs), or the radio's track
+            if (!job.radio)
+            {
+                open_list(job.uri);
+                break;
+            }
+            Resolved opened = fetch_radio(job.uri);
+            opened.context_uri = job.uri; // the radio's track
             std::scoped_lock guard(lock_);
             opened_ = std::move(opened);
             break;
@@ -724,6 +835,10 @@ void Browser::work(Job job)
             break;
         case Job::Kind::colors:
             fetch_colors(job.uri);
+            break;
+        case Job::Kind::forget_pages:
+            if (PageStore *kept = store())
+                kept->clear();
             break;
         }
     }
@@ -768,6 +883,7 @@ void Browser::work(Job job)
         else if (job.kind == Job::Kind::save)
             saved_.push_back({job.uri, job.place, job.on, kNotSaved, true});
     }
+    g_asking = outer;
 }
 
 void Browser::set_timezone(std::string timezone)
@@ -937,6 +1053,27 @@ void Browser::fetch_library()
 void Browser::fetch_lyrics(const service::lyrics::Song &song)
 {
     static std::atomic<std::int64_t> quiet_lrclib{0}, quiet_lastwave{0}; // one asked for less (HTTP 429)
+    const auto publish = [this](std::shared_ptr<screens::Lyrics> lyrics) {
+        std::scoped_lock guard(lock_);
+        lyrics_ = std::move(lyrics);
+    };
+    std::string stored; // what shows from the PS5, as JSON text
+    bool stored_synced = false;
+    if (PageStore *kept = store())
+        if (const auto entry = kept->get(PageStore::Kind::lyrics, song.uri))
+        {
+            auto lyrics = std::make_shared<screens::Lyrics>();
+            lyrics->uri = song.uri;
+            if (pages::decode(entry->body, *lyrics))
+            {
+                stored = entry->body.dump();
+                stored_synced = lyrics->synced;
+                from_store("lyrics", entry->age_ms);
+                publish(std::move(lyrics));
+                if (entry->fresh)
+                    return;
+            }
+        }
     auto found = std::make_shared<screens::Lyrics>();
     found->uri = song.uri;
     found->loading = false;
@@ -988,8 +1125,17 @@ void Browser::fetch_lyrics(const service::lyrics::Song &song)
         found->failed = false;
     hui::sys::log("[HOME] lyrics: %zu lines%s%s%s", found->lines.size(), found->synced ? ", timed" : "",
                   found->source.empty() ? "" : ", from ", found->source.c_str());
-    std::scoped_lock guard(lock_);
-    lyrics_ = std::move(found);
+    if (!stored.empty() && (found->lines.empty() || (stored_synced && !found->synced)))
+        return; // the stored words stay
+    if (!found->lines.empty())
+        if (PageStore *kept = store())
+        {
+            const nlohmann::json body = pages::encode(*found);
+            kept->put(PageStore::Kind::lyrics, song.uri, body);
+            if (body.dump() == stored)
+                return;
+        }
+    publish(std::move(found));
 }
 
 // ponytail: the clip (about 2 MB) loads on this thread, so a page opened in that second waits for it.
@@ -1103,6 +1249,8 @@ void Browser::send_save(const Job &job)
         graphql("applyCurations", library::kApplyCurations, library::save_variables(job.uri, job.place, job.on));
     if (reply.status != 200 || !library::parse_save(reply.body))
         saved.error = reply.status == 401 ? outdated("save songs") : kNotSaved;
+    else // that list has changed. Without opening the store: the core has none
+        PageStore::forget_list(keeps_ ? app::paths::kPages : app::paths::kPagesFromCore, ctx_->config.username, job.place);
     hui::sys::log("[HOME] save %s: HTTP %d%s", job.on ? "on" : "off", reply.status, saved.error.empty() ? "" : ", refused");
     std::scoped_lock guard(lock_);
     saved_.push_back(std::move(saved));
@@ -1110,10 +1258,40 @@ void Browser::send_save(const Job &job)
 
 void Browser::fetch_artist(const std::string &uri)
 {
+    const auto publish = [this](std::shared_ptr<screens::ArtistPage> page) {
+        std::scoped_lock guard(lock_);
+        artist_ = std::move(page);
+    };
+    std::string stored; // what shows from the PS5, as JSON text
+    if (PageStore *kept = store())
+        if (const auto found = kept->get(PageStore::Kind::artist, uri))
+            if (auto page = std::make_shared<screens::ArtistPage>(); pages::decode(found->body, *page))
+            {
+                stored = found->body.dump();
+                from_store("artist", found->age_ms);
+                publish(std::move(page));
+                if (found->fresh)
+                    return;
+            }
     auto page = std::make_shared<screens::ArtistPage>();
     page->card.uri = uri;
-    const Reply reply = graphql("queryArtistOverview", library::kArtistOverview, library::artist_variables(uri));
-    if (reply.status != 200 || !library::parse_artist(reply.body, *page))
+    Reply reply;
+    bool read = false;
+    try
+    {
+        reply = graphql("queryArtistOverview", library::kArtistOverview, library::artist_variables(uri));
+        read = reply.status == 200 && library::parse_artist(reply.body, *page);
+    }
+    catch (const std::exception &e)
+    {
+        if (stored.empty())
+            throw; // work() tells the page
+        hui::sys::log("[HOME] artist: %s", e.what());
+    }
+    const bool empty = page->top.empty() && page->albums.empty() && page->singles.empty();
+    if (!stored.empty() && (!read || empty))
+        return; // the stored page stays, without an error
+    if (!read)
     {
         page->loading = false;
         page->error = reply.status == 401 ? outdated("open artist pages")
@@ -1121,12 +1299,42 @@ void Browser::fetch_artist(const std::string &uri)
     }
     hui::sys::log("[HOME] artist %s: %zu top tracks, header %s", uri.c_str(), page->top.size(),
                   page->card.wide.empty() ? "none" : "yes");
-    std::scoped_lock guard(lock_);
-    artist_ = std::move(page);
+    if (read && !empty)
+        if (PageStore *kept = store())
+        {
+            const nlohmann::json body = pages::encode(*page);
+            kept->put(PageStore::Kind::artist, uri, body);
+            if (body.dump() == stored)
+                return; // the same page as the one that shows
+        }
+    publish(std::move(page));
 }
 
 void Browser::fetch_details(Job job)
 {
+    // Rows on the PS5 show at once, old ones too; only the missing and old ones are asked.
+    if (PageStore *kept = job.tries == 0 ? store() : nullptr)
+    {
+        std::vector<screens::TrackRow> here;
+        std::vector<std::string> ask;
+        for (const std::string &uri : job.uris)
+        {
+            screens::TrackRow row;
+            const auto found = kept->get(PageStore::Kind::row, uri);
+            const bool readable = found && pages::decode(found->body, row);
+            if (readable)
+                here.push_back(std::move(row));
+            if (!readable || !found->fresh)
+                ask.push_back(uri);
+        }
+        if (!here.empty())
+        {
+            hui::sys::log("[STORE] %zu rows from the PS5", here.size());
+            std::scoped_lock guard(lock_);
+            described_.insert(described_.end(), here.begin(), here.end());
+        }
+        job.uris = std::move(ask);
+    }
     std::vector<std::string> missing;
     bool failed = false;
     for (std::size_t first = 0; first < job.uris.size(); first += kTraitsBatch)
@@ -1151,6 +1359,10 @@ void Browser::fetch_details(Job job)
         for (const std::string &uri : batch)
             if (failed || !rows.count(uri))
                 missing.push_back(uri);
+        if (PageStore *kept = store(); kept && !failed)
+            for (const auto &[uri, row] : rows)
+                if (!row.title.empty())
+                    kept->put(PageStore::Kind::row, uri, pages::encode(row));
         std::scoped_lock guard(lock_);
         for (auto &[uri, row] : rows)
             described_.push_back(std::move(row));
@@ -1198,7 +1410,7 @@ Resolved Browser::fetch_radio(const std::string &track_uri)
     }
     screens::PlayRequest playlist;
     playlist.uri = mix;
-    Resolved resolved = fetch_tracks(playlist);
+    Resolved resolved = fetch_tracks(playlist, false);
     // Its title and radio artwork.
     const std::string request = home::metadata_request({mix}, metadata_header());
     const Reply traits = call(*keys_, "extended-metadata/v0/extended-metadata", "application/protobuf", &request);
@@ -1214,16 +1426,109 @@ Resolved Browser::fetch_radio(const std::string &track_uri)
     return resolved;
 }
 
-Resolved Browser::fetch_tracks(const screens::PlayRequest &request)
+// A stored list shows at once. An old one is asked again, and shows anew only when it differs.
+void Browser::open_list(const std::string &uri)
+{
+    const std::string context = context_of(uri, ctx_->config.username);
+    const auto publish = [&](Resolved opened) {
+        opened.context_uri = uri; // the card's own URI (Liked Songs)
+        std::scoped_lock guard(lock_);
+        opened_ = std::move(opened);
+    };
+    Resolved stored;
+    bool fresh = false;
+    std::vector<screens::TrackRow> rows;
+    if (PageStore *kept = store())
+        if (const auto found = kept->get(PageStore::Kind::tracks, list_key(context));
+            found && pages::decode(found->body, stored.tracks))
+        {
+            fresh = found->fresh;
+            from_store(list_word(context), found->age_ms);
+            // The rows that need no asking come with the list (old ones when the page asks).
+            // Only the first: the page asks for the others as it is scrolled.
+            for (const std::string &track : stored.tracks)
+            {
+                if (rows.size() == 100)
+                    break;
+                screens::TrackRow row;
+                if (const auto known = kept->get(PageStore::Kind::row, track);
+                    known && known->fresh && pages::decode(known->body, row))
+                    rows.push_back(std::move(row));
+            }
+        }
+    const bool have = !stored.tracks.empty();
+    if (have)
+    {
+        {
+            std::scoped_lock guard(lock_);
+            described_.insert(described_.end(), rows.begin(), rows.end());
+        }
+        publish(stored);
+        if (fresh)
+            return;
+    }
+    try
+    {
+        Resolved asked = fetch_tracks({uri, false}, true);
+        if (have && asked.emptied)
+            asked.error = "This list is empty now.";
+        if (!have || asked.emptied || (!asked.tracks.empty() && asked.tracks != stored.tracks))
+            publish(std::move(asked));
+    }
+    catch (const std::exception &e)
+    {
+        if (!have)
+            throw; // work() tells the page
+        hui::sys::log("[HOME] list: %s", e.what());
+    }
+}
+
+// To play a card: a fresh stored list, else Spotify's, else the stored one.
+Resolved Browser::resolve_list(const screens::PlayRequest &request)
+{
+    Resolved stored;
+    stored.context_uri = context_of(request.uri, ctx_->config.username);
+    stored.shuffle = request.shuffle;
+    bool fresh = false;
+    std::int64_t age_ms = 0;
+    if (PageStore *kept = store())
+        if (const auto found = kept->get(PageStore::Kind::tracks, list_key(stored.context_uri));
+            found && pages::decode(found->body, stored.tracks))
+        {
+            fresh = found->fresh;
+            age_ms = found->age_ms;
+        }
+    if (!fresh)
+    {
+        try
+        {
+            Resolved asked = fetch_tracks(request, true);
+            if (!asked.tracks.empty() || asked.emptied || stored.tracks.empty())
+                return asked;
+        }
+        catch (const std::exception &e)
+        {
+            if (stored.tracks.empty())
+                throw;
+            hui::sys::log("[HOME] list: %s", e.what());
+        }
+    }
+    from_store(list_word(stored.context_uri), age_ms);
+    if (stored.shuffle)
+        shuffle(stored.tracks);
+    return stored;
+}
+
+Resolved Browser::fetch_tracks(const screens::PlayRequest &request, bool keep)
 {
     Resolved resolved;
-    resolved.context_uri =
-        library::playable_uri(home::playable_uri(request.uri, ctx_->config.username), ctx_->config.username);
+    resolved.context_uri = context_of(request.uri, ctx_->config.username);
     resolved.shuffle = request.shuffle;
     // Artists and similar resolve to their top tracks / radio on the server.
     const Reply reply = call(*keys_, "context-resolve/v1/" + resolved.context_uri, nullptr);
     const auto json = parse_reply(reply.body);
-    if (reply.status == 200 && json.is_object() && json.contains("pages"))
+    const bool answered = reply.status == 200 && json.is_object() && json.contains("pages");
+    if (answered)
     {
         for (const auto &page : json["pages"])
             for (const auto &track : page.value("tracks", nlohmann::json::array()))
@@ -1233,13 +1538,18 @@ Resolved Browser::fetch_tracks(const screens::PlayRequest &request)
                     resolved.tracks.push_back(uri);
             }
     }
-    if (resolved.shuffle)
+    resolved.emptied = answered && resolved.tracks.empty();
+    if (PageStore *kept = keep ? store() : nullptr)
     {
-        std::minstd_rand random(static_cast<std::uint32_t>(now_ms()));
-        std::shuffle(resolved.tracks.begin(), resolved.tracks.end(), random);
+        if (!resolved.tracks.empty())
+            kept->put(PageStore::Kind::tracks, list_key(resolved.context_uri), pages::encode(resolved.tracks));
+        else if (resolved.emptied)
+            kept->drop(PageStore::Kind::tracks, list_key(resolved.context_uri));
     }
+    if (resolved.shuffle)
+        shuffle(resolved.tracks);
     if (resolved.tracks.empty())
-        resolved.error = reply.status == 200 ? "This can't be played here yet"
+        resolved.error = answered ? "This can't be played here yet"
                                              : "Couldn't load it. Try again in a moment.";
     hui::sys::log("[HOME] resolved %s: %zu tracks%s", resolved.context_uri.c_str(),
                   resolved.tracks.size(), resolved.shuffle ? " (shuffled)" : "");
@@ -1284,6 +1594,7 @@ void Browser::fetch_profile(const std::string &username)
             }
             if (!token.empty() && !stopping)
             {
+                count_request();
                 auto response = bell::HTTPClient::get(
                     "https://api.spotify.com/v1/me",
                     {{"Authorization", "Bearer " + token},

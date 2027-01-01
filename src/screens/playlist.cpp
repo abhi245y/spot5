@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <map>
 #include <set>
 
@@ -125,6 +126,8 @@ class Playlist final : public Screen
             asked_.clear();
             pill_.snap(focus_rect(*page));
         }
+        else if (last_ && last_ != model.page && row_ < static_cast<int>(last_->tracks.size()) && !page->tracks.empty())
+            keep_row(last_->tracks[static_cast<std::size_t>(row_)].uri, page->tracks);
         if (!uri_.empty())
             last_ = model.page;
         const int rows = static_cast<int>(page->tracks.size());
@@ -149,6 +152,8 @@ class Playlist final : public Screen
                 request.play.shuffle = action_ == 1;
             else
                 request.play.index = row_;
+            if (zone_ == Zone::list && row_ < rows)
+                request.uris = {page->tracks[static_cast<std::size_t>(row_)].uri}; // a newer list may come first
             if (zone_ == Zone::actions || row_ < rows)
             {
                 context_.requests.push_back(request);
@@ -240,6 +245,22 @@ class Playlist final : public Screen
     int visible_rows() const
     {
         return static_cast<int>((kListBottom - kListTop) / kRowH);
+    }
+
+    // A newer list of the same page (the stored one was old): the focus stays on its song, and
+    // on its place on the screen. A song that has gone leaves the focus on its row.
+    void keep_row(const std::string &uri, const std::vector<TrackRow> &tracks)
+    {
+        const int rows = static_cast<int>(tracks.size());
+        int found = -1; // the nearest, when the list has the song twice
+        for (int i = 0; i < rows; ++i)
+            if (tracks[static_cast<std::size_t>(i)].uri == uri && (found < 0 || std::abs(i - row_) < std::abs(found - row_)))
+                found = i;
+        const int row = found >= 0 ? found : std::min(row_, rows - 1);
+        if (row == row_)
+            return;
+        scroll_.snap(std::max(0.0f, scroll_.value + static_cast<float>(row - row_)));
+        row_ = row;
     }
 
     void navigate(const InputFrame &input, float dt, ui::Feedback &feedback, int rows)
