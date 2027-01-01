@@ -601,7 +601,7 @@
       testID: "spot5-" + id,
       ref: function (node) { // the page that goes has a row of the same name: it must not take the new one's place
         if (node) refs[id] = mine = node;
-        else if (refs[id] === mine) refs[id] = null;
+        else { if (refs[id] === mine) refs[id] = null; mine = null; }
       },
       focusable: true,
       accessibilityLabel: label,
@@ -709,7 +709,7 @@
       if (page.name === id) { icon.back = light(); icon.color = INK; }
       return button(id, labels[id], 64, icon, null, { left: null, right: into, up: i ? rail[i - 1] : null, down: rail[i + 1] || "progress" });
     });
-    var chip = model.playing === null ? null : V({ marginLeft: 12, paddingHorizontal: 10, paddingVertical: 1, borderRadius: 7, borderWidth: 1, borderColor: "#ffffff52" }, T(QUALITIES[model.playing], 21, { color: WHITE }));
+    var chip = model.playing === null ? null : V({ marginLeft: 12, paddingHorizontal: 10, paddingVertical: 1, borderRadius: 7, backgroundColor: FAINT }, T(QUALITIES[model.playing], 21, { color: WHITE }));
     var on = function (id) { return { name: id, color: model[id] ? light() : DIM, size: 30, back: "#00000000", dot: model[id] }; };
     var last = model.repeat === null ? "next" : "repeat";
     var ways = function (id) { return id === last ? { up: "progress", down: "volume", right: into } : { up: "progress", down: "volume" }; };
@@ -870,18 +870,18 @@
     return h.apply(null, [motion() ? RN.Animated.View : RN.View, { key: "blank" + i, style: motion() ? mix(rowBox(i), { opacity: page.veil }) : rowBox(i) }].concat(blank()));
   }
   function drawRow(i, item) {
-    var id = "row" + i, on = focused === id;
+    var id = "row" + i, on = focused === id, its = page;
     var box = rowBox(i);
     if (!item) return tap.apply(null, [id, "Loading", mix(box, { backgroundColor: on ? FAINT : "#00000000" }), mix(rowKeys(id, i), { onPress: null })].concat(blank()));
     var side = item.time ? T(time(item.time), 21, { marginLeft: 16, color: DIM })
       : item.value ? V(mix(ROW, { marginLeft: 16 }), T(item.value, 24, { color: on ? WHITE : DIM }), P("chevron", 28, on ? WHITE : DIM, { marginLeft: 6 }))
       : item.mark === undefined ? null
-      : V({ marginLeft: 16, width: 36, height: 36, borderRadius: 18, alignItems: "center", justifyContent: "center", borderWidth: item.mark ? 0 : 2, borderColor: "#ffffff66", backgroundColor: item.mark ? GREEN : "#00000000" }, item.mark ? P("check", 24, INK) : null);
+      : V({ marginLeft: 16, width: 36, height: 36, borderRadius: 18, alignItems: "center", justifyContent: "center", backgroundColor: item.mark ? GREEN : "#ffffff2b" }, item.mark ? P("check", 24, INK) : null);
     var tile = item.icon
       ? V({ width: 52, height: 52, borderRadius: item.strong ? 26 : 10, alignItems: "center", justifyContent: "center", backgroundColor: item.strong ? light() : item.icon === "heart-on" ? "#5f4bd8" : TILE }, P(item.icon, 30, item.strong ? INK : WHITE))
       : picture(item.image, { width: 52, height: 52, borderRadius: 6 });
     return tap(id, item.title + (item.value ? ", " + item.value : item.mark ? ", added" : "") + (item.sub ? ", " + item.sub : ""), mix(box, { backgroundColor: on ? FAINT : "#00000000", opacity: item.faint ? 0.55 : 1 }),
-      mix(rowKeys(id, i), { onPress: function () { var now = i < count() && itemAt(i); if (now) now.press(); emit(); } }),
+      mix(rowKeys(id, i), { onPress: function () { if (page !== its) return; var now = i < count() && itemAt(i); if (now) now.press(); emit(); } }),
       tile, V({ flex: 1, marginLeft: 16 }, T(item.title, 24), item.sub ? T(item.sub, 21, { marginTop: 1, color: item.warn ? AMBER : DIM }) : null), side);
   }
 
