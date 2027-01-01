@@ -314,7 +314,8 @@ struct Settings
     int updates = 1;              // new versions of Spot5: 0 never look, 1 look and ask, 2 download on its own
     // Kept with the settings, not shown among them ("Reset all settings" leaves them).
     int starts = 0;               // times the app was opened, up to 99
-    bool star_asked = false;      // the "star Spot5 on GitHub" note was shown once
+    int minutes = 0;              // minutes in the app over all starts, up to 30 (Shell::consider_notes)
+    bool star_asked = false;      // "Do you like Spot5?" was answered (screens/star_prompt.hpp)
     std::string update_skipped;   // the version the last note was about (Shell::consider_notes)
 };
 

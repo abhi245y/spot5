@@ -176,11 +176,11 @@ void Shell::update(const Model &model, const InputFrame &input, float dt, ui::Fe
     const bool browsing = tab || current_ == Id::page || current_ == Id::artist;
     // With the Search keyboard open, Triangle types a space and L1 / R1 stay put.
     const bool typing = current_ == Id::search && search_typing(*search_);
-    // The song menu takes every button while it is open.
-    const bool picking = song_menu_.is_open();
+    // The song menu, or the question about a star, takes every button while it is open.
+    const bool picking = song_menu_.is_open() || star_.is_open();
     if (picking)
     {
-        // Nothing here: the song menu answers the buttons below.
+        // Nothing here: they answer the buttons below.
     }
     else if (!menu_open_ && browsing && !typing && model.has_track && input.is_pressed(Action::north))
     {
@@ -276,8 +276,10 @@ void Shell::update(const Model &model, const InputFrame &input, float dt, ui::Fe
         if (touch_down_us_ == 0)
         {
             touch_down_us_ = now;
+            touch_taken_ = false;
             hui::sys::log("[UI] touchpad down");
         }
+        touch_taken_ = touch_taken_ || picking;
         touch_held_ = static_cast<float>(now - touch_down_us_) / 1e6f;
         if (touch_held_ >= kTapSeconds && !quit_sent_)
         {
@@ -295,7 +297,7 @@ void Shell::update(const Model &model, const InputFrame &input, float dt, ui::Fe
     }
     else
     {
-        tapped = touch_down_us_ != 0 && touch_held_ < kTapSeconds;
+        tapped = touch_down_us_ != 0 && touch_held_ < kTapSeconds && !touch_taken_;
         touch_down_us_ = 0;
         touch_held_ = 0.0f;
         if (!quit_sent_) // drain the ring, a full one in kDrainSeconds
@@ -322,7 +324,7 @@ void Shell::update(const Model &model, const InputFrame &input, float dt, ui::Fe
     }
     else
     {
-        song_menu_.update(picking ? input : InputFrame{}, dt, feedback);
+        song_menu_.update(song_menu_.is_open() ? input : InputFrame{}, dt, feedback);
         context_.song_menu_open = song_menu_.is_open();
         screen(current_).update(model, picking ? InputFrame{} : input, dt, feedback, commands);
         if (context_.song_pick)
@@ -440,18 +442,31 @@ void Shell::update(const Model &model, const InputFrame &input, float dt, ui::Fe
     status_swap_.update(dt);
 }
 
-// What the app has to say when the user is not busy with it: a new version, and once, after a few
-// evenings with it, whether they would star it on GitHub (as T3 Code asks: never in the way, never twice).
+// What the app has to say when the user is not busy with it: a new version, and once, after half an
+// hour with it in all, whether they would star it on GitHub (as T3 Code asks: never in the way, never twice).
 void Shell::consider_notes(const Model &model, const InputFrame &input, float dt, ui::Feedback &feedback)
 {
-    constexpr float kStarStill = 30.0f;
-    constexpr int kStarStarts = 3;
-    const bool touched = input.pressed != 0 || input.nav != Direction::none;
+    constexpr float kStarStill = 5.0f;
+    constexpr int kStarMinutes = 30;
+    const bool touched = input.pressed != 0 || input.held != 0 || input.nav != Direction::none;
     still_ = touched ? 0.0f : still_ + dt;
+    if (int &minutes = context_.settings.minutes; minutes < kStarMinutes && (used_ += dt) >= 60.0f)
+    {
+        used_ = 0.0f;
+        ++minutes; // the app keeps it for the next start
+    }
     if (!is_tab(current_))
+    {
         note_.dismiss(); // Now Playing has its controls there
+        star_.dismiss(); // not answered: it asks another time
+    }
     note_.update(dt, context_.settings.reduced_motion);
-    if (note_.up() || menu_open_ || song_menu_.is_open() || transition_.running || !is_tab(current_) ||
+    if (star_.update(input, dt, context_.settings.reduced_motion, feedback))
+    {
+        context_.settings.star_asked = true;
+        context_.settings_changed = true;
+    }
+    if (note_.up() || star_.is_open() || menu_open_ || song_menu_.is_open() || transition_.running || !is_tab(current_) ||
         model.connection != Connection::ready || still_ < 2.0f)
         return;
     Settings &settings = context_.settings;
@@ -464,18 +479,14 @@ void Shell::consider_notes(const Model &model, const InputFrame &input, float dt
     if ((ready || out) && settings.updates != 0 && settings.update_skipped != news)
     {
         note_.show("Spot5 " + update.version + (ready ? " is ready" : " is out"),
-                   ready ? "Install it from Settings." : "See what's new in Settings.", "Open", "", 14.0f);
+                   ready ? "Install it from Settings." : "See what's new in Settings.", "Open", 14.0f);
         settings.update_skipped = news;
         context_.settings_changed = true;
         feedback.play(audio::Cue::modal_open);
     }
-    else if (!settings.star_asked && settings.starts >= kStarStarts && model.has_track && !model.paused && still_ >= kStarStill)
-    {
-        note_.show("Like Spot5?", "Scan the code to give it a star on GitHub.", "More in Settings", links::kProject, 25.0f);
-        settings.star_asked = true;
-        context_.settings_changed = true;
-        feedback.play(audio::Cue::modal_open);
-    }
+    else if (!settings.star_asked && settings.minutes >= kStarMinutes && model.has_track && !model.paused && still_ >= kStarStill &&
+             !(current_ == Id::search && search_typing(*search_)))
+        star_.open(feedback);
 }
 
 void Shell::record(Frame &frame, Id id, const Model &model, float opacity, float dx, float dy, float scale)
@@ -622,7 +633,7 @@ void Shell::compose(gfx::Renderer &renderer, const Model &model)
 
     // The bars are frosted: they show the picture behind them, blurred. A screen with a dialog
     // has taken that copy already.
-    if ((nav_shown_.value > 0.01f || mini_.value > 0.01f || note_.visible()) && !(move == Move::none && now.glass))
+    if ((nav_shown_.value > 0.01f || mini_.value > 0.01f || note_.visible() || star_.visible()) && !(move == Move::none && now.glass))
         renderer.glass();
     chrome_.clear();
     chrome_.push_opacity(move == Move::none && now.glass ? 0.35f : 1.0f);
@@ -760,6 +771,8 @@ void Shell::draw_overlays(gfx::DrawList &list, const Model &model)
         list.pop_clip();
         list.pop_opacity();
     }
+
+    star_.draw(list, context_, glass_texture_);
 
     // Holding the touchpad: the screen dims and a ring fills around a power
     // mark; letting go early fades it away.

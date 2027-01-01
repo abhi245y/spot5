@@ -1126,6 +1126,7 @@ class ControlRoom final : public Screen
                 Settings fresh;
                 fresh.device_name = context_.default_device_name;
                 fresh.starts = context_.settings.starts;
+                fresh.minutes = context_.settings.minutes;
                 fresh.star_asked = context_.settings.star_asked;
                 fresh.update_skipped = context_.settings.update_skipped;
                 context_.settings = fresh;
@@ -1597,7 +1598,7 @@ class ControlRoom final : public Screen
                      kRowsX + 166, cy + 42, 25, kInk.with_alpha(0.62f));
     }
 
-    // About: the app, and two codes for the phone: a chai for the author, a star for the project.
+    // About: the app, and two codes for the phone: a coffee for the author, a star for the project.
     void draw_about(gfx::DrawList &list, const Model &model, float y) const
     {
         const ui::Fonts &fonts = context_.fonts;
@@ -1624,7 +1625,7 @@ class ControlRoom final : public Screen
         {
             const Qr &code;
             const char *title;
-        } codes[] = {{donate_, "Buy me a chai"}, {project_, "Star on GitHub"}};
+        } codes[] = {{donate_, "Buy me a coffee"}, {project_, "Star on GitHub"}};
         for (int i = 0; i < 2; ++i)
         {
             const Rect r{app.x + app.w + kGap + as_float(i) * (kCodeW + kGap), y, kCodeW, kAboutH};
