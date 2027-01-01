@@ -35,7 +35,7 @@ class StarPrompt
     bool is_open() const { return open_; }
     bool visible() const { return open_ || in_.value > 0.01f; }
 
-    // True once: the user has answered.
+    // True when the user answers: a yes counts as it is given, not when the code is closed.
     bool update(const InputFrame &input, float dt, bool calm, ui::Feedback &feedback)
     {
         in_.target = open_ ? 1.0f : 0.0f;
@@ -61,7 +61,7 @@ class StarPrompt
             star_ = choice_ == kStar;
             feedback.play(audio::Cue::select);
             feedback.rumble(0.4f, 0.1f);
-            return false;
+            return true;
         }
         if (code_shown_ && input.is_pressed(Action::back)) // to the question: perhaps the other one too
         {
