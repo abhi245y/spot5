@@ -64,6 +64,22 @@ struct ProfileNews
     int top = 0;            // ... with this month's artists (1) and songs (2)
 };
 
+// Where a song is saved and can be.
+struct Places
+{
+    std::string uri; // the song
+    std::vector<screens::SavePlace> list; // Liked Songs first
+    std::string error; // for the user; set when the list did not come
+};
+
+// Whether a song is in a place, now or after Browser::save().
+struct Saved
+{
+    std::string uri, place; // the song; spotify:collection:tracks or a playlist
+    bool on = false;
+    std::string error; // for the user; then `on` is what was asked and did not happen
+};
+
 class Browser
 {
   public:
@@ -102,6 +118,12 @@ class Browser
     static void allow_lyrics(bool on);
     // A track's Canvas (take_canvas()).
     void canvas(const std::string &uri);
+    // Is the song in Liked Songs (take_saved(); nothing comes when Spotify does not say)?
+    void liked(const std::string &uri);
+    // Liked Songs and the user's own playlists, and which of them have the song (take_places()).
+    void places(const std::string &uri);
+    // Puts the song in a place, or takes it out (take_saved()).
+    void save(const std::string &uri, const std::string &place, bool on);
     // Search (take_search()). It goes ahead of everything queued, and
     // replaces a search still waiting.
     void search(const std::string &query);
@@ -126,6 +148,8 @@ class Browser
     std::shared_ptr<const screens::Lyrics> take_lyrics();
     std::shared_ptr<const screens::Canvas> take_canvas();
     std::shared_ptr<const screens::SearchPage> take_search();
+    std::shared_ptr<const Places> take_places();
+    std::vector<Saved> take_saved();
     long long library_fetched_ms();
     // A fetch is running or waiting (searches not counted).
     bool busy();
@@ -136,10 +160,12 @@ class Browser
     struct Job
     {
         enum class Kind { refresh, resolve, open, describe, library, artist, lyrics, canvas, search, profile,
-                          profile_page } kind = Kind::refresh;
+                          profile_page, liked, places, save } kind = Kind::refresh;
         bool forget = false;                // refresh
         screens::PlayRequest play;          // resolve
-        std::string uri;                    // open (a track's URI for radio), artist, canvas; search: the words
+        std::string uri;                    // open (a track's URI for radio), artist, canvas, liked, places, save; search: the words
+        std::string place;                  // save
+        bool on = false;                    // save
         service::lyrics::Song song;         // lyrics
         bool radio = false;                 // open: the song radio of `uri`
         std::vector<std::string> uris;      // describe
@@ -150,6 +176,12 @@ class Browser
     void run();
     void work(Job job);
     bool serve_waiting();
+    // Asked beside what the user is doing: busy() leaves these out.
+    static bool aside(const Job &job)
+    {
+        return job.kind == Job::Kind::search || job.kind == Job::Kind::profile || job.kind == Job::Kind::profile_page ||
+               job.kind == Job::Kind::liked || job.kind == Job::Kind::places || job.kind == Job::Kind::save;
+    }
     static bool waited_for(const Job &job)
     {
         return job.kind != Job::Kind::refresh && job.kind != Job::Kind::library && job.kind != Job::Kind::profile;
@@ -179,6 +211,9 @@ class Browser
     void fetch_lyrics(const service::lyrics::Song &song);
     void fetch_canvas(const std::string &uri);
     void fetch_search(const std::string &query);
+    void fetch_liked(const std::string &uri);
+    void fetch_places(const std::string &uri);
+    void send_save(const Job &job);
     void fetch_profile(const std::string &username);
     Reply profile_view(const std::string &username, int items);
     void fetch_profile_page(const std::string &username);
@@ -210,6 +245,8 @@ class Browser
     std::shared_ptr<const screens::Lyrics> lyrics_;
     std::shared_ptr<const screens::Canvas> canvas_;
     std::shared_ptr<const screens::SearchPage> search_;
+    std::shared_ptr<const Places> places_;
+    std::vector<Saved> saved_;
     long long library_fetched_ms_ = 0;
     std::size_t library_shown_ = 0; // worker thread only: items of a first load that show already
     screens::Library library_kept_; // worker thread only: the last library, for its wide art

@@ -127,6 +127,9 @@ std::string outdated(const char *what)
            " yet. It catches up by itself, usually within a day.";
 }
 
+constexpr const char *kNoPlaces = "Couldn't load your playlists. Try again in a moment.";
+constexpr const char *kNotSaved = "Spotify didn't save that. Try again in a moment.";
+
 // One pathfinder query (the web player's GraphQL service): our login5 token,
 // the client-token and the web player's app-platform header.
 // Operations are named by the web player's persisted-query ids (sha256). An
@@ -347,6 +350,40 @@ void Browser::search(const std::string &query)
     wake_.notify_all();
 }
 
+void Browser::liked(const std::string &uri)
+{
+    Job job;
+    job.kind = Job::Kind::liked;
+    job.uri = uri;
+    std::scoped_lock guard(lock_);
+    std::erase_if(jobs_, [](const Job &queued) { return queued.kind == Job::Kind::liked; }); // songs skipped since
+    jobs_.push_back(std::move(job));
+    wake_.notify_all();
+}
+
+void Browser::places(const std::string &uri)
+{
+    Job job;
+    job.kind = Job::Kind::places;
+    job.uri = uri;
+    std::scoped_lock guard(lock_);
+    std::erase_if(jobs_, [](const Job &queued) { return queued.kind == Job::Kind::places; });
+    jobs_.push_front(std::move(job)); // its list is open
+    wake_.notify_all();
+}
+
+void Browser::save(const std::string &uri, const std::string &place, bool on)
+{
+    Job job;
+    job.kind = Job::Kind::save;
+    job.uri = uri;
+    job.place = place;
+    job.on = on;
+    std::scoped_lock guard(lock_);
+    jobs_.push_back(std::move(job)); // in the order pressed: on, off, on
+    wake_.notify_all();
+}
+
 void Browser::forget_library()
 {
     std::scoped_lock guard(lock_);
@@ -498,6 +535,18 @@ std::shared_ptr<const screens::SearchPage> Browser::take_search()
     return std::exchange(search_, nullptr);
 }
 
+std::shared_ptr<const Places> Browser::take_places()
+{
+    std::scoped_lock guard(lock_);
+    return std::exchange(places_, nullptr);
+}
+
+std::vector<Saved> Browser::take_saved()
+{
+    std::scoped_lock guard(lock_);
+    return std::exchange(saved_, {});
+}
+
 long long Browser::library_fetched_ms()
 {
     std::scoped_lock guard(lock_);
@@ -531,10 +580,7 @@ std::optional<Resolved> Browser::take_resolved()
 bool Browser::busy()
 {
     std::scoped_lock guard(lock_);
-    return working_ || std::any_of(jobs_.begin(), jobs_.end(), [](const Job &job) {
-               return job.kind != Job::Kind::search && job.kind != Job::Kind::profile &&
-                      job.kind != Job::Kind::profile_page;
-           });
+    return working_ || !std::all_of(jobs_.begin(), jobs_.end(), aside);
 }
 
 std::int64_t Browser::fetched_ms()
@@ -561,8 +607,7 @@ void Browser::run()
                 return;
             job = std::move(jobs_.front());
             jobs_.pop_front();
-            working_ = job.kind != Job::Kind::search && job.kind != Job::Kind::profile &&
-                       job.kind != Job::Kind::profile_page; // busy() leaves searches/profile out
+            working_ = !aside(job);
         }
         work(std::move(job));
         std::scoped_lock guard(lock_);
@@ -645,6 +690,15 @@ void Browser::work(Job job)
         case Job::Kind::profile_page:
             fetch_profile_page(job.uri);
             break;
+        case Job::Kind::liked:
+            fetch_liked(job.uri);
+            break;
+        case Job::Kind::places:
+            fetch_places(job.uri);
+            break;
+        case Job::Kind::save:
+            send_save(job);
+            break;
         }
     }
     catch (const std::exception &e)
@@ -683,6 +737,10 @@ void Browser::work(Job job)
         }
         else if (job.kind == Job::Kind::profile_page) // else the page waits for ever
             profile_news_.push_back({job.uri, {}, true});
+        else if (job.kind == Job::Kind::places)
+            places_ = std::make_shared<Places>(Places{job.uri, {}, kNoPlaces});
+        else if (job.kind == Job::Kind::save)
+            saved_.push_back({job.uri, job.place, job.on, kNotSaved});
     }
 }
 
@@ -955,6 +1013,57 @@ void Browser::fetch_search(const std::string &query)
                   page->artists.size(), page->albums.size(), page->playlists.size());
     std::scoped_lock guard(lock_);
     search_ = std::move(page);
+}
+
+void Browser::fetch_liked(const std::string &uri)
+{
+    const Reply reply = graphql("areEntitiesInLibrary", library::kInLibrary, library::liked_variables(uri));
+    const int liked = reply.status == 200 ? library::parse_liked(reply.body) : -1;
+    hui::sys::log("[HOME] liked: HTTP %d, %d", reply.status, liked);
+    if (liked < 0)
+        return;
+    std::scoped_lock guard(lock_);
+    saved_.push_back({uri, screens::kLikedSongs, liked == 1, {}});
+}
+
+void Browser::fetch_places(const std::string &uri)
+{
+    constexpr std::size_t kMaxPlaces = 500, kMaxFolders = 20;
+    auto places = std::make_shared<Places>();
+    places->uri = uri;
+    std::vector<std::string> folders{""}; // the top level, then what it has
+    int status = 200;
+    for (std::size_t at = 0; at < folders.size() && at <= kMaxFolders && status == 200; ++at)
+    {
+        int total = 0;
+        for (int offset = 0; offset == 0 || (offset < total && places->list.size() < kMaxPlaces); offset += library::kPageSize)
+        {
+            const Reply reply = graphql("editablePlaylists", library::kEditablePlaylists,
+                                        library::places_variables(uri, folders[at], offset));
+            status = reply.status;
+            if (status == 200 && !library::parse_places(reply.body, places->list, folders, total))
+                status = 0;
+            if (status != 200)
+                break;
+        }
+    }
+    hui::sys::log("[HOME] places: HTTP %d, %zu, %zu folders", status, places->list.size(), folders.size() - 1);
+    if (places->list.empty()) // else what came is worth showing
+        places->error = status == 401 ? outdated("load your playlists") : kNoPlaces;
+    std::scoped_lock guard(lock_);
+    places_ = std::move(places);
+}
+
+void Browser::send_save(const Job &job)
+{
+    Saved saved{job.uri, job.place, job.on, {}};
+    const Reply reply =
+        graphql("applyCurations", library::kApplyCurations, library::save_variables(job.uri, job.place, job.on));
+    if (reply.status != 200 || !library::parse_save(reply.body))
+        saved.error = reply.status == 401 ? outdated("save songs") : kNotSaved;
+    hui::sys::log("[HOME] save %s: HTTP %d%s", job.on ? "on" : "off", reply.status, saved.error.empty() ? "" : ", refused");
+    std::scoped_lock guard(lock_);
+    saved_.push_back(std::move(saved));
 }
 
 void Browser::fetch_artist(const std::string &uri)

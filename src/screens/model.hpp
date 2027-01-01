@@ -153,6 +153,16 @@ struct LibraryItem
     bool pinned = false;
 };
 
+// Where a song can be saved: Liked Songs, or a playlist the user may change.
+struct SavePlace
+{
+    std::string uri; // spotify:collection:tracks for Liked Songs
+    std::string name;
+    std::string image; // ~300 px cover, may be empty
+    bool holds = false; // the song is in it
+};
+constexpr const char *kLikedSongs = "spotify:collection:tracks";
+
 // Your Library (pathfinder libraryV3), in Spotify's Recents order.
 struct Library
 {
