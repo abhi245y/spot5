@@ -6,7 +6,8 @@
 - Premium Platinum members can listen to songs in lossless FLAC quality.
 - Spotify Free accounts can now play music at up to 160 kbps.
 - Install updates right in Spot5. Choose Off, Ask first or Automatic.
-- The new Control Center menu has Up next, shuffle, repeat, volume, mute, audio quality and a sleep timer.
+- The new Control Center menu shows a big cover with colours to match. Scroll through the whole queue in Up next, pick a song or start Song radio. Open the gear for settings.
+- Add songs to Liked Songs or your own playlists, or take them out, in Spot5 and in the Control Center menu.
 - Settings > About > Collect logs: scan the QR code to get the logs on your phone. Spot5 hides names, addresses, keys and song titles.
 - See what's new after an update and read the release notes.
 - Find Ko-fi and GitHub codes in Settings > About.
