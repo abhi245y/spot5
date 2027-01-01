@@ -761,7 +761,7 @@ void Browser::work(Job job)
         else if (job.kind == Job::Kind::places)
             places_ = std::make_shared<Places>(Places{job.uri, {}, kNoPlaces});
         else if (job.kind == Job::Kind::save)
-            saved_.push_back({job.uri, job.place, job.on, kNotSaved});
+            saved_.push_back({job.uri, job.place, job.on, kNotSaved, true});
     }
 }
 

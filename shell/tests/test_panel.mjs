@@ -488,6 +488,18 @@ const rowsOf = (from, n) => Array.from({ length: n }, (_, i) => "row" + (from + 
   show({ ...linked, list: 3, track: uri(212) });
   assert.equal((card(), w.focused), "spot5-row0", "the list starts after the chosen song");
 
+  // The list got shorter while another page was open.
+  first = 1; total = 214;
+  show({ ...linked, list: 4 });
+  focus("row0");
+  for (let i = 0; i < 150; i++) down();
+  press("settings");
+  first = 212; total = 3;
+  show({ ...linked, list: 5 });
+  press("settings");
+  assert.ok(card().tap.row0 && card().text.includes("Title 212"), "its rows are drawn again");
+  first = 1; total = 214;
+
   // Liked Songs: at once, and back again when Spotify refuses.
   show(linked);
   focus("like");
@@ -531,6 +543,12 @@ const rowsOf = (from, n) => Array.from({ length: n }, (_, i) => "row" + (from + 
   press("row1");
   assert.deepEqual(w.asked.at(-1)[1], { song: "spotify:track:1", to: "spotify:playlist:" + songId(7), on: "0" });
   assert.ok(card().text.includes("Removed from Late Road") && card().text.includes("Add to playlist"));
+  // The heart and the Liked Songs row are one thing.
+  const label = () => card().tap.row0.accessibilityLabel, before = label();
+  press("like");
+  assert.notEqual(label(), before);
+  press("like");
+  assert.equal(label(), before);
   show({ ...linked, track: "spotify:track:2", title: "Another" });
   press("row0");
   assert.equal(w.asked.at(-1)[1].song, "spotify:track:1", "the song the page was opened for");

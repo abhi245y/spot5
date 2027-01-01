@@ -744,7 +744,13 @@ class Core
 
         service::CardState card;
         card.signed_in = engine_ != nullptr;
-        card.track = now.track_id.empty() || song.empty() ? now.track_id : song; // the menu asks Spotify about it
+        // The queue is a moment ahead of the title and the cover: the address belongs to what is shown.
+        if (now.track_id != card_id_ || card_song_.empty())
+        {
+            card_id_ = now.track_id;
+            card_song_ = now.track_id.empty() || song.empty() ? now.track_id : song;
+        }
+        card.track = card_song_; // the menu asks Spotify about it
         card.title = now.title;
         card.artist = now.artist;
         card.album = now.album;
@@ -783,6 +789,7 @@ class Core
     std::unique_ptr<LocalEngine> engine_;
     Covers covers_;
     CardMenu menu_;
+    std::string card_id_, card_song_; // the shown song: cspot's id and its address
     std::vector<std::string> upcoming_; // as the open menu has it
     unsigned list_ = 0;
     service::CardWatch card_;

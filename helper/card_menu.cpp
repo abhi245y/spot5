@@ -197,12 +197,12 @@ std::optional<json> CardMenu::reply(Held &held, bool late, LocalEngine &engine, 
             places_ = nullptr;
             browser_->places(song);
         }
-        if (places_ && places_->uri != song)
-            places_ = nullptr; // for a page that was left
-        if (!places_ && !late)
+        // Another song's answer stays for its own question: two pages may have asked.
+        const bool mine = places_ && places_->uri == song;
+        if (!mine && !late)
             return std::nullopt;
-        if (!places_ || !places_->error.empty())
-            return json{{"error", places_ && !places_->error.empty() ? places_->error : std::string(kTooLate)}};
+        if (!mine || !places_->error.empty())
+            return json{{"error", mine ? places_->error : std::string(kTooLate)}};
         json list = json::array();
         for (const screens::SavePlace &place : places_->list)
             list.push_back({place.uri, place.name, place.image, place.holds});

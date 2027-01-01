@@ -314,7 +314,9 @@
     if (name !== "next" || !spots.next) spots[name] = { row: 0, y: 0 };
     stopAsked = 0;
     version++;
+    inside(); // the songs may have gone on meanwhile
     place(false);
+    if (name === "next") load(name);
     if (motion()) {
       paneIn.setValue(0);
       RN.Animated.timing(paneIn, { toValue: 1, duration: 200, easing: EASE, useNativeDriver: true }).start();
@@ -409,9 +411,11 @@
     if (!online()) return;
     if (!save(song, LIKED, on, function (ok) {
       if (look.track === song) look.liked = ok ? on : !on;
+      likedRow(song, ok ? on : !on);
       if (ok) say(on ? "Added to Liked Songs" : "Removed from Liked Songs");
     })) return;
     look.liked = on;
+    likedRow(song, on);
     if (on && motion()) {
       heart.setValue(1);
       RN.Animated.sequence([
@@ -419,6 +423,10 @@
         RN.Animated.timing(heart, { toValue: 1, duration: 120, useNativeDriver: true })
       ]).start();
     }
+  }
+  function likedRow(song, on) { // the same in the open list of playlists
+    if (page.name === "add" && page.song === song) page.places.forEach(function (p) { if (p.uri === LIKED) p.holds = on; });
+    version++;
   }
   function pick(item) { // a playlist
     var song = page.song, on = !item.holds;
@@ -793,11 +801,16 @@
     if (slide) RN.Animated.timing(scroll, { toValue: -y, duration: quick ? 90 : 180, easing: EASE, useNativeDriver: true }).start();
     else { scroll.stopAnimation && scroll.stopAnimation(); scroll.setValue(-y); }
   }
+  function inside() { // the row and the scroll stay within the list
+    var spot = spots[page.name], over = spot.y > furthest();
+    spot.row = Math.max(0, Math.min(spot.row, count() - 1));
+    if (over) spot.y = furthest();
+    return over;
+  }
   // After the list changed: the row that was used is still there, or the last one.
   function keepRow() {
     var spot = spots[page.name], n = count(), on = /^row/.test(focused || "");
-    spot.row = Math.max(0, Math.min(spot.row, n - 1));
-    if (spot.y > furthest()) { spot.y = furthest(); place(false); }
+    if (inside()) place(false);
     if (on && focused !== "row" + spot.row) wanted = n ? "row" + spot.row : home();
   }
   var held = 0; // steps since Up or Down went down: a long list goes faster
