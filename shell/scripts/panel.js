@@ -299,7 +299,7 @@
 
   // ---- What the menu knows beyond the state line ----
   var version = 0; // of everything below: the list pane draws again when it changes
-  var look = { track: "", liked: null, raw: "", light: "" }; // the song's heart and its cover's colours
+  var look = { track: "", image: "", liked: null, raw: "", light: "" }; // the song's heart and its cover's colours
   var note = { text: "", bad: false, until: 0 }; // said in the album's place for a moment
   var saving = {}; // song + place: on its way to Spotify
   // The page beside the song: "next", "radio", "add" or "settings". `song` is what it was opened for.
@@ -325,12 +325,12 @@
 
   function about() {
     var track = model.track, image = model.image;
-    if (!online() || !track || look.track === track) return;
-    look = { track: track, liked: null, raw: look.raw, light: look.light };
+    if (!online() || !track || (look.track === track && look.image === image)) return; // the cover may come after the song
+    look = { track: track, image: image, liked: look.track === track ? look.liked : null, raw: look.raw, light: look.light };
     ask("song", { song: track, image: image }, function (d) {
-      if (look.track !== track) return;
+      if (look.track !== track || look.image !== image) return;
       var color = function (v) { return /^#[0-9a-f]{6}$/i.test(v) ? v : ""; };
-      look = { track: track, liked: saving[track + LIKED] ? look.liked : d ? flag(d.liked) : null, raw: color(d && d.raw), light: color(d && d.light) };
+      look = { track: track, image: image, liked: saving[track + LIKED] ? look.liked : d ? flag(d.liked) : null, raw: color(d && d.raw), light: color(d && d.light) };
     }, 9000);
   }
 
@@ -558,8 +558,16 @@
     var kids = Array.prototype.slice.call(arguments, 1);
     return h.apply(null, [RN.Animated.View, { style: style }].concat(kids));
   }
+  // Sony's font has no letters of the Indian scripts: "Amsham - <boxes>" is shown as "Amsham".
+  // ponytail: a name in such letters alone keeps its boxes; drawing it would take our own font.
+  function seen(text) {
+    var left = String(text).replace(/[\u0900-\u0dff\u200c\u200d]+/g, "");
+    if (left === String(text)) return text;
+    left = left.replace(/\(\s*\)|\[\s*\]/g, "").replace(/\s+/g, " ").replace(/^[\s\-|:,.\/&]+|[\s\-|:,\/&]+$/g, "");
+    return /[^\s!-\/:-@\[-`{-~\d]/.test(left) ? left : text;
+  }
   function T(text, size, style) {
-    return h(RN.Text, { style: mix({ color: WHITE, fontSize: font(size) }, style), numberOfLines: 1 }, text);
+    return h(RN.Text, { style: mix({ color: WHITE, fontSize: font(size) }, style), numberOfLines: 1 }, seen(text));
   }
   function P(name, size, color, style) { // the icons are white: `color` dyes them
     return h(RN.Image, { source: { uri: ASSETS + name + ".png" }, style: mix({ width: size, height: size }, color ? { tintColor: color } : null, style) });
@@ -767,12 +775,13 @@
     return { title: song.title || "\u2026", sub: song.artist, image: "", press: function () { jump(songs, i); } };
   }
 
-  function furthest() { return Math.max(0, count() * ROW_H + 8 - VIEW_H); }
+  function rowsUp(y) { return Math.max(0, Math.ceil(y / ROW_H) * ROW_H); } // the top row is never cut
+  function furthest() { return rowsUp(count() * ROW_H + 8 - VIEW_H); }
   // Moves the list so that row i and one beside it can be seen.
   function show(i, quick) {
     var spot = spots[page.name];
     spot.row = i;
-    var y = Math.min(Math.max(spot.y, (i + 2) * ROW_H + 8 - VIEW_H), Math.max(0, i - 1) * ROW_H);
+    var y = Math.min(Math.max(spot.y, rowsUp((i + 2) * ROW_H + 8 - VIEW_H)), Math.max(0, i - 1) * ROW_H);
     y = Math.max(0, Math.min(furthest(), y));
     if (y === spot.y) return;
     spot.y = y;
@@ -825,7 +834,7 @@
       : item.mark === undefined ? null
       : V({ marginLeft: 16, width: 36, height: 36, borderRadius: 18, alignItems: "center", justifyContent: "center", borderWidth: item.mark ? 0 : 2, borderColor: "#ffffff66", backgroundColor: item.mark ? GREEN : "#00000000" }, item.mark ? P("check", 24, INK) : null);
     var tile = item.icon
-      ? V({ width: 52, height: 52, borderRadius: item.strong ? 26 : 10, alignItems: "center", justifyContent: "center", backgroundColor: item.strong ? light() : TILE }, P(item.icon, 30, item.strong ? INK : item.icon === "heart-on" ? GREEN : WHITE))
+      ? V({ width: 52, height: 52, borderRadius: item.strong ? 26 : 10, alignItems: "center", justifyContent: "center", backgroundColor: item.strong ? light() : item.icon === "heart-on" ? "#5f4bd8" : TILE }, P(item.icon, 30, item.strong ? INK : WHITE))
       : picture(item.image, { width: 52, height: 52, borderRadius: 6 });
     return tap(id, item.title + (item.value ? ", " + item.value : item.mark ? ", added" : "") + (item.sub ? ", " + item.sub : ""), mix(box, { backgroundColor: on ? FAINT : "#00000000", opacity: item.faint ? 0.55 : 1 }),
       mix(rowKeys(id, i), { onPress: function () { item.press(); emit(); } }),
@@ -859,7 +868,7 @@
     if (!n && !waits) rows.push(T(page.name === "add" ? "You have no playlists yet" : "No more songs queued", 24, { marginLeft: 24, marginTop: 20, color: DIM }));
     var long = n * ROW_H + 8 > VIEW_H, thumb = long ? Math.max(40, Math.round((VIEW_H - 24) * VIEW_H / (n * ROW_H))) : 0;
     var inner = { height: Math.max(VIEW_H, n * ROW_H + 8) };
-    var body = V({ flex: 1, overflow: "hidden" },
+    var body = V({ flex: 1, overflow: "hidden", borderRadius: 1 }, // without a radius the PS5 does not clip
       motion() ? A(mix(inner, { transform: [{ translateY: scroll }] }), rows) : V(mix(inner, { marginTop: -spot.y }), rows),
       page.name === "settings" ? evening(744, { position: "absolute", left: 0, bottom: EDGE }, model.sleep > 0 ? [time(model.sleepLeft * 1000), "until the music stops"] : null) : null,
       long ? V({ position: "absolute", right: 7, top: 8 + Math.round((VIEW_H - 24 - thumb) * spot.y / furthest()), width: 4, height: thumb, borderRadius: 2, backgroundColor: "#ffffff4d" }) : null);

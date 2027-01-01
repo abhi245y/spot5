@@ -48,7 +48,7 @@ function world(motion = true) {
       setValue(v) { this.v = v; }
       interpolate({ outputRange: [a, b] }) { const from = this; return { get v() { return a + (b - a) * from.v; } }; }
     }
-    const timing = (value, to) => { assert.equal(to.useNativeDriver, true); return { start() { value.v = to.toValue; } }; };
+    const timing = (value, to) => { assert.equal(to.useNativeDriver, true); return { start() { value.v = to.toValue; if (to.toValue < 0) w.slid = to.toValue; } }; };
     RN.Animated = { Value, View: "View", timing, sequence: (all) => ({ start: () => all.forEach((one) => one.start()) }) };
     RN.Easing = { bezier: () => null };
   }
@@ -472,6 +472,7 @@ const rowsOf = (from, n) => Array.from({ length: n }, (_, i) => "row" + (from + 
   assert.equal(w.focused, "spot5-row60");
   c = card();
   assert.ok(c.text.includes("61 of 214") && c.text.includes("Title 61") && Object.keys(c.tap).length < 36, "only the rows around the focus are drawn");
+  assert.ok(w.slid < -1000 && Math.abs(w.slid) % 76 === 0, "the top row is never cut");
   for (let i = 0; i < 80; i++) down({ keyEventType: "Repeat" });
   assert.equal(w.focused, "spot5-row213", "held: faster, and it ends at the last");
   assert.ok(card().text.includes("Title 214"));
@@ -508,6 +509,18 @@ const rowsOf = (from, n) => Array.from({ length: n }, (_, i) => "row" + (from + 
   w.now += 4000;
   api.pull();
   assert.ok(!card().text.includes("Spotify says no"));
+
+  // The cover may come after the song: its colours are asked for again.
+  w.asked.length = 0;
+  show({ ...linked, image: "https://i.scdn.co/image/" + "c".repeat(40) });
+  assert.deepEqual(w.asked.filter((a) => a[0] === "song").length, 1);
+  show(linked);
+  // Letters the PS5's font does not have are left out while something readable remains.
+  for (const [title, seen] of [["Amsham - \u0d05\u0d02", "Amsham"], ["\u0d05\u0d02", "\u0d05\u0d02"], ["Kesariya (\u0915\u0947) Mix", "Kesariya Mix"], ["(\u65e5\u672c) \u0d05", "(\u65e5\u672c)"], ["24 \u0d05", "24 \u0d05"]]) {
+    show({ ...linked, title });
+    assert.ok(card().text.includes(seen), title);
+  }
+  show(linked);
 
   // Playlists: a check where the song is, and the page stays open.
   focus("add");
