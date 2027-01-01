@@ -8,6 +8,7 @@
 #include <cstring>             // for strcmp
 #include <functional>          // for function
 #include <mutex>               // for mutex, scoped_lock, unique_lock
+#include <optional>            // for optional
 #include <string>
 #include <string_view>
 #include <vector>
@@ -41,6 +42,12 @@ constexpr const char* kAcceptLanguage = "en";
 // server Retry-After of 8 s honoured per retry would otherwise sleep 24 s.
 constexpr int kMaxRetryWaitMs = 8000;
 constexpr int kRetryBudgetMs = 10000;
+// A Retry-After in seconds is taken at its word. One that had to be worked
+// out from a date, or that cannot be a delay, silences the music no longer
+// than this.
+constexpr int64_t kMaxCooldownSeconds = 4 * 3600;
+// So many seconds are 31 years: a point in time (epoch) sent as a delay.
+constexpr int64_t kNoDelaySeconds = 1000000000;
 
 // Spotify's PlayPlay rate limit is account-wide, including separate sessions.
 // Serializes in-flight license HTTP requests while:
@@ -139,9 +146,9 @@ constexpr int32_t kPlayPlayVersion = 5;
 constexpr int32_t kInteractivityInteractive = 1;
 constexpr int32_t kContentTypeAudioTrack = 1;
 
+// 429 is not one of them: Context::licenseCooldown handles it.
 bool isRetryableStatus(int status) {
-  return status == 429 || status == 500 || status == 502 || status == 503 ||
-         status == 504;
+  return status == 500 || status == 502 || status == 503 || status == 504;
 }
 
 // Days since 1970-01-01 in the Gregorian calendar.
@@ -155,9 +162,47 @@ int64_t daysFromCivil(int64_t year, unsigned month, unsigned day) {
   return era * 146097 + static_cast<int64_t>(doe) - 719468;
 }
 
-// Parses Retry-After (integer seconds or IMF-fixdate) into milliseconds,
-// capped at kMaxRetryWaitMs; returns 0 when absent, invalid, or non-positive.
-int parseRetryAfterMs(std::string_view value, uint64_t nowSeconds) {
+// Parses an HTTP date (IMF-fixdate, e.g. "Wed, 21 Oct 2015 07:28:00 GMT")
+// into seconds since 1970.
+std::optional<int64_t> parseHttpDate(std::string_view value) {
+  const std::string text(value);
+  int day = 0, year = 0, hour = 0, minute = 0, second = 0;
+  char mon[4] = {};
+  char tz[4] = {};
+  if (std::sscanf(text.c_str(), "%*[^,], %d %3s %d %d:%d:%d %3s", &day, mon,
+                  &year, &hour, &minute, &second, tz) != 7) {
+    return std::nullopt;
+  }
+  if (std::strcmp(tz, "GMT") != 0 && std::strcmp(tz, "UTC") != 0) {
+    return std::nullopt;
+  }
+  static constexpr const char* kMonths[12] = {
+      "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+      "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+  unsigned month = 0;
+  for (unsigned i = 0; i < 12; ++i) {
+    if (std::strcmp(mon, kMonths[i]) == 0) {
+      month = i + 1;
+      break;
+    }
+  }
+  if (month == 0 || year < 1970 || year > 9999 || day < 1 || day > 31 ||
+      hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 ||
+      second > 60) {
+    return std::nullopt;
+  }
+  return daysFromCivil(year, month, static_cast<unsigned>(day)) * 86400 +
+         static_cast<int64_t>(hour) * 3600 +
+         static_cast<int64_t>(minute) * 60 + second;
+}
+
+// Parses Retry-After (integer seconds or an HTTP date) into milliseconds;
+// returns 0 when absent, invalid, or non-positive. A date counts from the
+// reply's own Date, so that a wrong clock here does not matter; `nowSeconds`
+// stands in for a missing one. See kMaxCooldownSeconds for the cap; a 5xx
+// retry caps its sleep further, at kMaxRetryWaitMs.
+int64_t parseRetryAfterMs(std::string_view value, std::string_view date,
+                          int64_t nowSeconds) {
   while (!value.empty() &&
          (value.front() == ' ' || value.front() == '\t' ||
           value.front() == '\r' || value.front() == '\n')) {
@@ -180,56 +225,56 @@ int parseRetryAfterMs(std::string_view value, uint64_t nowSeconds) {
       allDigits = false;
       break;
     }
-    if (seconds < kMaxRetryWaitMs / 1000) {
+    if (seconds < kNoDelaySeconds) {  // more could overflow
       seconds = seconds * 10 + (c - '0');
     }
   }
-  if (allDigits) {
-    if (seconds <= 0) return 0;
-    return static_cast<int>(
-        std::min<int64_t>(seconds * 1000, kMaxRetryWaitMs));
+  if (allDigits && seconds < kNoDelaySeconds) {
+    return seconds * 1000;
   }
-
-  // HTTP-date form (IMF-fixdate, e.g. "Wed, 21 Oct 2015 07:28:00 GMT").
-  std::string text(value);
-  int day = 0, year = 0, hour = 0, minute = 0, second = 0;
-  char mon[4] = {};
-  char tz[4] = {};
-  if (std::sscanf(text.c_str(), "%*[^,], %d %3s %d %d:%d:%d %3s", &day, mon,
-                  &year, &hour, &minute, &second, tz) != 7) {
-    return 0;
-  }
-  if (std::strcmp(tz, "GMT") != 0 && std::strcmp(tz, "UTC") != 0) {
-    return 0;
-  }
-  static constexpr const char* kMonths[12] = {
-      "Jan", "Feb", "Mar", "Apr", "May", "Jun",
-      "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
-  unsigned month = 0;
-  for (unsigned i = 0; i < 12; ++i) {
-    if (std::strcmp(mon, kMonths[i]) == 0) {
-      month = i + 1;
-      break;
+  if (!allDigits) {
+    const auto until = parseHttpDate(value);
+    if (!until) {
+      return 0;
     }
+    seconds = *until - parseHttpDate(date).value_or(nowSeconds);
   }
-  if (month == 0 || year < 1970 || year > 9999 || day < 1 || day > 31 ||
-      hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 ||
-      second > 60) {
-    return 0;
+  return std::clamp<int64_t>(seconds, 0, kMaxCooldownSeconds) * 1000;
+}
+
+// One line per license reply, to learn how Spotify's limit behaves:
+//   unix_ms/mono_ms  when the reply came, on the wall and the steady clock
+//   elapsed_ms       how long the request took
+//   ra, ra_ms        Retry-After as sent and as understood (-1: none)
+//   cd_ms            the cooldown this reply started
+//   since_ok_ms      since the last reply that carried a key (-1: none yet)
+void logReply(bool lowPriority, const std::string& fileHex, int status,
+              std::string_view retryAfter, int64_t retryAfterMs,
+              int64_t cooldownMs, int64_t sinceSuccessMs,
+              std::chrono::steady_clock::time_point sentAt) {
+  using std::chrono::duration_cast;
+  using std::chrono::milliseconds;
+  const auto now = std::chrono::steady_clock::now();
+  std::string raw(retryAfter.substr(0, 40));
+  for (char& c : raw) {
+    if (c < 0x20 || c > 0x7e || c == '"') c = '?';
   }
-  const int64_t targetSeconds =
-      daysFromCivil(year, month, static_cast<unsigned>(day)) * 86400 +
-      static_cast<int64_t>(hour) * 3600 +
-      static_cast<int64_t>(minute) * 60 + second;
-  const int64_t now = static_cast<int64_t>(nowSeconds);
-  if (targetSeconds <= now) {
-    return 0;
-  }
-  const int64_t deltaSeconds = targetSeconds - now;
-  if (deltaSeconds >= kMaxRetryWaitMs / 1000) {
-    return kMaxRetryWaitMs;
-  }
-  return static_cast<int>(deltaSeconds * 1000);
+  CSPOT_LOG(
+      info,
+      "PP_REPLY unix_ms=%lld mono_ms=%lld elapsed_ms=%lld caller=%s file=%s "
+      "status=%d ra=\"%s\" ra_ms=%lld cd_ms=%lld since_ok_ms=%lld",
+      static_cast<long long>(
+          duration_cast<milliseconds>(
+              std::chrono::system_clock::now().time_since_epoch())
+              .count()),
+      static_cast<long long>(
+          duration_cast<milliseconds>(now.time_since_epoch()).count()),
+      static_cast<long long>(duration_cast<milliseconds>(now - sentAt).count()),
+      lowPriority ? "preroll" : "music", fileHex.substr(0, 8).c_str(), status,
+      raw.c_str(),
+      static_cast<long long>(retryAfter.empty() ? -1 : retryAfterMs),
+      static_cast<long long>(cooldownMs),
+      static_cast<long long>(sinceSuccessMs));
 }
 
 void putVarint(std::vector<uint8_t>& out, uint64_t value) {
@@ -307,6 +352,36 @@ std::vector<uint8_t> parseObfuscatedKey(const std::vector<uint8_t>& body) {
   if (haveField1 && field1.size() == 16) return field1;
   return {};
 }
+
+// The cipher a license reply carries, or null. The derivation consumes the
+// raw reply: field 1 (obfuscated key) and field 2 (companion) together form
+// the 24 bytes the p-code expects.
+std::unique_ptr<pplay::Cipher> deriveCipher(const std::vector<uint8_t>& reply) {
+  if (reply.size() != 24) {
+    CSPOT_LOG(error, "PlayPlay reply is not the expected 24 bytes (%d)",
+              static_cast<int>(reply.size()));
+    return {};
+  }
+  const auto obfuscated = parseObfuscatedKey(reply);
+  // spot5: the key material itself stays out of the logs (the console
+  // serves them to anyone); its length is what a wire check needs.
+  if (obfuscated.size() != 16) {
+    CSPOT_LOG(debug, "PlayPlay reply carries no 16-byte obfuscated key (%d)",
+              static_cast<int>(obfuscated.size()));
+  }
+
+  uint8_t record[pplay::kRecordSize];
+  if (!pplay::deriveRecord(reply.data(), record)) {
+    CSPOT_LOG(error, "PlayPlay derivation produced no record");
+    return {};
+  }
+  CSPOT_LOG(info, "PlayPlay record derived");
+  auto cipher = pplay::createCipher(record);
+  if (!cipher) {
+    CSPOT_LOG(error, "PlayPlay cipher creation failed");
+  }
+  return cipher;
+}
 }  // namespace
 
 PlayPlayKeyFetcher::PlayPlayKeyFetcher(std::shared_ptr<Context> ctx)
@@ -324,8 +399,8 @@ std::unique_ptr<pplay::Cipher> PlayPlayKeyFetcher::fetchCipher(
   }
 
   const int effectiveMaxRetries = std::max(0, maxRetries);
-  const std::string url =
-      std::string(kPlayPlayUrl) + bytesToHexString(fileId);
+  const std::string fileHex = bytesToHexString(fileId);
+  const std::string url = kPlayPlayUrl + fileHex;
 
   bell::HTTPClient::Headers headers = {
       {"Authorization", "Bearer " + accessKey},
@@ -360,7 +435,6 @@ std::unique_ptr<pplay::Cipher> PlayPlayKeyFetcher::fetchCipher(
   headers.push_back({"Priority", "u=4, i"});
   headers.push_back({"Origin", "https://spclient.wg.spotify.com"});
 
-  std::vector<uint8_t> reply;
   // spot5: one budget for the whole retry window - requests plus sleeps - so
   // the worst case stays inside TrackPlayer's 20 s load-wait ceiling.
   const auto budgetStart = std::chrono::steady_clock::now();
@@ -381,6 +455,12 @@ std::unique_ptr<pplay::Cipher> PlayPlayKeyFetcher::fetchCipher(
         outcome = Outcome::Network;
         return {};
       }
+      // spot5: a 429 that came while this call waited for the gate counts
+      // for it too. Not logged: nothing was asked.
+      if (ctx->licenseCooldown->remainingMs() > 0) {
+        outcome = Outcome::RateLimited;
+        return {};
+      }
 
       const uint64_t timestampSeconds =
           static_cast<uint64_t>(ctx->timeProvider->getSyncedTimestamp()) / 1000;
@@ -388,15 +468,38 @@ std::unique_ptr<pplay::Cipher> PlayPlayKeyFetcher::fetchCipher(
 
       try {
         retryAfterMs.reset();
+        const auto sentAt = std::chrono::steady_clock::now();
         auto response = bell::HTTPClient::post(url, headers, body, deadline);
         status = response->statusCode();
+        const auto retryAfter = response->header("retry-after");
+        const int64_t askedMs = parseRetryAfterMs(
+            retryAfter, response->header("date"),
+            static_cast<int64_t>(ctx->timeProvider->getSyncedTimestamp()) /
+                1000);
+        const int64_t sinceSuccessMs = ctx->licenseCooldown->sinceSuccessMs();
+        int64_t cooldownMs = 0;
+        // Still inside the gate, so the next caller already sees it.
+        if (status == 429) {
+          cooldownMs = ctx->licenseCooldown->throttled(askedMs);
+        }
+        logReply(lowPriority, fileHex, status, retryAfter, askedMs, cooldownMs,
+                 sinceSuccessMs, sentAt);
+        if (status == 429) {
+          outcome = Outcome::RateLimited;
+          return {};
+        }
         if (status == 200) {
-          reply = response->bytes();
-          break;
+          // Only a key that works ends a streak of 429s. Also in the gate.
+          auto cipher = deriveCipher(response->bytes());
+          if (cipher) {
+            ctx->licenseCooldown->succeeded();
+          }
+          outcome = cipher ? Outcome::Ok : Outcome::Malformed;
+          return cipher;
         }
         if (isRetryableStatus(status)) {
-          retryAfterMs = parseRetryAfterMs(
-              response->header("retry-after"), timestampSeconds);
+          retryAfterMs =
+              static_cast<int>(std::min<int64_t>(askedMs, kMaxRetryWaitMs));
         }
         if (attempt < effectiveMaxRetries && retryAfterMs) {
           const int fallbackMs = kDefaultRetryWaitMs << attempt;
@@ -455,35 +558,7 @@ std::unique_ptr<pplay::Cipher> PlayPlayKeyFetcher::fetchCipher(
     }
   }
 
-  // The derivation consumes the raw reply: field 1 (obfuscated key) and
-  // field 2 (companion) together form the 24 bytes the p-code expects.
-  if (reply.size() != 24) {
-    CSPOT_LOG(error, "PlayPlay reply is not the expected 24 bytes (%d)",
-              static_cast<int>(reply.size()));
-    outcome = Outcome::Malformed;
-    return {};
-  }
-  const auto obfuscated = parseObfuscatedKey(reply);
-  // spot5: the key material itself stays out of the logs (the console
-  // serves them to anyone); its length is what a wire check needs.
-  if (obfuscated.size() != 16) {
-    CSPOT_LOG(debug, "PlayPlay reply carries no 16-byte obfuscated key (%d)",
-              static_cast<int>(obfuscated.size()));
-  }
-
-  uint8_t record[pplay::kRecordSize];
-  if (!pplay::deriveRecord(reply.data(), record)) {
-    CSPOT_LOG(error, "PlayPlay derivation produced no record");
-    outcome = Outcome::Malformed;
-    return {};
-  }
-  CSPOT_LOG(info, "PlayPlay record derived");
-  auto cipher = pplay::createCipher(record);
-  if (!cipher) {
-    CSPOT_LOG(error, "PlayPlay cipher creation failed");
-    outcome = Outcome::Malformed;
-  } else {
-    outcome = Outcome::Ok;
-  }
-  return cipher;
+  // Not reached: the last attempt always returns.
+  outcome = Outcome::Network;
+  return {};
 }

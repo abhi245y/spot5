@@ -403,6 +403,7 @@ struct Model
     bool has_track = false; // a track is loaded (from the phone or from Home)
     Track track;
     bool paused = true;
+    bool held = false; // silent though not paused, see Notice::kHeldText
     std::uint32_t position_ms = 0;
 };
 

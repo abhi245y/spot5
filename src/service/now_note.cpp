@@ -43,8 +43,11 @@ void NowNote::remove(const std::string &path)
     unlink((path + ".tmp").c_str());
 }
 
-void NowNote::update(const NowPlaying &playing, std::int64_t now_us, std::int64_t wall_s)
+void NowNote::update(const NowPlaying &now, std::int64_t now_us, std::int64_t wall_s)
 {
+    // Readers count the position on unless it says paused, and it stands still without sound.
+    NowPlaying playing = now;
+    playing.paused |= playing.silent;
     if (!on_ || path_.empty() || playing.title.empty())
         return;
     if (written_us_ != 0)

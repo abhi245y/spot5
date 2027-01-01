@@ -18,6 +18,7 @@
 
 #include "core/tween.hpp"
 #include "screens/note.hpp"
+#include "screens/notice.hpp"
 #include "screens/screen.hpp"
 #include "screens/song_menu.hpp"
 #include "screens/star_prompt.hpp"
@@ -125,11 +126,7 @@ class Shell
     float quit_progress_ = 0.0f; // 0..1 of the hold, kept while the ring fades
     bool quit_sent_ = false;
     tween::Spring quit_shown_;
-    // Model::notice, shown once on whatever screen is up.
-    std::uint32_t notice_id_ = 0;
-    std::string notice_;
-    float notice_age_ = 100.0f;
-    bool notice_stays_ = false;
+    Notice notice_; // on whatever screen is up
     void consider_notes(const Model &model, const InputFrame &input, float dt, ui::Feedback &feedback);
     Note note_;
     StarPrompt star_;

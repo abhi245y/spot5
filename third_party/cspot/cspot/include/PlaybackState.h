@@ -1,6 +1,7 @@
 #pragma once
 
 #include <stdint.h>  // for uint8_t, uint32_t
+#include <atomic>    // for atomic
 #include <memory>    // for shared_ptr
 #include <string>    // for string
 #include <vector>    // for vector
@@ -19,6 +20,7 @@ class PlaybackState {
   uint8_t capabilityIndex = 0;
 
   std::vector<uint8_t> frameData;
+  std::atomic<bool> held = false;  // spot5: see setHeld()
 
   void addCapability(
       CapabilityType typ, int intValue = -1,
@@ -71,6 +73,18 @@ class PlaybackState {
      * @param position position in milliseconds
      */
   void updatePositionMs(uint32_t position);
+
+  // spot5: where the song is by now. It stands still while paused or held.
+  uint32_t positionNow();
+
+  // spot5: since the position was noted. 0 if the synced clock was set back
+  // behind that: the difference would be 49 days.
+  uint32_t sinceMeasuredMs();
+
+  // spot5: playing, but silent: Spotify gives no key for the song that should
+  // be heard (TrackPlayer::setHeldCallback). That time is not playback.
+  void setHeld(bool held);
+  bool isHeld() const { return held; }
 
   /**
      * @brief Sets local volume on internal state.

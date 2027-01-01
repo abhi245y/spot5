@@ -294,6 +294,7 @@ screens::Model model_from(const Status &status)
     model.track.image_url = now.image_url;
     model.track.lossless = now.lossless;
     model.paused = now.paused;
+    model.held = now.held;
     model.position_ms = std::min(now.position_ms, now.duration_ms);
     return model;
 }

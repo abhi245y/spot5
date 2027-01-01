@@ -109,10 +109,8 @@ void PlaybackState::setPlaybackState(const PlaybackState::State state) {
       break;
     case State::Paused:
       // Update state and recalculate current song position
+      this->updatePositionMs(positionNow());
       innerFrame.state.status = PlayStatus_kPlayStatusPause;
-      uint32_t diff = ctx->timeProvider->getSyncedTimestamp() -
-                      innerFrame.state.position_measured_at;
-      this->updatePositionMs(innerFrame.state.position_ms + diff);
       break;
   }
 }
@@ -146,6 +144,25 @@ void PlaybackState::updatePositionMs(uint32_t position) {
       ctx->timeProvider->getSyncedTimestamp();
 }
 
+uint32_t PlaybackState::positionNow() {
+  const auto& state = innerFrame.state;
+  if (held || state.status != PlayStatus_kPlayStatusPlay) {
+    return state.position_ms;
+  }
+  return state.position_ms + sinceMeasuredMs();
+}
+
+uint32_t PlaybackState::sinceMeasuredMs() {
+  const uint64_t now = ctx->timeProvider->getSyncedTimestamp();
+  const uint64_t then = innerFrame.state.position_measured_at;
+  return now > then ? static_cast<uint32_t>(now - then) : 0;
+}
+
+void PlaybackState::setHeld(bool held) {
+  this->updatePositionMs(positionNow());
+  this->held = held;
+}
+
 void PlaybackState::setVolume(uint32_t volume) {
   innerFrame.device_state.volume = volume;
   ctx->config.volume = volume;
@@ -162,6 +179,11 @@ bool PlaybackState::decodeRemoteFrame(std::vector<uint8_t>& data) {
 }
 
 std::vector<uint8_t> PlaybackState::encodeCurrentFrame(MessageType typ) {
+  if (held) {
+    // spot5: a phone counts on from here
+    updatePositionMs(positionNow());
+  }
+
   // Prepare current frame info
   innerFrame.version = 1;
   innerFrame.seq_nr = this->seqNum;

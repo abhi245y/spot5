@@ -51,12 +51,15 @@ UTF-8 JSON, at most 2000 bytes; long names are cut by the core at a character bo
 ```json
 {"v":1,"signed_in":true,"track":"spotify:track:id","title":"...","artist":"...","album":"...",
  "cover":"/user/data/spot5/shell/cover-0123.jpg","duration":215000,"position":61000,"paused":false,
- "volume":8,"device":"PS5","shuffle":false,"repeat":false,"quality":2,"max_quality":3,"playing":2,
+ "still":false,"volume":8,"device":"PS5","shuffle":false,"repeat":false,"quality":2,"max_quality":3,"playing":2,
  "sleep":0,"sleep_left":0,"menu":"32 hex digits","list":4,"image":"https://...","small":"https://..."}
 ```
 
 - `track` is `""` when nothing is loaded. `cover` is `""` until the picture is on the disk.
-- `position` is right when the line is sent; the card counts on from there while not paused.
+- `position` is right when the line is sent; the card counts on from there while neither `paused` nor
+  `still` (the song is not paused, but there is no sound yet).
+- `failure` says why playback stopped, as a sentence for the user. It is missing when nothing failed, and
+  goes as soon as the music goes on.
 - `volume` is 0 to 10, Spot5's own level.
 - `quality` is the setting and `max_quality` the best the account may choose (0: 96, 1: 160, 2: 320 kbps,
   3: Lossless); both are missing while the account is not known. `playing` is what is heard, the same way.

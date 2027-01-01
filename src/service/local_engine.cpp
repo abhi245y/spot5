@@ -111,6 +111,8 @@ std::unique_ptr<LocalEngine> LocalEngine::start(const EngineConfig &config,
             error = "Spotify didn't accept the login. Try again, or log out in Settings > Account.";
             return nullptr;
         }
+        // An engine before this one may have been told to wait.
+        ctx.licenseCooldown = cspot::LicenseCooldown::of(ctx.config.username);
     }
     catch (const std::exception &e)
     {
@@ -120,10 +122,18 @@ std::unique_ptr<LocalEngine> LocalEngine::start(const EngineConfig &config,
 
     // Same order as cspot's CLI: spirc, Mercury task, then the player.
     progress(Stage::starting);
-    engine->handler_ = std::make_shared<cspot::SpircHandler>(engine->ctx_);
-    if (!engine->ctx_->session->startTask())
+    try
     {
-        engine->handler_->disconnect();
+        engine->handler_ = std::make_shared<cspot::SpircHandler>(engine->ctx_);
+    }
+    catch (const std::exception &e) // the system gave no lock or thread
+    {
+        hui::sys::log("[APP] Spotify session: %s", e.what());
+    }
+    if (!engine->handler_ || !engine->ctx_->session->startTask())
+    {
+        if (engine->handler_)
+            engine->handler_->disconnect();
         error = "Couldn't start the Spotify session. Restart Spot5.";
         return nullptr;
     }
@@ -369,16 +379,8 @@ void LocalEngine::set_quality(int quality)
 {
     // 0/1/2 map to OGG Vorbis 96/160/320; 3 maps to FLAC_FLAC (lossless path).
     // QueuedTrack reads it when it picks the next track's file.
-    const AudioFormat format = audio_format_for(quality);
-    std::scoped_lock lock(ctx_->losslessMutex);
-    if (ctx_->config.audioFormat == format)
-        return;
-
-    // Changing quality gives lossless another try. Other settings come here
-    // too. Forgetting the login or restarting the core gets a fresh Context.
-    ctx_->config.audioFormat = format;
-    ctx_->clearFlacExhaustionUnlocked();
-    ctx_->losslessDisabled = false;
+    // Other settings come here too; only a new value does something.
+    ctx_->setAudioFormat(audio_format_for(quality));
 }
 
 void LocalEngine::set_timezone(std::string timezone)

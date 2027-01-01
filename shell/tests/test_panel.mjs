@@ -183,7 +183,8 @@ const rowsOf = (from, n) => Array.from({ length: n }, (_, i) => "row" + (from + 
       if (!el || typeof el !== "object") return;
       if (el.type === "Text") {
         assert.ok([21, 24, 30, 32, 42].includes(el.props.style.fontSize), "font size");
-        assert.equal(el.props.numberOfLines, 1, "cut with dots");
+        const why = api.model().failure;
+        assert.equal(el.props.numberOfLines > 1, !!why && el.props.children.includes(why), "cut with dots, but not why playback stopped");
       }
       if (el.type === "Image") {
         const uri = el.props.source.uri;
@@ -261,6 +262,10 @@ const rowsOf = (from, n) => Array.from({ length: n }, (_, i) => "row" + (from + 
   assert.equal(api.position(), 67000, "the same state again does not start over");
   w.now += 1e7;
   assert.equal(api.position(), 215000);
+  show({ ...playing, still: true }); // it plays, but there is no sound yet
+  w.now += 5000;
+  assert.equal(api.position(), 61000);
+  assert.equal(api.model().paused, false);
   show({ ...playing, paused: true });
   w.now += 5000;
   assert.equal(api.position(), 61000);
@@ -331,6 +336,33 @@ const rowsOf = (from, n) => Array.from({ length: n }, (_, i) => "row" + (from + 
   show({ ...playing, track: "spotify:track:2", position: 0 });
   w.runTimers(400);
   assert.equal(w.commands.length, 2);
+
+  // Why playback stopped is said over the cover, until Play is pressed or the music goes on.
+  const why = "Paused: Spot5 ran short of memory for the next song. Press Play to try again.";
+  const says = () => card().text.includes(why);
+  show({ ...playing, paused: true });
+  assert.ok(!says());
+  show({ ...playing, paused: true, failure: why });
+  assert.ok(says() && card().text.includes(playing.title));
+  press("play");
+  assert.equal(w.commands.at(-1), "play");
+  assert.ok(!says(), "at once");
+  show({ ...playing, paused: true, failure: why }); // it did not work
+  assert.ok(says());
+  show(playing);
+  assert.ok(!says());
+  show({ ...playing, paused: true, failure: 7 });
+  assert.equal(api.model().failure, "");
+  // The first song of all: there is nothing to show but that.
+  show({ ...playing, track: "", title: "", paused: true });
+  assert.ok(!says());
+  show({ ...playing, track: "", title: "", paused: true, failure: why });
+  assert.ok(says());
+  assert.equal(card().tap.note.accessibilityLabel, "Nothing playing. " + why);
+  show({ ...playing, track: "", title: "", paused: false });
+  assert.ok(!says() && card().text.includes("Pick a song in Spot5."));
+  show(playing);
+  settle();
 
   // Focus stays while the track is shown, and moves when the rows go.
   card().tap.volume.onFocus();

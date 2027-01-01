@@ -1,6 +1,7 @@
 #include "TrackPlayer.h"
 
 #include <algorithm>  // for max
+#include <chrono>     // for steady_clock
 #include <exception>  // for exception
 #include <mutex>      // for mutex, scoped_lock, unique_lock
 #include <new>        // for nothrow
@@ -40,6 +41,10 @@ struct TrackReference;
 }  // namespace cspot
 
 using namespace cspot;
+
+// spot5: a wait that is over brings one more request, and its 429 the next
+// wait. That is still the same limit, not one that ended and came back.
+static constexpr auto LIMITED_RETRY = std::chrono::seconds(3);
 
 static size_t vorbisReadCb(void* ptr, size_t size, size_t nmemb,
                            TrackPlayer* self) {
@@ -313,14 +318,33 @@ void TrackPlayer::resetState(bool paused) {
 }
 
 void TrackPlayer::seekMs(size_t ms) {
-  if (inFuture || decodedToEnd) {
-    // We're in the middle of the next track, so we need to reset the player in order to seek
-    resetState();
-  }
-
   CSPOT_LOG(info, "Seeking...");
   // spot5: 0 means no seek is waiting
-  this->pendingSeekPositionMs = std::max<size_t>(ms, 1);
+  const size_t position = std::max<size_t>(ms, 1);
+  bool reset;
+  {
+    std::scoped_lock lock(dataOutMutex);  // see commitEnd()
+    reset = inFuture || decodedToEnd;
+    if (!reset) {
+      this->pendingSeekPositionMs = position;
+    }
+  }
+  if (reset) {
+    // We're in the middle of the next track, so we need to reset the player in order to seek
+    resetState(startPaused);
+    this->pendingSeekPositionMs = position;
+  }
+  trackQueue->seekHalted(ms);  // after the above, see HELD_TOO_LONG
+}
+
+bool TrackPlayer::commitEnd() {
+  std::scoped_lock lock(dataOutMutex);
+  if (pendingSeekPositionMs > 0) {
+    return false;
+  }
+  CSPOT_LOG(info, "EOF");
+  decodedToEnd = true;
+  return true;
 }
 
 void TrackPlayer::runTask() {
@@ -344,27 +368,47 @@ void TrackPlayer::runTask() {
   FailStreak streak;
   std::shared_ptr<QueuedTrack> firstFailed;
   bool halted = false, announced = false;
+  // spot5: see setHeldCallback() and setLimitedCallback()
+  bool heldTold = false, limitedTold = false;
+  auto tell = [](bool& told, bool now, const auto& callback) {
+    if (told != now) {
+      told = now;
+      if (callback) {
+        callback(now);
+      }
+    }
+  };
+  auto tellHeld = [&](bool on) { tell(heldTold, on, heldCallback); };
+  auto tellLimited = [&](bool on) { tell(limitedTold, on, limitedCallback); };
+  // spot5: the song before may still be heard, for as long as the user pauses
+  // it. False when something else came up meanwhile.
+  auto waitDrained = [&]() {
+    while (drained && !drained() && isRunning && !pendingReset) {
+      BELL_SLEEP_MS(50);
+    }
+    return isRunning && !pendingReset;
+  };
 
   auto giveUp = [&](TrackFailure::Reason reason) {
     track->abandonned = true;
+    tellHeld(false);
     if (!firstFailed) {
       firstFailed = track;
     }
     // A seek meant for it is not for the next one.
     pendingSeekPositionMs = 0;
-    halted = streak.add(trackQueue->preloadAfter(track));
-    if (halted) {
-      // The song before may still be heard, for as long as the user pauses it.
-      while (drained && !drained() && isRunning && !pendingReset) {
-        BELL_SLEEP_MS(50);
-      }
-      if (pendingReset || !isRunning) {
-        return;
-      }
-      trackQueue->halt(firstFailed);
+    const bool stop = streak.add(trackQueue->preloadAfter(track));
+    if (stop && !waitDrained()) {
+      return;
     }
-    failedCallback({reason, trackQueue->nameOf(track), streak.repeated()},
-                   halted);
+    const TrackFailure failure{reason, trackQueue->nameOf(track),
+                               streak.repeated()};
+    if (stop) {
+      halted = failedCallback(
+          failure, [&]() { return trackQueue->halt(firstFailed); });
+    } else {
+      failedCallback(failure, nullptr);
+    }
   };
 
   while (isRunning) {
@@ -387,6 +431,7 @@ void TrackPlayer::runTask() {
       }
       halted = false;
       announced = false;
+      tellHeld(false);
       streak.reset();
       firstFailed = nullptr;
       track = nullptr;
@@ -404,7 +449,19 @@ void TrackPlayer::runTask() {
       continue;
     }
 
-    newTrack = trackQueue->consumeTrack(track, trackOffset);
+    std::optional<unsigned> noRoom;
+    newTrack = trackQueue->consumeTrack(track, trackOffset, &noRoom);
+
+    if (noRoom && (!drained || drained())) {
+      // spot5: a song is next, and there is no sound left to wait behind. Stop
+      // as for any song that cannot be loaded; Play tries again.
+      CSPOT_LOG(error, "No room for the next track, pausing");
+      tellHeld(false);
+      halted = failedCallback(
+          {TrackFailure::Reason::NO_MEMORY, "", false},
+          [&]() { return trackQueue->haltAfter(track, *noRoom); });
+      continue;
+    }
 
     if (newTrack == nullptr) {
       if (trackOffset == -1) {
@@ -423,14 +480,85 @@ void TrackPlayer::runTask() {
 
     if (track->state != QueuedTrack::State::READY) {
       // spot5: wait for a verdict (a slow network tries several addresses)
-      for (int i = 0; i < 40 && isRunning && !pendingReset &&
-                      track->state != QueuedTrack::State::READY &&
-                      track->state != QueuedTrack::State::FAILED;
-           i++) {
+      LoadWait wait{ctx->licenseCooldown->holdLimitMs};
+      auto verdict = LoadWait::Verdict::WAIT;
+      auto countedTo = std::chrono::steady_clock::now();
+      // While the song before is still heard, a held one is only loaded ahead.
+      bool needed = false;
+      // The last time Spotify's wait was seen running.
+      auto limitedAt = countedTo;
+      while (verdict == LoadWait::Verdict::WAIT && isRunning && !pendingReset &&
+             track->state != QueuedTrack::State::READY &&
+             track->state != QueuedTrack::State::FAILED) {
+        const bool held = track->state == QueuedTrack::State::RATE_LIMITED;
+        if (held && !needed) {
+          needed = !announced || !drained || drained();
+          track->wanted = needed;
+        }
+        // Once the cooldown is over, what it waits for is only the network.
+        const bool limited =
+            held && needed && ctx->licenseCooldown->remainingMs() > 0;
+        if (limited) {
+          limitedAt = countedTo;
+          tellHeld(true);
+        }
+        if (startPaused || countedTo - limitedAt > LIMITED_RETRY) {
+          tellLimited(false);  // paused: it will not go on by itself
+        } else if (limited) {
+          tellLimited(true);
+        }
         track->loadedSemaphore->twait(500);
+        const auto now = std::chrono::steady_clock::now();
+        verdict = wait.add(
+            std::chrono::duration_cast<std::chrono::milliseconds>(now -
+                                                                  countedTo)
+                .count(),
+            // Parked though the cooldown is over: no token, or no answer.
+            // That is a slow network, and gets no longer than one.
+            track->state == QueuedTrack::State::RATE_LIMITED &&
+                (!needed || ctx->licenseCooldown->remainingMs() > 0),
+            needed);
+        countedTo = now;
       }
+      track->wanted = false;
+      tellLimited(false);  // got it, gave up, or something else came up
       if (pendingReset || !isRunning) {
         continue;
+      }
+
+      if (verdict == LoadWait::Verdict::HELD_TOO_LONG &&
+          track->state != QueuedTrack::State::READY) {
+        // spot5: stop here, and Play tries this song again. It did not fail:
+        // no skip, and nothing for the streak.
+        CSPOT_LOG(error, "Still rate limited after %lld ms, pausing",
+                  static_cast<long long>(wait.heldMs));
+        track->abandonned = true;  // first: nothing more is asked for
+        // After a skip, what is left of the song before does not matter.
+        if (announced && !waitDrained()) {
+          continue;
+        }
+        tellHeld(false);
+        halted = failedCallback(
+            {TrackFailure::Reason::RATE_LIMITED, trackQueue->nameOf(track),
+             true},
+            [&]() {
+              // Where it was to start; a seek that comes from now on finds it
+              // there.
+              if (!trackQueue->halt(track, track->requestedPosition)) {
+                return false;
+              }
+              if (const auto position = pendingSeekPositionMs.exchange(0)) {
+                trackQueue->seekHalted(position);
+              }
+              return true;
+            });
+        continue;
+      }
+
+      if (track->wasHeld() && !inFuture && pendingSeekPositionMs > 0) {
+        // spot5: a seek made during the hold. As the start position it is
+        // announced like any other start.
+        track->requestedPosition = pendingSeekPositionMs.exchange(0);
       }
 
       if (track->state != QueuedTrack::State::READY) {
@@ -512,11 +640,17 @@ void TrackPlayer::runTask() {
       // enqueued here (telemetryTask publishes it), so a track whose CDN
       // open failed emits nothing.
       trackQueue->noteTrackStarted(track);
+      // spot5: tried again after it was given up, and now it opens
+      track->abandonned = false;
 
       // spot5: also when the tracks before this one all failed
-      if ((trackOffset == 0 || !announced) && pendingSeekPositionMs == 0) {
+      if (trackOffset == 0 || !announced) {
+        // A seek made while it loaded is where it starts: without this call
+        // the output stays paused.
+        if (const auto position = pendingSeekPositionMs.exchange(0)) {
+          track->requestedPosition = position;
+        }
         this->trackLoaded(track, startPaused);
-        startPaused = false;
       }
       announced = true;
 
@@ -632,13 +766,11 @@ void TrackPlayer::runTask() {
             break;
           } else if (framesRead == 0) {
             // spot5: a seek during the last read still counts
-            if (pendingSeekPositionMs == 0) {
-              CSPOT_LOG(info, "EOF");
-              eof = true;
-            }
+            eof = commitEnd();
           } else {
             streak.reset();
             firstFailed = nullptr;
+            tellHeld(false);
             if (this->dataCallback != nullptr) {
               const size_t ret = static_cast<size_t>(framesRead) * 4;
               size_t toWrite = ret;
@@ -699,12 +831,8 @@ void TrackPlayer::runTask() {
             tryRunPreroll();
           }
           // Execute seek if needed
-          if (pendingSeekPositionMs > 0) {
-            uint32_t seekPosition = pendingSeekPositionMs;
-
-            // Reset the pending seek position
-            pendingSeekPositionMs = 0;
-
+          // spot5: taken in one step, or a seek made right now would be lost
+          if (const uint32_t seekPosition = pendingSeekPositionMs.exchange(0)) {
             // Seek to the new position
             VORBIS_SEEK(&vorbisFile, seekPosition);
           }
@@ -720,14 +848,11 @@ void TrackPlayer::runTask() {
             break;
           } else if (ret == 0) {
             // spot5: a seek during the last read still counts
-            if (pendingSeekPositionMs == 0) {
-              CSPOT_LOG(info, "EOF");
-              // and done :)
-              eof = true;
-            }
+            eof = commitEnd();
           } else {
             streak.reset();
             firstFailed = nullptr;
+            tellHeld(false);
             if (this->dataCallback != nullptr) {
               auto toWrite = ret;
 
@@ -766,7 +891,6 @@ void TrackPlayer::runTask() {
     }
 
     if (eof) {
-      decodedToEnd = true;
       // spot5: by the decoded track; the one heard can still be another
       if (trackQueue->isLast(track)) {
         endOfQueueReached = true;
@@ -774,6 +898,7 @@ void TrackPlayer::runTask() {
       }
     }
   }
+  tellHeld(false);
 }
 
 size_t TrackPlayer::_vorbisRead(void* ptr, size_t size, size_t nmemb) {
