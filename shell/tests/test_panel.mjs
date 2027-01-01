@@ -471,9 +471,9 @@ const rowsOf = (from, n) => Array.from({ length: n }, (_, i) => "row" + (from + 
   for (let i = 0; i < 60; i++) down();
   assert.equal(w.focused, "spot5-row60");
   c = card();
-  assert.ok(c.text.includes("61 of 214") && c.text.includes("Title 61") && Object.keys(c.tap).length < 36, "only the rows around the focus are drawn");
+  assert.ok(c.text.includes("61 of 214") && c.text.includes("Title 61") && Object.keys(c.tap).length < 44, "only the rows around the focus are drawn");
   assert.ok(w.slid < -1000 && Math.abs(w.slid) % 76 === 0, "the top row is never cut");
-  for (let i = 0; i < 80; i++) down({ keyEventType: "Repeat" });
+  for (let i = 0; i < 90; i++) down({ keyEventType: "Repeat" });
   assert.equal(w.focused, "spot5-row213", "held: faster, and it ends at the last");
   assert.ok(card().text.includes("Title 214"));
   // The next song begins: the focus goes with its row.
@@ -561,7 +561,7 @@ const rowsOf = (from, n) => Array.from({ length: n }, (_, i) => "row" + (from + 
   press("radio");
   card();
   c = card();
-  assert.ok(c.text.includes("One Radio") && c.text.includes("Start radio") && c.text.includes("Title 1"));
+  assert.ok(c.text.includes("Song radio") && c.text.includes("Start radio") && c.text.includes("Title 1"));
   assert.equal(w.focused, "spot5-row0");
   press("row3");
   assert.deepEqual(w.asked.filter((a) => a[0] === "play"), [["play", { song: "spotify:track:1", index: "2" }]]);

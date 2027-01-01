@@ -304,6 +304,7 @@
   var saving = {}; // song + place: on its way to Spotify
   // The page beside the song: "next", "radio", "add" or "settings". `song` is what it was opened for.
   var page = { name: "next", song: "", title: "", state: "ready", error: "", radio: null, places: [] };
+  var runs = 0; // pages opened
   var spots = {}; // per page: the row last used and how far the list is scrolled (px)
   var lists = {}; // "next" and "radio": songs, fetched in pieces around what is shown
   var stopAsked = 0; // when Stop was pressed the first time
@@ -315,12 +316,8 @@
     stopAsked = 0;
     version++;
     inside(); // the songs may have gone on meanwhile
-    place(false);
+    moving(0.35);
     if (name === "next") load(name);
-    if (motion()) {
-      paneIn.setValue(0);
-      RN.Animated.timing(paneIn, { toValue: 1, duration: 200, easing: EASE, useNativeDriver: true }).start();
-    }
   }
   function say(text, bad) { note = { text: text, bad: !!bad, until: Date.now() + 3500 }; }
   function noteNow() { return Date.now() < note.until ? note : null; }
@@ -461,7 +458,7 @@
         lists.radio = newList("radio");
         load("radio");
       }
-      if (focused === name) wanted = "row0";
+      if (focused === name || focused === "row0") wanted = "row0"; // "Try again" was row 0 of the page before
     });
   }
   function toggle(name) {
@@ -497,7 +494,7 @@
   // ---- View layer (react-native + Sony primitives from NPXS40003's own bundle) ----
   var RN = null;
   var rnTried = false;
-  var paneIn = null, scroll = null, heart = null, coverIn = null, EASE; // Animated.Value
+  var heart = null, coverIn = null, EASE; // Animated.Value
   function rn() {
     if (RN || rnTried) return RN;
     rnTried = true;
@@ -512,13 +509,13 @@
       var A = RN && RN.Animated;
       if (A && A.View && A.Value && A.timing && A.sequence) {
         EASE = RN.Easing && RN.Easing.bezier ? RN.Easing.bezier(0.2, 0.8, 0.2, 1) : undefined;
-        paneIn = new A.Value(1); scroll = new A.Value(0); heart = new A.Value(1); coverIn = new A.Value(1);
+        heart = new A.Value(1); coverIn = new A.Value(1);
       }
-    } catch (e) { paneIn = null; }
+    } catch (e) { heart = null; }
     log("react-native " + (RN ? "ready FocusLayerPS=" + typeof RN.FocusLayerPS + " motion=" + motion() : "NOT FOUND"));
     return RN;
   }
-  function motion() { return !!paneIn; } // without it everything is shown in its place at once
+  function motion() { return !!heart; } // without it everything is shown in its place at once
 
   var WHITE = "#f8f9ff", DIM = "#b5bbc8", INK = "#15131c", GREEN = "#1ed760", AMBER = "#ffc46b", FAINT = "#ffffff1f", TILE = "#ffffff14";
   // The song on a sleeve in its cover's colours, and beside it a list that changes with the page.
@@ -785,21 +782,34 @@
 
   function rowsUp(y) { return Math.max(0, Math.ceil(y / ROW_H) * ROW_H); } // the top row is never cut
   function furthest() { return rowsUp(count() * ROW_H + 8 - VIEW_H); }
-  // Moves the list so that row i and one beside it can be seen.
-  function show(i, quick) {
-    var spot = spots[page.name];
+  // Moves the list so that row i and the ones beside it can be seen: one, or four while the button is
+  // held, because the list then runs a little behind.
+  function show(i, runs) {
+    var spot = spots[page.name], beside = runs ? 4 : 1;
     spot.row = i;
-    var y = Math.min(Math.max(spot.y, rowsUp((i + 2) * ROW_H + 8 - VIEW_H)), Math.max(0, i - 1) * ROW_H);
+    var y = Math.min(Math.max(spot.y, rowsUp((i + 1 + beside) * ROW_H + 8 - VIEW_H)), Math.max(0, i - beside) * ROW_H);
     y = Math.max(0, Math.min(furthest(), y));
     if (y === spot.y) return;
     spot.y = y;
-    place(true, quick);
+    place(true, runs);
   }
-  function place(slide, quick) {
+  function place(slide, runs) {
     if (!motion()) return;
-    var y = spots[page.name].y;
-    if (slide) RN.Animated.timing(scroll, { toValue: -y, duration: quick ? 90 : 180, easing: EASE, useNativeDriver: true }).start();
+    var y = spots[page.name].y, scroll = moving().scroll;
+    // Held: longer than until the next step and at one speed. The list never stands still between two
+    // steps, and steps that come unevenly do not show.
+    if (slide) RN.Animated.timing(scroll, { toValue: -y, duration: runs ? 120 : 180, easing: runs ? function (t) { return t; } : EASE, useNativeDriver: true }).start();
     else { scroll.stopAnimation && scroll.stopAnimation(); scroll.setValue(-y); }
+  }
+  // Each page has its own movement and its own views: it takes the last one's place in one go, with no
+  // empty picture between them, and comes in from there.
+  function moving(from) {
+    if (motion() && !page.scroll) {
+      page.scroll = new RN.Animated.Value(-spots[page.name].y);
+      page.enter = new RN.Animated.Value(from || 1);
+      page.run = ++runs;
+    }
+    return page;
   }
   function inside() { // the row and the scroll stay within the list
     var spot = spots[page.name], over = spot.y > furthest();
@@ -813,11 +823,11 @@
     if (inside()) place(false);
     if (on && focused !== "row" + spot.row) wanted = n ? "row" + spot.row : home();
   }
-  var held = 0; // steps since Up or Down went down: a long list goes faster
+  var held = 0; // steps since Up or Down went down: a long list goes faster and faster
   function step(way) {
     return consume(function (e) {
       held = isRepeat(e) ? held + 1 : 0;
-      var i = Math.max(0, Math.min(count() - 1, spots[page.name].row + way * (held > 24 ? 5 : held > 10 ? 2 : 1)));
+      var i = Math.max(0, Math.min(count() - 1, spots[page.name].row + way * (held > 20 ? 2 : 1)));
       if (i === spots[page.name].row) return;
       show(i, held > 0);
       wanted = "row" + i;
@@ -829,19 +839,29 @@
 
   function rowKeys(id, i) {
     return toward({ left: page.name === "next" ? "play" : page.name, right: null }, {
-      onFocus: function () { focused = id; show(i); load(page.name); emit(); },
+      onFocus: function () { focused = id; if (spots[page.name].row !== i) show(i); load(page.name); emit(); },
       onUpKeyDown: step(-1),
       onDownKeyDown: step(1)
     });
   }
+  // A row is drawn again only when something in it changed: a held button moves dozens a second.
   function rowView(i) {
-    var item = i < count() ? itemAt(i) : null, id = "row" + i, on = focused === id;
-    var box = mix(ROW, { position: "absolute", left: 12, top: 4 + i * ROW_H, width: 708, height: ROW_H - 6, paddingHorizontal: 10, borderRadius: 12 });
-    if (!item) { // on its way
-      var blank = [V({ width: 52, height: 52, borderRadius: 6, backgroundColor: TILE }),
-        V({ marginLeft: 16 }, V({ width: 260, height: 16, borderRadius: 5, backgroundColor: TILE }), V({ width: 160, height: 13, marginTop: 10, borderRadius: 5, backgroundColor: TILE }))];
-      return i < count() ? tap.apply(null, [id, "Loading", mix(box, { backgroundColor: on ? FAINT : "#00000000" }), mix(rowKeys(id, i), { onPress: null })].concat(blank)) : h.apply(null, [RN.View, { key: id, style: box }].concat(blank));
-    }
+    var item = i < count() ? itemAt(i) : null, sig = JSON.stringify([item, i < count(), focused === "row" + i, item && item.strong && light()]);
+    var was = page.drawn && page.drawn[i];
+    if (was && was.sig === sig) return was.row;
+    if (!page.drawn || i % 200 === 0) page.drawn = {};
+    return (page.drawn[i] = { sig: sig, row: drawRow(i, item) }).row;
+  }
+  function rowBox(i) { return mix(ROW, { position: "absolute", left: 12, top: 4 + i * ROW_H, width: 708, height: ROW_H - 6, paddingHorizontal: 10, borderRadius: 12 }); }
+  function blank() { // in the place of a picture and two lines that are on their way
+    return [V({ width: 52, height: 52, borderRadius: 6, backgroundColor: TILE }),
+      V({ marginLeft: 16 }, V({ width: 260, height: 16, borderRadius: 5, backgroundColor: TILE }), V({ width: 160, height: 13, marginTop: 10, borderRadius: 5, backgroundColor: TILE }))];
+  }
+  function blankRow(i) { return h.apply(null, [RN.View, { key: "blank" + i, style: rowBox(i) }].concat(blank())); }
+  function drawRow(i, item) {
+    var id = "row" + i, on = focused === id;
+    var box = rowBox(i);
+    if (!item) return tap.apply(null, [id, "Loading", mix(box, { backgroundColor: on ? FAINT : "#00000000" }), mix(rowKeys(id, i), { onPress: null })].concat(blank()));
     var side = item.time ? T(time(item.time), 21, { marginLeft: 16, color: DIM })
       : item.value ? V(mix(ROW, { marginLeft: 16 }), T(item.value, 24, { color: on ? WHITE : DIM }), P("chevron", 28, on ? WHITE : DIM, { marginLeft: 6 }))
       : item.mark === undefined ? null
@@ -850,13 +870,13 @@
       ? V({ width: 52, height: 52, borderRadius: item.strong ? 26 : 10, alignItems: "center", justifyContent: "center", backgroundColor: item.strong ? light() : item.icon === "heart-on" ? "#5f4bd8" : TILE }, P(item.icon, 30, item.strong ? INK : WHITE))
       : picture(item.image, { width: 52, height: 52, borderRadius: 6 });
     return tap(id, item.title + (item.value ? ", " + item.value : item.mark ? ", added" : "") + (item.sub ? ", " + item.sub : ""), mix(box, { backgroundColor: on ? FAINT : "#00000000", opacity: item.faint ? 0.55 : 1 }),
-      mix(rowKeys(id, i), { onPress: function () { item.press(); emit(); } }),
+      mix(rowKeys(id, i), { onPress: function () { var now = i < count() && itemAt(i); if (now) now.press(); emit(); } }),
       tile, V({ flex: 1, marginLeft: 16 }, T(item.title, 24), item.sub ? T(item.sub, 21, { marginTop: 1, color: item.warn ? AMBER : DIM }) : null), side);
   }
 
   function header() {
     var title = "Up next", sub = model.queue && model.queue.from, n = lists[page.name] && lists[page.name].total, at = spots[page.name].row;
-    if (page.name === "radio") { title = page.radio ? page.radio.name : "Song radio"; sub = "From " + page.title; at--; }
+    if (page.name === "radio") { title = "Song radio"; sub = "From " + page.title; at--; }
     else if (page.name === "add") { title = "Add to playlist"; sub = page.title; n = 0; }
     else if (page.name === "settings") { title = "Settings"; sub = ""; n = 0; }
     var where = !n ? "" : /^row/.test(focused || "") && at >= 0 ? (at + 1) + " of " + n : n + (n === 1 ? " song" : " songs");
@@ -865,28 +885,38 @@
       where ? T(where, 21, { marginLeft: 20, color: DIM }) : null);
   }
   function paneSig() {
-    return JSON.stringify([page.name, page.state, version, spots[page.name], /^row/.test(focused || "") ? focused : "", online(), model.queue, light(), nav.picker, nav.open,
+    return JSON.stringify([page.name, page.state, version, spots[page.name], /^row/.test(focused || "") ? focused : "", online(), model.queue, light(), nav.picker, nav.open, Date.now() < page.blanks,
       page.name === "settings" && [model.quality, model.maxQuality, model.playing, model.sleep, model.sleepLeft, Date.now() - stopAsked < 5000]]);
   }
   function Pane() {
     useModel(paneSig);
-    React.useEffect(function () { // after every change: a row that had to be drawn first
+    React.useEffect(function () {
+      if (page.enter && !page.entered) {
+        page.entered = true;
+        RN.Animated.timing(page.enter, { toValue: 1, duration: 160, easing: EASE, useNativeDriver: true }).start();
+      }
+      // After every change: a row that had to be drawn first.
       if (wanted && refs[wanted]) { var id = wanted; wanted = null; focusItem(id); }
       else if (/^row/.test(focused || "") && !refs[focused]) focusItem(count() ? "row" + spots[page.name].row : page.name === "next" ? "play" : page.name); // its row went
     });
     var spot = spots[page.name], n = count(), rows = [], i;
     var waits = !n && (page.state === "loading" || (page.name !== "add" && page.name !== "settings" && online()));
-    if (waits) for (i = 0; i < FIT; i++) rows.push(rowView(i));
-    else for (i = Math.max(0, Math.floor(spot.y / ROW_H) - 6); i < Math.min(n, Math.ceil((spot.y + VIEW_H) / ROW_H) + 6); i++) rows.push(rowView(i));
+    if (waits) page.blanks = Infinity;
+    else if (page.blanks === Infinity) { // the grey rows stay under the new ones until their words are drawn
+      page.blanks = Date.now() + 180;
+      setTimeout(emit, 200);
+    }
+    if (Date.now() < page.blanks) for (i = 0; i < FIT; i++) rows.push(blankRow(i));
+    if (!waits) for (i = Math.max(0, Math.floor(spot.y / ROW_H) - 10); i < Math.min(n, Math.ceil((spot.y + VIEW_H) / ROW_H) + 10); i++) rows.push(rowView(i));
     if (!n && !waits) rows.push(T(page.name === "add" ? "You have no playlists yet" : "No more songs queued", 24, { marginLeft: 24, marginTop: 20, color: DIM }));
     var long = n * ROW_H + 8 > VIEW_H, thumb = long ? Math.max(40, Math.round((VIEW_H - 24) * VIEW_H / (n * ROW_H))) : 0;
     var inner = { height: Math.max(VIEW_H, n * ROW_H + 8) };
     var body = V({ flex: 1, overflow: "hidden", borderRadius: 1 }, // without a radius the PS5 does not clip
-      motion() ? A(mix(inner, { transform: [{ translateY: scroll }] }), rows) : V(mix(inner, { marginTop: -spot.y }), rows),
+      motion() ? A(mix(inner, { transform: [{ translateY: moving().scroll }] }), rows) : V(mix(inner, { marginTop: -spot.y }), rows),
       page.name === "settings" ? evening(744, { position: "absolute", left: 0, bottom: EDGE }, model.sleep > 0 ? [time(model.sleepLeft * 1000), "until the music stops"] : null) : null,
       long ? V({ position: "absolute", right: 7, top: 8 + Math.round((VIEW_H - 24 - thumb) * spot.y / furthest()), width: 4, height: thumb, borderRadius: 2, backgroundColor: "#ffffff4d" }) : null);
     var style = { position: "absolute", left: EDGE + SLEEVE + 6, top: 0, width: WIDE - EDGE - SLEEVE - 6, height: HEIGHT };
-    return motion() ? A(mix(style, { opacity: paneIn, transform: [{ translateY: paneIn.interpolate({ inputRange: [0, 1], outputRange: [10, 0] }) }] }), header(), body) : V(style, header(), body);
+    return motion() ? h(RN.Animated.View, { key: "page" + page.run, style: mix(style, { opacity: page.enter, transform: [{ translateY: page.enter.interpolate({ inputRange: [0, 1], outputRange: [12, 0] }) }] }) }, header(), body) : V(style, header(), body);
   }
   // The evening picture: under the settings, and where nothing plays.
   function evening(width, style, says) {
@@ -1002,6 +1032,7 @@
     openPage("next");
     var id = wanted;
     wanted = null;
+    focused = id; // known at once, for the words that follow the focus
     focusItem(id);
     emit();
     return false;
