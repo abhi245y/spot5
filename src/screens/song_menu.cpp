@@ -26,6 +26,8 @@ constexpr float kPopupRow = 66.0f;
 constexpr float kPopupPad = 14.0f;
 constexpr float kPlacesY = 196.0f; // the playlists in the panel: under a smaller cover, down to the hints
 constexpr float kPlacesH = gfx::kVirtualHeight - 48.0f - kPlacesY - 92.0f;
+constexpr float kArtistsY = 474.0f;
+constexpr float kArtistsH = kPlacesH + kPlacesY - kArtistsY;
 
 constexpr float kPanelRow = 76.0f;
 constexpr float kPopupMost = 7.5f; // rows of a long list in the pop-up: the cut one says there are more
@@ -147,6 +149,13 @@ int SongMenu::count() const
         return 0;
     }
     return 0;
+}
+
+float SongMenu::rows_shown() const
+{
+    if (view_ == View::actions)
+        return static_cast<float>(count());
+    return popup_ ? kPopupMost : (view_ == View::places ? kPlacesH : kArtistsH) / kPanelRow;
 }
 
 const std::vector<SavePlace> &SongMenu::places() const
@@ -301,7 +310,7 @@ void SongMenu::update(const Model &model, const InputFrame &input, float dt, ui:
     pill_.target = static_cast<float>(focus_);
     pill_.update(dt, 24.0f);
     scroll_.reveal(static_cast<float>(focus_), static_cast<float>(focus_) + 1.0f,
-                   view_ != View::places ? static_cast<float>(count()) : popup_ ? kPopupMost : kPlacesH / kPanelRow, 1.0f, static_cast<float>(count()));
+                   rows_shown(), 1.0f, static_cast<float>(count()));
     scroll_.update(dt, calm ? 40.0f : 16.0f);
     view_in_.update(dt, calm ? 40.0f : 14.0f);
 }
@@ -435,8 +444,8 @@ void SongMenu::draw_panel(gfx::DrawList &list, float amount) const
         if (view_ != View::actions)
             ui::text(list, fonts.semibold, view_ == View::artists ? "ARTISTS" : "DETAILS", x, panel.y + 452, 18,
                      kGreen, gfx::Align::left, 4.0f);
-        const float top = panel.y + (view_ == View::actions ? 430 : 474);
-        draw_rows(list, panel.x + 20, top, panel.w - 40, view_ == View::details ? 92.0f : kPanelRow, 29, panel.h);
+        const float top = panel.y + (view_ == View::actions ? 430.0f : kArtistsY);
+        draw_rows(list, panel.x + 20, top, panel.w - 40, view_ == View::details ? 92.0f : kPanelRow, 29, view_ == View::artists ? kArtistsH : panel.h);
     }
 
     ui::Hint hints[2];

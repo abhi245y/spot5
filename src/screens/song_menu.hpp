@@ -56,6 +56,7 @@ class SongMenu
 
     void show(View view);
     int count() const;
+    float rows_shown() const; // of a list that can be longer than its place
     void activate(ui::Feedback &feedback);
     void ask(Request::Kind kind);
     const char *cross_hint() const;

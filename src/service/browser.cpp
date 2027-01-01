@@ -174,7 +174,7 @@ Reply pathfinder(cspot::AccessKeyFetcher &keys, const char *operation, const std
 
 } // namespace
 
-Browser::Browser(std::shared_ptr<cspot::Context> ctx, std::string timezone)
+Browser::Browser(std::shared_ptr<cspot::Context> ctx, std::string timezone, bool saved)
     : ctx_(std::move(ctx)), timezone_(std::move(timezone))
 {
     // spot5: the context's fetcher when there is one - the queue and the
@@ -183,6 +183,7 @@ Browser::Browser(std::shared_ptr<cspot::Context> ctx, std::string timezone)
     keys_ = ctx_->accessKeys ? ctx_->accessKeys
                             : std::make_shared<cspot::AccessKeyFetcher>(ctx_);
     ids_ = parse_ids(app::read_file(app::paths::kWebPlayerIds)); // the last ones read, if any
+    if (saved)
     {
         screens::Library cached;
         long long fetched = 0;
@@ -193,7 +194,7 @@ Browser::Browser(std::shared_ptr<cspot::Context> ctx, std::string timezone)
             library_fetched_ms_ = fetched;
         }
     }
-    if (home::from_json(app::read_file(app::paths::kHome), sections_, entities_, fetched_ms_))
+    if (saved && home::from_json(app::read_file(app::paths::kHome), sections_, entities_, fetched_ms_))
     {
         page_ = std::make_shared<screens::HomePage>(home::build_page(sections_, entities_));
         hui::sys::log("[HOME] cached page: %zu shelves", page_->shelves.size());
@@ -1043,7 +1044,7 @@ void Browser::fetch_liked(const std::string &uri)
     if (liked < 0)
         return;
     std::scoped_lock guard(lock_);
-    saved_.push_back({uri, screens::kLikedSongs, liked == 1, {}});
+    saved_.push_back({uri, screens::kLikedSongs, liked == 1, {}, false});
 }
 
 void Browser::fetch_places(const std::string &uri)
@@ -1086,7 +1087,7 @@ void Browser::fetch_colors(const std::string &image)
 
 void Browser::send_save(const Job &job)
 {
-    Saved saved{job.uri, job.place, job.on, {}};
+    Saved saved{job.uri, job.place, job.on, {}, true};
     const Reply reply =
         graphql("applyCurations", library::kApplyCurations, library::save_variables(job.uri, job.place, job.on));
     if (reply.status != 200 || !library::parse_save(reply.body))

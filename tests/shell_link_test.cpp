@@ -419,6 +419,17 @@ void menu_questions()
     const int stranger = call("GET /list HTTP/1.1\r\n\r\n");
     assert(!next() && all(stranger).starts_with("HTTP/1.1 403"));
 
+    // One that talks without end is sent away, a bit at a time, and the next one still gets through.
+    const int endless = call("GET /" + std::string(200000, 'x'));
+    for (int i = 0; i < 200; ++i)
+        link.pump();
+    close(endless);
+    const int after = call("GET /" + key + "/list HTTP/1.1\r\n\r\n");
+    const auto last = next();
+    assert(last && last->name == "list");
+    link.answer(last->id, "{}");
+    assert(all(after).ends_with("{}"));
+
     assert(service::is_song("spotify:track:" + std::string(22, '7')) && !service::is_song("spotify:track:7"));
     assert(!service::is_uri("spotify:playlist:" + std::string(21, 'a') + "\"", "spotify:playlist:"));
     assert(service::small_cover("https://i.scdn.co/image/ab67616d0000b2730123") == "https://i.scdn.co/image/ab67616d000048510123");

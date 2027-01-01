@@ -173,7 +173,7 @@ class LocalEngine : public Engine
     // All songs after the playing one, also those of a long list that are not queued yet...
     std::vector<std::string> upcoming() const;
     // ... and a jump to the one with `ahead` others before it.
-    bool jump_ahead(std::size_t ahead);
+    bool jump_ahead(const std::string &song, std::size_t ahead);
     bool shuffle() const { return shuffle_; }
     void set_fade(float gain) { player_->set_fade(gain); }
     struct SongName

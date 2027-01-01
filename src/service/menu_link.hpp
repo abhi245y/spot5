@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // The menu's script sends GET /<key>/<name>?<field>=<value>... to 127.0.0.1 and gets JSON. Only
-// the menu learns the key (through the state line), so neither a web page nor another program on
-// the console can ask. Everything runs on the core's own thread: pump() never waits, and an
+// the menu learns the key (through the state line), so a web page on the
+// console can't ask. Everything runs on the core's own thread: pump() never waits, and an
 // answer may come long after its question (Spotify has to say it first).
 
 #pragma once
@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <ctime>
 #include <map>
 #include <optional>
 #include <string>
@@ -91,18 +92,21 @@ class MenuLink
             const int on = 1;
             setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on);
 #endif
-            callers_.push_back({++last_id_, fd, {}, {}, false, false});
+            callers_.push_back({++last_id_, fd, {}, {}, false, false, seconds()});
         }
         std::optional<Ask> ask;
         for (Caller &caller : callers_)
         {
             char bytes[2048];
-            ssize_t got = 1;
-            // One that waits for its answer is read too: that tells when it has hung up.
-            while (caller.fd >= 0 && (got = recv(caller.fd, bytes, sizeof bytes, 0)) > 0)
-                if (!caller.asked && caller.in.size() < kMaxAsk)
-                    caller.in.append(bytes, static_cast<std::size_t>(got));
-            if (got == 0 || (got < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR))
+            // One that waits for its answer is read too: that tells when it has hung up. A little
+            // at a time: the sound comes from this thread.
+            const ssize_t got = recv(caller.fd, bytes, sizeof bytes, 0);
+            if (got > 0 && !caller.asked)
+                caller.in.append(bytes, static_cast<std::size_t>(got));
+            else if (got == 0 || (got < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR))
+                hang_up(caller);
+            // Too slow with its question, or with taking the answer: others want the place.
+            if (caller.fd >= 0 && (!caller.asked || caller.answered) && seconds() - caller.since > kPatience)
                 hang_up(caller);
             if (caller.fd >= 0 && !caller.asked && !ask && caller.in.find("\r\n\r\n") != std::string::npos)
             {
@@ -164,13 +168,22 @@ class MenuLink
 
   private:
     static constexpr std::size_t kMaxCallers = 16, kMaxAsk = 4096;
+    static constexpr long kPatience = 5; // seconds
     struct Caller
     {
         unsigned id;
         int fd;
         std::string in, out;
         bool asked, answered;
+        long since; // it came, or got its answer
     };
+
+    static long seconds()
+    {
+        timespec now{};
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        return static_cast<long>(now.tv_sec);
+    }
 
     static std::string plain(const std::string &text) // %3A -> :
     {
@@ -188,6 +201,7 @@ class MenuLink
     static void say(Caller &caller, const char *status, const std::string &json)
     {
         caller.answered = true;
+        caller.since = seconds();
         caller.out = std::string("HTTP/1.1 ") + status + "\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: " +
                      std::to_string(json.size()) + "\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n" + json;
     }

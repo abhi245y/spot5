@@ -539,6 +539,7 @@ void Controller::start_session(std::shared_ptr<cspot::LoginBlob> login, std::uin
             if (status_.lyrics && status_.lyrics->loading)
                 status_.lyrics = nullptr; // the old session took that request with it
         }
+        saving_.clear(); // what was on its way is lost with the last one
         session_ = service::Session::start(config, settings_, timezone(), login, background, retry_sound_, hold_ms, error,
                                            [this](service::Engine::Stage stage) {
                                                set_step(stage == service::Engine::Stage::connecting
@@ -799,13 +800,16 @@ void Controller::step_browser()
         });
     for (const service::Saved &saved : browser.take_saved())
     {
-        const bool asked = saving_.erase(saved.uri + saved.place) != 0; // else it only says how it is
+        if (saved.asked)
+            saving_.erase(saved.uri + saved.place);
+        else if (saving_.count(saved.uri + saved.place))
+            continue; // it says how it was before that
         const bool on = saved.on == saved.error.empty(); // refused: it is as it was
         std::string name = saved.place == screens::kLikedSongs ? "Liked Songs" : "the playlist";
         edit_saves(saved.uri, [&](screens::SongSaves &saves) { name = set_saved(saves, saved.place, on, name); });
         if (!saved.error.empty())
             set_notice(saved.error);
-        else if (asked)
+        else if (saved.asked)
             set_notice((on ? "Added to " : "Removed from ") + name);
     }
     if (auto canvas = browser.take_canvas())

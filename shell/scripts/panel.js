@@ -273,8 +273,10 @@
   var LATE = "Spot5 didn't answer. Try again.";
   function online() { return !!(model.menu && g.XMLHttpRequest); }
   // done(answer), null when none came within `wait` ms.
+  var askedAt = 0;
   function ask(name, fields, done, wait) {
     var x = null, over = false, timer = 0;
+    askedAt = Date.now();
     function end() {
       if (over) return;
       over = true;
@@ -328,7 +330,7 @@
     ask("song", { song: track, image: image }, function (d) {
       if (look.track !== track) return;
       var color = function (v) { return /^#[0-9a-f]{6}$/i.test(v) ? v : ""; };
-      look = { track: track, liked: d ? flag(d.liked) : null, raw: color(d && d.raw), light: color(d && d.light) };
+      look = { track: track, liked: saving[track + LIKED] ? look.liked : d ? flag(d.liked) : null, raw: color(d && d.raw), light: color(d && d.light) };
     }, 9000);
   }
 
@@ -342,6 +344,8 @@
       if (!list.rows[i] || (!list.rows[i][1] && list.tries < 5)) missing = true;
     if (!missing) return;
     var fresh = list.stale, from = Math.max(0, first - 12);
+    if (from !== list.from) list.tries = 0; // names that did not come are asked for five times
+    list.from = from;
     list.stale = false;
     list.busy = true;
     ask("list", { of: list.of, from: from, n: 40 }, function (d) {
@@ -383,6 +387,8 @@
     about();
     load("next");
     if (page.name === "radio" && page.state === "ready") load("radio");
+    // The core watches the list for changes only while it hears from the menu.
+    if (online() && Date.now() - askedAt > 5000) ask("list", { of: "queue", from: 0, n: 0 }, function () {}, 4000);
   }
 
   // ---- What the presses do ----
@@ -903,7 +909,7 @@
     emit();
   }
   function Picker() {
-    useModel(function () { return [nav.picker, nav.open, nav.run, model.quality, model.sleep].join(); });
+    useModel(function () { return [nav.picker, nav.open, nav.run, model.quality, model.maxQuality, model.sleep].join(); });
     var id = nav.picker, run = nav.run;
     if (!id) return null;
     var mine = function (f) { return function (e) { if (nav.run === run) f(e); }; }; // not an earlier list's late events

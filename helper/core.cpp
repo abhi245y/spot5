@@ -686,11 +686,13 @@ class Core
         published_us_ = time;
 
         json state = {{"stage", stage_}, {"error", error_}, {"sound", name_of(sink_->state())}, {"volume", volume_}};
-        std::string queue_line;
+        std::string queue_line, song; // the playing one's address
         if (engine_)
         {
             int index = -1;
             std::vector<std::string> queue = engine_->queue(index);
+            if (index >= 0 && index < static_cast<int>(queue.size()))
+                song = queue[static_cast<std::size_t>(index)];
             if (card_on_)
                 queue_line = service::to_json(up_next(queue, index, now));
             state["quality"] = quality_;
@@ -742,7 +744,7 @@ class Core
 
         service::CardState card;
         card.signed_in = engine_ != nullptr;
-        card.track = now.track_id;
+        card.track = now.track_id.empty() || song.empty() ? now.track_id : song; // the menu asks Spotify about it
         card.title = now.title;
         card.artist = now.artist;
         card.album = now.album;

@@ -72,7 +72,7 @@ CardMenu::Did CardMenu::run(LocalEngine *engine)
     if (!engine)
         return did;
     if (!held_.empty() && !browser_)
-        browser_ = std::make_unique<service::Browser>(engine->context(), std::string());
+        browser_ = std::make_unique<service::Browser>(engine->context(), std::string(), false);
     if (!browser_)
         return did;
     if (!held_.empty())
@@ -119,6 +119,8 @@ void CardMenu::collect()
     {
         if (saved.place == screens::kLikedSongs)
             liked_[saved.uri] = saved.on == saved.error.empty(); // refused: it is as it was
+        if (!saved.asked)
+            continue;
         saved_.push_back(std::move(saved));
         if (saved_.size() > 32)
             saved_.erase(saved_.begin());
@@ -185,14 +187,8 @@ std::optional<json> CardMenu::reply(Held &held, bool late, LocalEngine &engine, 
     }
     if (ask.name == "jump") // the song `ahead` of the playing one, or where it has moved to since
     {
-        const std::vector<std::string> songs = engine.upcoming();
-        const std::size_t ahead = ask.number("ahead", songs.size());
-        std::size_t best = songs.size();
-        for (std::size_t i = 0; i < songs.size(); ++i)
-            if (songs[i] == song && (best == songs.size() || (i > ahead ? i - ahead : ahead - i) < (best > ahead ? best - ahead : ahead - best)))
-                best = i;
-        did.skipped = best < songs.size();
-        return json{{"ok", did.skipped && engine.jump_ahead(best)}};
+        did.skipped = engine.jump_ahead(song, ask.number("ahead", 100000));
+        return json{{"ok", did.skipped}};
     }
     if (ask.name == "places")
     {
@@ -201,9 +197,11 @@ std::optional<json> CardMenu::reply(Held &held, bool late, LocalEngine &engine, 
             places_ = nullptr;
             browser_->places(song);
         }
+        if (places_ && places_->uri != song)
+            places_ = nullptr; // for a page that was left
         if (!places_ && !late)
             return std::nullopt;
-        if (!places_ || places_->uri != song || !places_->error.empty())
+        if (!places_ || !places_->error.empty())
             return json{{"error", places_ && !places_->error.empty() ? places_->error : std::string(kTooLate)}};
         json list = json::array();
         for (const screens::SavePlace &place : places_->list)

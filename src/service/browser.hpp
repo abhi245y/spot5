@@ -78,6 +78,7 @@ struct Saved
     std::string uri, place; // the song; spotify:collection:tracks or a playlist
     bool on = false;
     std::string error; // for the user; then `on` is what was asked and did not happen
+    bool asked = false; // save()'s answer, and not liked()'s
 };
 
 // The colours of a cover, as "#RRGGBB".
@@ -92,7 +93,8 @@ class Browser
   public:
     // Loads the cached Home (if any) at once; nothing is fetched until asked.
     // `timezone` (IANA, e.g. "Asia/Kolkata") shapes Home's time-of-day shelves.
-    Browser(std::shared_ptr<cspot::Context> ctx, std::string timezone);
+    // Without `saved`, nothing of Home and the library is read: for the core's menu.
+    Browser(std::shared_ptr<cspot::Context> ctx, std::string timezone, bool saved = true);
     // A new zone for the next Home fetch (Control Room > Device > Time zone).
     void set_timezone(std::string timezone);
     // The account's country and catalogue may come a moment after the login.
