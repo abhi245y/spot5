@@ -266,6 +266,47 @@ void LocalEngine::set_shuffle(bool on)
     rest_context_ = handler_->contextUri();
 }
 
+std::vector<std::string> LocalEngine::upcoming() const
+{
+    int index = -1;
+    std::vector<std::string> songs = queue(index);
+    songs.erase(songs.begin(), songs.begin() + std::clamp<std::ptrdiff_t>(index + 1, 0, std::ssize(songs)));
+    if (handler_->contextUri() == rest_context_)
+        songs.insert(songs.end(), rest_.begin(), rest_.end());
+    return songs;
+}
+
+bool LocalEngine::jump_ahead(const std::string &song, std::size_t ahead)
+{
+    // One look at the queue: places in it stay what they are while the next song begins.
+    int index = -1;
+    std::vector<std::string> songs = queue(index);
+    const std::size_t queued = songs.size(), first = static_cast<std::size_t>(std::max(index + 1, 0));
+    if (handler_->contextUri() == rest_context_)
+        songs.insert(songs.end(), rest_.begin(), rest_.end());
+    const std::size_t wanted = first + ahead;
+    const auto away = [&](std::size_t place) { return place > wanted ? place - wanted : wanted - place; };
+    std::size_t place = songs.size();
+    for (std::size_t i = first; i < songs.size(); ++i)
+        if (songs[i] == song && (place == songs.size() || away(i) < away(place)))
+            place = i;
+    if (place == songs.size())
+        return false;
+    if (place < queued)
+        return jump(static_cast<int>(place));
+    // Further than the queue goes: it starts again a little before that song, as in play().
+    handler_->cutContext(first);
+    int same = -1;
+    const std::size_t kept = queue(same).size(); // one that cspot decodes already stays
+    const std::size_t start = std::max(kept, place - std::min<std::size_t>(place, 20));
+    const auto begin = songs.begin() + static_cast<std::ptrdiff_t>(start);
+    const auto end = begin + std::min<std::ptrdiff_t>(kQueueWindow, songs.end() - begin);
+    handler_->appendToContext({begin, end});
+    rest_.assign(end, songs.end());
+    rest_context_ = handler_->contextUri();
+    return jump(static_cast<int>(kept + place - start));
+}
+
 LocalEngine::SongName LocalEngine::song_name(const std::string &uri)
 {
     if (!names_)

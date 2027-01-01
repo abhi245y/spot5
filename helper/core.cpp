@@ -36,6 +36,7 @@
 #include "pplay/playplay_derive.h"
 #include "X509Bundle.h"
 #include "build_id.h"
+#include "card_menu.hpp"
 #include "nlohmann/json.hpp"
 #include "platform/ps5/system.hpp"
 #include "service/card_state.hpp"
@@ -266,6 +267,8 @@ class Core
     {
         if (!app_.listen() || !sink_->listen())
             return false;
+        if (!menu_.open())
+            hui::sys::log("[CORE] no menu link (%d)", errno);
         // Only now: another core that runs still needs its files.
         covers_.start();
         return true;
@@ -287,7 +290,7 @@ class Core
         {
             if (quit_ || update_.replaced())
             {
-                engine_.reset(); // the music stops now
+                end_engine(); // the music stops now
                 if (replace_ || update_.replaced() || !update_.busy())
                     break;
                 hui::sys::log("[CORE] quitting once the update is done");
@@ -339,6 +342,17 @@ class Core
                 }
             }
 
+            if (const auto did = menu_.run(engine_.get()); did.skipped)
+            {
+                asked = true;
+                sleep_.skipped(hui::sys::monotonic_us());
+                if (!did.context.empty())
+                {
+                    list_context_ = did.context;
+                    list_name_ = did.name;
+                }
+            }
+
             if (engine_)
             {
                 engine_->pump(20);
@@ -359,12 +373,18 @@ class Core
                 break;
             }
         }
-        engine_.reset();
+        end_engine();
         update_.stop(); // a swap under way finishes first
         hui::sys::log("[CORE] end");
     }
 
   private:
+    void end_engine()
+    {
+        engine_.reset(); // first: the menu may have to wait for an answer
+        menu_.stop();
+    }
+
     bool run_command(const json &command)
     {
         const std::string name = command.value("cmd", std::string());
@@ -596,7 +616,7 @@ class Core
         volume_ = config.volume;
         quality_ = config.quality;
         repeat_ = config.repeat;
-        engine_.reset();
+        end_engine();
         error_.clear();
         std::string error;
         engine_ = LocalEngine::start(config, blob, sink_, kNowNote, error, [this](Engine::Stage stage) {
@@ -666,11 +686,13 @@ class Core
         published_us_ = time;
 
         json state = {{"stage", stage_}, {"error", error_}, {"sound", name_of(sink_->state())}, {"volume", volume_}};
-        std::string queue_line;
+        std::string queue_line, song; // the playing one's address
         if (engine_)
         {
             int index = -1;
             std::vector<std::string> queue = engine_->queue(index);
+            if (index >= 0 && index < static_cast<int>(queue.size()))
+                song = queue[static_cast<std::size_t>(index)];
             if (card_on_)
                 queue_line = service::to_json(up_next(queue, index, now));
             state["quality"] = quality_;
@@ -722,7 +744,13 @@ class Core
 
         service::CardState card;
         card.signed_in = engine_ != nullptr;
-        card.track = now.track_id;
+        // The queue is a moment ahead of the title and the cover: the address belongs to what is shown.
+        if (now.track_id != card_id_ || card_song_.empty())
+        {
+            card_id_ = now.track_id;
+            card_song_ = now.track_id.empty() || song.empty() ? now.track_id : song;
+        }
+        card.track = card_song_; // the menu asks Spotify about it
         card.title = now.title;
         card.artist = now.artist;
         card.album = now.album;
@@ -741,6 +769,15 @@ class Core
             card.playing = now.format;
             card.sleep = sleep_.choice();
             card.sleep_left = sleep_.left_s(time);
+            card.image = now.image_url;
+            card.menu = menu_.key();
+            if (menu_.awake(time))
+                if (std::vector<std::string> songs = engine_->upcoming(); songs != upcoming_)
+                {
+                    upcoming_ = std::move(songs);
+                    ++list_;
+                }
+            card.list = list_;
         }
         sink_->set_queue(queue_line); // sent when it differs
         if (card_.changed(card, time))
@@ -751,6 +788,10 @@ class Core
     std::shared_ptr<ShellSink> sink_ = std::make_shared<ShellSink>();
     std::unique_ptr<LocalEngine> engine_;
     Covers covers_;
+    CardMenu menu_;
+    std::string card_id_, card_song_; // the shown song: cspot's id and its address
+    std::vector<std::string> upcoming_; // as the open menu has it
+    unsigned list_ = 0;
     service::CardWatch card_;
 
     update::Task update_;

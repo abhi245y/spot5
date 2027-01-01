@@ -494,6 +494,26 @@ const std::vector<Beat> &story()
     return beats;
 }
 
+std::string g_menu_song; // the song menu asked about it last
+
+// What the app would answer: liked, and `count` places it can go to.
+std::shared_ptr<const screens::SongSaves> song_saves(const Model &model, std::size_t count)
+{
+    auto saves = std::make_shared<screens::SongSaves>();
+    saves->uri = g_menu_song;
+    saves->liked = count != 14;
+    if (count == 0)
+        saves->error = "Couldn't load your playlists.";
+    else
+        saves->places.push_back({screens::kLikedSongs, "Liked Songs", "", saves->liked == 1});
+    for (std::size_t i = 0; model.library && i + 1 < count; ++i)
+    {
+        const screens::Card &card = model.library->items[i % model.library->items.size()].card;
+        saves->places.push_back({card.uri, card.title, card.image, i % 4 == 1});
+    }
+    return saves;
+}
+
 const std::vector<Beat> &script()
 {
     static const std::vector<Beat> beats = {
@@ -587,6 +607,21 @@ const std::vector<Beat> &script()
         // artist pick (this row has two artists).
         {0.6f, nullptr, action_bit(Action::menu), "06p1-song-menu-panel"},
         {0.25f, nullptr, 0, nullptr, Direction::down},
+        {0.5f, nullptr, 0, "06p1a-song-menu-like", Direction::down},
+        {0.4f, nullptr, action_bit(Action::confirm), "06p1b-places-waiting"},
+        {0.6f, [](Model &m) { m.saves = song_saves(m, 14); }, 0, "06p1c-places"},
+        {0.2f, nullptr, 0, nullptr, Direction::down},
+        {0.2f, nullptr, 0, nullptr, Direction::down},
+        {0.2f, nullptr, 0, nullptr, Direction::down},
+        {0.2f, nullptr, 0, nullptr, Direction::down},
+        {0.2f, nullptr, 0, nullptr, Direction::down},
+        {0.2f, nullptr, 0, nullptr, Direction::down},
+        {0.2f, nullptr, 0, nullptr, Direction::down},
+        {0.2f, nullptr, 0, nullptr, Direction::down},
+        {0.6f, nullptr, 0, "06p1d-places-scrolled", Direction::down},
+        {0.6f, [](Model &m) { m.saves = song_saves(m, 0); }, 0, "06p1e-places-failed"},
+        {0.5f, [](Model &m) { m.saves = song_saves(m, 3); }, action_bit(Action::back), "06p1f-liked"},
+        {0.25f, nullptr, 0, nullptr, Direction::down},
         {0.25f, nullptr, 0, nullptr, Direction::down},
         {0.25f, nullptr, 0, nullptr, Direction::down},
         {0.6f, nullptr, action_bit(Action::confirm), "06p2-song-details"},
@@ -594,6 +629,11 @@ const std::vector<Beat> &script()
         {0.6f, nullptr, action_bit(Action::back), "06p3-menu-closed"},
         {0.2f, [](Model &) { g_settings->song_menu = 1; }},
         {0.6f, nullptr, action_bit(Action::menu), "06p4-song-menu-popup"},
+        {0.25f, nullptr, 0, nullptr, Direction::down},
+        {0.25f, nullptr, 0, nullptr, Direction::down},
+        {0.3f, nullptr, action_bit(Action::confirm)},
+        {0.6f, [](Model &m) { m.saves = song_saves(m, 14); }, 0, "06p4a-popup-places"},
+        {0.4f, nullptr, action_bit(Action::back)},
         {0.25f, nullptr, 0, nullptr, Direction::down},
         {0.25f, nullptr, 0, nullptr, Direction::down},
         {0.6f, nullptr, action_bit(Action::confirm), "06p5-popup-artists"},
@@ -825,7 +865,9 @@ const std::vector<Beat> &script()
         {1.2f, nullptr, action_bit(Action::page_next), "24b-news-games"},
         {0.5f, nullptr, 0, "24c-news-toggle", Direction::right},
         {0.16f, nullptr, action_bit(Action::page_next), "24d-news-turning"},
-        {1.0f, nullptr, 0, "24e-news-profile"},
+        {1.0f, nullptr, 0, "24e-news-menu"},
+        {1.2f, nullptr, action_bit(Action::page_next), "24e2-news-save"},
+        {1.2f, nullptr, action_bit(Action::page_next), "24e3-news-profile"},
         {1.2f, nullptr, action_bit(Action::page_next), "24f-news-lossless"},
         {1.2f, nullptr, action_bit(Action::page_next), "24g-news-updates"},
         {1.2f, nullptr, action_bit(Action::page_next), "24h-news-lyrics"},
@@ -1078,6 +1120,9 @@ int main(int argc, char **argv)
                     page->loading = false;
                     model.page = page;
                 }
+            for (const screens::Request &request : context.requests)
+                if (request.kind == screens::Request::Kind::liked || request.kind == screens::Request::Kind::places)
+                    g_menu_song = request.uris.front();
             for (const screens::Request &request : context.requests)
                 if (request.kind == screens::Request::Kind::search)
                     g_asked = request.query;

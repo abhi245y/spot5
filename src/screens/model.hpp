@@ -153,6 +153,25 @@ struct LibraryItem
     bool pinned = false;
 };
 
+// Where a song can be saved: Liked Songs, or a playlist the user may change.
+struct SavePlace
+{
+    std::string uri; // spotify:collection:tracks for Liked Songs
+    std::string name;
+    std::string image; // ~300 px cover, may be empty
+    bool holds = false; // the song is in it
+};
+constexpr const char *kLikedSongs = "spotify:collection:tracks";
+
+// What the song menu knows about its song (Request::liked, ::places, ::save).
+struct SongSaves
+{
+    std::string uri; // the song
+    int liked = -1;  // in Liked Songs; -1: not known
+    std::vector<SavePlace> places; // Liked Songs first
+    std::string error;             // why there are none
+};
+
 // Your Library (pathfinder libraryV3), in Spotify's Recents order.
 struct Library
 {
@@ -280,6 +299,9 @@ struct Request
         search,   // search for `query`; the answer is Model::search
         remember_search, // `query` was used: keep it in Model::recent_searches
         clear_searches,  // forget the recent searches
+        liked,           // is uris[0] in Liked Songs? The answer is Model::saves
+        places,          // the playlists uris[0] can go to, likewise
+        save,            // put uris[0] into card (a SavePlace; index 1), or take it out (0)
         profile,         // the user page opened: fetch Model::profile's parts (the app limits how often)
     };
     Kind kind = Kind::play;
@@ -366,6 +388,7 @@ struct Model
     std::shared_ptr<const Queue> queue;       // null when nothing is queued
     std::shared_ptr<const Lyrics> lyrics;     // the ones asked for last
     std::shared_ptr<const Canvas> canvas;     // likewise
+    std::shared_ptr<const SongSaves> saves;   // likewise
     std::shared_ptr<const SearchPage> search; // the newest search answer
     std::vector<std::string> recent_searches; // newest first
     bool home_loading = false;            // a fetch is running

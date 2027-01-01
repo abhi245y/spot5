@@ -47,6 +47,34 @@ int main(int argc, char **argv)
                                  nulls));
     assert(nulls.card.title == "N" && nulls.biography.empty() && nulls.top.empty() && !nulls.loading);
 
+    // Where a song can be saved: folders apart, null and foreign entries left out.
+    std::vector<screens::SavePlace> places;
+    std::vector<std::string> folders;
+    assert(library::parse_places(R"({"data":{"me":{"editablePlaylists":{"totalCount":5,"items":[
+      {"curates":true,"item":{"__typename":"LibraryPseudoPlaylistResponseWrapper","_uri":"spotify:collection:tracks",
+        "data":{"uri":"spotify:collection:tracks","name":"Liked Songs","image":{"sources":[{"url":"l-64","width":64},{"url":"l-300","width":300}]}}}},
+      {"curates":false,"item":{"__typename":"PlaylistResponseWrapper","_uri":"spotify:playlist:p","data":{"uri":"spotify:playlist:p","name":"Focus","images":{"items":[]}}}},
+      {"curates":null,"item":{"__typename":"PlaylistResponseWrapper","_uri":"spotify:playlist:q","data":{"name":"Late","images":null}}},
+      {"item":{"__typename":"LibraryFolderResponseWrapper","_uri":"spotify:user:x:folder:1","data":{"name":"Folder"}}},
+      {"item":null}]}}}})", places, folders, total));
+    assert(total == 5 && places.size() == 3 && folders == std::vector<std::string>{"spotify:user:x:folder:1"});
+    assert(places[0].holds && places[0].image == "l-300" && places[0].uri == screens::kLikedSongs);
+    assert(!places[1].holds && !places[2].holds && places[2].uri == "spotify:playlist:q");
+    assert(!library::parse_places(R"({"data":{"me":null}})", places, folders, total));
+    assert(library::parse_liked(R"({"data":{"lookup":[{"__typename":"TrackResponseWrapper","data":{"saved":true}}]}})") == 1);
+    assert(library::parse_liked(R"({"data":{"lookup":[{"data":{"saved":false}}]}})") == 0);
+    assert(library::parse_liked(R"({"data":{"lookup":[]}})") == -1 && library::parse_liked("no") == -1);
+    assert(library::save_variables("spotify:track:t", "spotify:playlist:p", false) ==
+           R"({"input":{"curations":[{"contextUri":"spotify:playlist:p","curationType":"UNCURATE"}],"itemUris":["spotify:track:t"]}})");
+    assert(library::parse_save(R"({"data":{"applyCurations":[{"__typename":"TrackResponseWrapper","data":{"isCurated":true}}]}})"));
+    assert(!library::parse_save(R"({"data":{"applyCurations":[{"__typename":"GenericError","message":"no"}]}})"));
+    assert(!library::parse_save(R"({"errors":[{}]})") && !library::parse_save(""));
+
+    std::string raw, light;
+    assert(library::parse_colors(R"({"data":{"extractedColors":[{"__typename":"ExtractedColors","colorRaw":{"hex":"#705030"},"colorLight":{"hex":"#D0A878"}}]}})", raw, light));
+    assert(raw == "#705030" && light == "#D0A878");
+    assert(!library::parse_colors(R"({"data":{"extractedColors":[{"colorRaw":{"hex":"red;"},"colorLight":null}]}})", raw, light));
+
     screens::Library library;
     library.items = items;
     screens::Library back;

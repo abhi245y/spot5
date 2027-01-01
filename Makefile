@@ -78,7 +78,9 @@ CORE_SOURCES := helper/core.cpp helper/shell_sink.cpp helper/core_system.cpp \
 	src/platform/entropy_ps5.c build/generated/shell_elf.c build/generated/x509_bundle.c \
 	helper/update_task.cpp helper/update_install.cpp helper/update_zip.cpp helper/update_verify.cpp \
 	src/service/update_release.cpp src/service/update_http.cpp \
-	src/service/log_report.cpp src/service/log_share.cpp
+	src/service/log_report.cpp src/service/log_share.cpp \
+	helper/card_menu.cpp src/service/browser.cpp src/service/home.cpp src/service/library.cpp src/service/lyrics.cpp \
+	src/app/config.cpp
 # The updater unpacks release zips and the logs go into one: zlib, from the source the deps step fetches.
 ZLIB := .deps/native/zlib/zlib-1.3.2
 ZLIB_OBJECTS := $(patsubst %,build/core/zlib/%.o,adler32 crc32 deflate inffast inflate inftrees trees zutil)

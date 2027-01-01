@@ -1,4 +1,4 @@
-// spot5 - "Do you like Spot5?": asked once, and answered where it is asked.
+// spot5 - "Do you like Spot5?": asked until it is answered, and answered where it is asked.
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // The PS5 has no GitHub login, so a yes turns the window into the code that opens
@@ -32,11 +32,16 @@ class StarPrompt
         feedback.play(audio::Cue::modal_open);
     }
     void dismiss() { open_ = false; }
+    enum class Answer
+    {
+        none,
+        later, // closed without one: it asks another time
+        final, // a yes counts as it is given, not when the code is closed
+    };
     bool is_open() const { return open_; }
     bool visible() const { return open_ || in_.value > 0.01f; }
 
-    // True when the user answers: a yes counts as it is given, not when the code is closed.
-    bool update(const InputFrame &input, float dt, bool calm, ui::Feedback &feedback)
+    Answer update(const InputFrame &input, float dt, bool calm, ui::Feedback &feedback)
     {
         in_.target = open_ ? 1.0f : 0.0f;
         in_.update(dt, calm ? 40.0f : 13.0f);
@@ -47,7 +52,7 @@ class StarPrompt
         age_ += dt;
         // It comes by itself: a button meant for the screen behind is not an answer.
         if (!open_ || age_ < 0.6f)
-            return false;
+            return Answer::none;
         if (!code_shown_ && (input.nav == Direction::left || input.nav == Direction::right))
         {
             const int next = std::clamp(choice_ + (input.nav == Direction::right ? 1 : -1), 0, kChoices - 1);
@@ -61,19 +66,20 @@ class StarPrompt
             star_ = choice_ == kStar;
             feedback.play(audio::Cue::select);
             feedback.rumble(0.4f, 0.1f);
-            return true;
+            return Answer::final;
         }
         if (code_shown_ && input.is_pressed(Action::back)) // to the question: perhaps the other one too
         {
             code_shown_ = false;
             feedback.play(audio::Cue::back);
-            return false;
+            return Answer::none;
         }
-        if (!input.is_pressed(Action::confirm) && !input.is_pressed(Action::back))
-            return false;
+        const bool chosen = input.is_pressed(Action::confirm);
+        if (!chosen && !input.is_pressed(Action::back))
+            return Answer::none;
         open_ = false;
         feedback.play(audio::Cue::modal_close);
-        return true;
+        return chosen ? Answer::final : Answer::later;
     }
 
     void draw(gfx::DrawList &list, const Context &context, std::uint32_t glass) const

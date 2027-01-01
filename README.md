@@ -29,7 +29,7 @@
 
 **Background play**
 - Music goes on in games, on the home screen, and also when you close Spot5 there. On by default; turn it off in **Settings › Playback › Background play**. It needs the ELF loader on port 9021.
-- **Control Center menu:** press the PS button and open Spot5. See the cover and move through the song. Play, pause, skip, shuffle, repeat, change the volume or mute. Pick a song from **Up next** to jump to it, change the audio quality, set a sleep timer or stop Spot5.
+- **Control Center menu:** press the PS button and open the Spot5 icon. See a big cover with colours to match. Play, pause, skip, move through the song, shuffle, repeat, change the volume or mute. Scroll through the whole queue with covers in **Up next** and pick a song to jump to it. **Song radio** has 50 similar songs, and you can start with any of them. Open the gear for audio quality, the sleep timer and Stop Spot5.
 - Works beside [Dcord](https://github.com/abhi245y/dcord), our Discord app for PS5.
 - Quitting from inside Spot5 (hold the touchpad, or **Settings › Quit**) stops the music.
 
@@ -38,6 +38,7 @@
 - **Search** for songs, artists, albums and playlists, with recent searches.
 - **Your profile** with your picture, followers, top songs and artists this month, songs you've played lately and your public playlists.
 - **Now Playing** with the queue, seeking and repeat for the whole list.
+- **Liked Songs and playlists:** press the heart to like a song. Add it to any of your own playlists or take it out from Now Playing, the song menu or the Control Center menu.
 - **Lyrics** in time with the song. Choose a line to jump there. On by default.
 - **Canvas:** the short looping video some songs have, in the cover's place. Off by default.
 - **Song menu** on any song: song radio, go to album or artist, details.
@@ -55,8 +56,8 @@
 
 | | |
 |:---:|:---:|
-| <img src="docs/screenshots/control-center.jpg" alt="Control Center card"> | <img src="docs/screenshots/lyrics.jpg" alt="Lyrics"> |
-| Control Center card | Lyrics |
+| <img src="docs/screenshots/control-center.jpg" alt="Control Center menu"> | <img src="docs/screenshots/lyrics.jpg" alt="Lyrics"> |
+| Control Center menu | Lyrics |
 | <img src="docs/screenshots/canvas.jpg" alt="Canvas"> | <img src="docs/screenshots/home.jpg" alt="Home"> |
 | Canvas | Home |
 | <img src="docs/screenshots/search.jpg" alt="Search"> | <img src="docs/screenshots/library.jpg" alt="Your Library"> |
@@ -175,7 +176,7 @@ Spot5 grows in small releases.
 - ✅ **v1.1.0** — faster artwork, names in more languages, button hints.
 - ✅ **v1.2.0** — Background play with the Control Center card, sign-in with a code, Search, Lyrics, Canvas, song menu, repeat.
 - ✅ **v1.2.1** — Fixed issue with playback for newer Premium accounts, 1440p startup fallback, Spotify display-name & PS5 console-name detection, Punjabi/Gujarati script fonts, session and log hardening.
-- ✅ **v1.3.0** — Updates from inside Spot5, your profile, lossless audio, playback on free accounts, a new look and launch screen, What's new, and more controls in the Control Center menu.
+- ✅ **v1.3.0** — Updates from inside Spot5, your profile, lossless audio, playback on free accounts, a new look and launch screen, What's new, a new Control Center menu, and saving songs to Liked Songs and playlists.
 
 ## Releases and branches
 

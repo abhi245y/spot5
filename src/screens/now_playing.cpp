@@ -450,6 +450,8 @@ class NowPlaying final : public Screen
                     song = queue_ptr_->tracks[static_cast<std::size_t>(playing)];
                 else
                 {
+                    if (playing >= 0 && playing < rows)
+                        song.uri = queue_ptr_->tracks[static_cast<std::size_t>(playing)].uri;
                     song.title = model.track.title;
                     song.artists = model.track.artist;
                     song.album = model.track.album;

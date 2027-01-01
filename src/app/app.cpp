@@ -275,6 +275,7 @@ screens::Model model_from(const Status &status)
     model.queue = status.queue;
     model.lyrics = status.lyrics;
     model.canvas = status.canvas;
+    model.saves = status.saves;
     model.search = status.search;
     model.recent_searches = status.recent_searches;
     model.artwork_done = status.artwork_done;

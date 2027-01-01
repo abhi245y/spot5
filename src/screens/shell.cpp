@@ -343,7 +343,7 @@ void Shell::update(const Model &model, const InputFrame &input, float dt, ui::Fe
     }
     else
     {
-        song_menu_.update(song_menu_.is_open() ? input : InputFrame{}, dt, feedback);
+        song_menu_.update(model, song_menu_.is_open() ? input : InputFrame{}, dt, feedback);
         context_.song_menu_open = song_menu_.is_open();
         screen(current_).update(model, picking ? InputFrame{} : input, dt, feedback, commands);
         if (context_.song_pick)
@@ -461,8 +461,9 @@ void Shell::update(const Model &model, const InputFrame &input, float dt, ui::Fe
     status_swap_.update(dt);
 }
 
-// What the app has to say when the user is not busy with it: a new version, and once, after half an
-// hour with it in all, whether they would star it on GitHub (as T3 Code asks: never in the way, never twice).
+// What the app has to say when the user is not busy with it: a new version, and, after half an hour
+// with it in all, whether they would star it on GitHub. Closed without an answer, that waits for
+// another half hour.
 void Shell::consider_notes(const Model &model, const InputFrame &input, float dt, ui::Feedback &feedback)
 {
     constexpr float kStarStill = 5.0f;
@@ -474,15 +475,19 @@ void Shell::consider_notes(const Model &model, const InputFrame &input, float dt
         used_ = 0.0f;
         ++minutes; // the app keeps it for the next start
     }
+    const bool asking = star_.is_open();
     if (!is_tab(current_))
     {
         note_.dismiss(); // Now Playing has its controls there
-        star_.dismiss(); // not answered: it asks another time
+        star_.dismiss();
     }
     note_.update(dt, context_.settings.reduced_motion);
-    if (star_.update(input, dt, context_.settings.reduced_motion, feedback))
+    const StarPrompt::Answer answer = star_.update(input, dt, context_.settings.reduced_motion, feedback);
+    if (answer == StarPrompt::Answer::final)
+        context_.settings.star_asked = context_.settings_noted = true;
+    else if (asking && !star_.is_open() && !context_.settings.star_asked) // closed without an answer
     {
-        context_.settings.star_asked = true;
+        context_.settings.minutes = 0;
         context_.settings_noted = true;
     }
     if (note_.up() || star_.is_open() || menu_open_ || song_menu_.is_open() || transition_.running || !is_tab(current_) ||

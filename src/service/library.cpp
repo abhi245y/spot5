@@ -466,6 +466,94 @@ std::string artist_variables(const std::string &uri)
     return json({{"uri", uri}, {"locale", ""}, {"includePrerelease", true}}).dump();
 }
 
+std::string liked_variables(const std::string &uri)
+{
+    return json({{"uris", {uri}}}).dump();
+}
+
+int parse_liked(const std::string &reply)
+{
+    const json doc = parse_reply(reply);
+    const json found = list(field(doc, "data"), "lookup");
+    const json data = found.empty() ? json() : field(found[0], "data");
+    const json saved = field(data, "saved");
+    return saved.is_boolean() ? saved.get<bool>() : -1;
+}
+
+std::string places_variables(const std::string &uri, const std::string &folder, int offset)
+{
+    json variables = {{"offset", offset}, {"limit", kPageSize}, {"textFilter", ""}, {"uris", {uri}}};
+    if (!folder.empty())
+        variables["folderUri"] = folder;
+    return variables.dump();
+}
+
+bool parse_places(const std::string &reply, std::vector<screens::SavePlace> &places,
+                  std::vector<std::string> &folders, int &total)
+{
+    const json doc = parse_reply(reply);
+    const json page = field(field(field(doc, "data"), "me"), "editablePlaylists");
+    if (!page.is_object() || !field(page, "items").is_array())
+        return false;
+    total = static_cast<int>(num(page, "totalCount"));
+    for (const json &entry : page["items"])
+    {
+        const json item = field(entry, "item"), data = field(item, "data");
+        screens::SavePlace place;
+        place.uri = str(data, "uri", str(item, "_uri"));
+        place.name = drawable(str(data, "name"));
+        place.holds = flag(entry, "curates");
+        if (place.uri == screens::kLikedSongs)
+            place.image = pick(field(data, "image"), 300);
+        else if (place.uri.rfind("spotify:playlist:", 0) == 0)
+        {
+            const json images = list(field(data, "images"), "items");
+            place.image = images.empty() ? std::string() : pick(images[0], 300);
+        }
+        else
+        {
+            if (str(item, "__typename") == "LibraryFolderResponseWrapper" && !place.uri.empty())
+                folders.push_back(place.uri);
+            continue;
+        }
+        places.push_back(std::move(place));
+    }
+    return true;
+}
+
+std::string save_variables(const std::string &uri, const std::string &place, bool on)
+{
+    const json change = {{"contextUri", place}, {"curationType", on ? "CURATE" : "UNCURATE"}};
+    return json({{"input", {{"curations", json::array({change})}, {"itemUris", {uri}}}}}).dump();
+}
+
+bool parse_save(const std::string &reply)
+{
+    const json doc = parse_reply(reply);
+    const json results = list(field(doc, "data"), "applyCurations");
+    return !results.empty() && std::none_of(results.begin(), results.end(), [](const json &result) {
+        return str(result, "__typename", "GenericError") == "GenericError";
+    });
+}
+
+std::string colors_variables(const std::string &image)
+{
+    return json({{"imageUris", {image}}}).dump();
+}
+
+bool parse_colors(const std::string &reply, std::string &raw, std::string &light)
+{
+    const json doc = parse_reply(reply);
+    const json found = list(field(doc, "data"), "extractedColors");
+    const json colors = found.empty() ? json() : found[0];
+    raw = str(field(colors, "colorRaw"), "hex");
+    light = str(field(colors, "colorLight"), "hex");
+    const auto valid = [](const std::string &hex) {
+        return hex.size() == 7 && hex[0] == '#' && hex.find_first_not_of("0123456789abcdefABCDEF", 1) == std::string::npos;
+    };
+    return valid(raw) && valid(light);
+}
+
 bool parse_library_page(const std::string &reply, std::vector<screens::LibraryItem> &items, int &total)
 {
     const json doc = parse_reply(reply);

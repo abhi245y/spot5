@@ -44,9 +44,17 @@ constexpr Page kPages[] = {
      "page to player. The start screen moves too.",
      "/app0/assets/news/look.jpg", true, {}},
     {"Play music during games",
-     "Music keeps playing after you close Spot5. Press the PS button for Up next, shuffle, repeat, volume and a sleep "
-     "timer. It needs an ELF loader on your PS5. Switching it stops the song.",
+     "Music keeps playing during games and after you close Spot5. Background play needs an ELF loader on your PS5. "
+     "Turning Background play on or off stops the song.",
      "/app0/assets/news/games.jpg", true, {"Background play", &Settings::background}},
+    {"A new Control Center menu",
+     "Press the PS button and open the Spot5 icon. See a big cover with colours to match. Pick any song in Up next, or "
+     "open Song radio for 50 songs like the one playing.",
+     "/app0/assets/news/menu.jpg", true, {}},
+    {"Save songs as you listen",
+     "Press the heart to add a song to Liked Songs. Add it to any of your own playlists, or take it out, in Now Playing, "
+     "the song menu and the Control Center menu.",
+     "/app0/assets/news/save.jpg", true, {}},
     {"Your profile",
      "Press R1 to reach the last tab. See your picture, followers, top songs and artists this month, what you played "
      "recently and your public playlists.",
