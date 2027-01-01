@@ -244,6 +244,7 @@
     emit();
   }
   function press(id) {
+    if (id === "note" && kind() === "idle" && failed()) id = "play"; // the note asks for it, and has no other button
     if (id === "like") like();
     else if (id === "add" || id === "radio" || id === "settings") toggle(id);
     else if (id === "play") {

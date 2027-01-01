@@ -359,6 +359,12 @@ const rowsOf = (from, n) => Array.from({ length: n }, (_, i) => "row" + (from + 
   show({ ...playing, track: "", title: "", paused: true, failure: why });
   assert.ok(says());
   assert.equal(card().tap.note.accessibilityLabel, "Nothing playing. " + why);
+  const sent = w.commands.length;
+  press("note");
+  assert.deepEqual(w.commands.slice(sent), ["play"]);
+  assert.ok(!says(), "at once");
+  press("note"); // nothing to try again: the note is only a note
+  assert.equal(w.commands.length, sent + 1);
   show({ ...playing, track: "", title: "", paused: false });
   assert.ok(!says() && card().text.includes("Pick a song in Spot5."));
   show(playing);
