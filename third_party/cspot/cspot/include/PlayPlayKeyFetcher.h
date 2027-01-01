@@ -48,7 +48,8 @@ class PlayPlayKeyFetcher {
    * @param clientToken the Client-Token header of the session; empty omits it
    * @param alive       checked while waiting for the license gate or out a
    *                    retry, so a shutdown does not block; false gives up
-   * @param maxRetries  bounded transient-status retries (0 for fail-open ads)
+   * @param maxRetries  bounded 5xx retries (0 for fail-open ads); a 429 is
+   *                    never retried here, see Outcome::RateLimited
    * @param lowPriority yields to waiting music track fetches on the shared
    *                    license gate
    * @returns a cipher at block 0, or null on any failure
@@ -66,11 +67,12 @@ class PlayPlayKeyFetcher {
    * carries was retired) - the queue latches on it and stops firing
    * dead-token requests. Read on the caller's thread right after the call
    * (each caller owns its own fetcher; in-flight POSTs serialise on
-   * licenseGate()).
+   * licenseGate()). RateLimited is a 429, or no request at all because
+   * Context::licenseCooldown is still running from an earlier one.
    */
-  enum class Outcome { Ok, Refused, Network, Malformed };
+  enum class Outcome { Ok, Refused, Network, Malformed, RateLimited };
   Outcome lastOutcome() const { return outcome; }
-  // spot5: only a retryable response asks us to wait. Zero means it gave
+  // spot5: only a retryable (5xx) response asks us to wait. Zero means it gave
   // no usable Retry-After and the caller should use the default backoff.
   std::optional<int> lastRetryAfterMs() const { return retryAfterMs; }
 

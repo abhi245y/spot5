@@ -43,13 +43,18 @@ Player::Player(std::shared_ptr<cspot::SpircHandler> handler, std::shared_ptr<Aud
         switch (event->eventType)
         {
         case Type::PLAY_PAUSE:
-            paused_ = std::get<bool>(event->data);
+            now_playing_.paused = paused_ = std::get<bool>(event->data);
             if (!paused_ && hold_play_)
             {
                 paused_ = true; // stays silent; the controller tells Spotify it is paused
                 held_play_ = true;
             }
-            now_playing_.paused = paused_;
+            break;
+        case Type::STARTING: // the sound follows with PLAYBACK_START
+            now_playing_.paused = std::get<bool>(event->data);
+            playlist_end_ = false;
+            if (paused_)
+                clear_locked(); // the rest of the song before: Play is for the new one
             break;
         case Type::DISC: // another device plays now
             paused_ = now_playing_.paused = true;
@@ -78,12 +83,16 @@ Player::Player(std::shared_ptr<cspot::SpircHandler> handler, std::shared_ptr<Aud
             break;
         case Type::DEPLETED:
             playlist_end_ = true;
+            ending_ = std::get<int>(event->data);
             break;
         case Type::VOLUME:
             volume_ = std::get<int>(event->data);
             break;
         case Type::TRACK_FAILED:
             failure_ = std::get<cspot::TrackFailure>(event->data);
+            break;
+        case Type::RATE_LIMITED:
+            now_playing_.held = std::get<bool>(event->data);
             break;
         case Type::TRACK_INFO: {
             auto info = std::get<cspot::TrackInfo>(event->data);
@@ -154,6 +163,7 @@ NowPlaying Player::now_playing()
 {
     std::scoped_lock guard(lock_);
     NowPlaying now = now_playing_;
+    now.paused = now.paused || (hold_play_ && paused_);
     now.position_ms = base_ms_ + static_cast<std::uint32_t>(played_frames_ * 1000 / 48000);
     return now;
 }
@@ -204,7 +214,8 @@ void Player::output_loop()
     while (running_)
     {
         std::string reached;
-        bool ended = false, have = false;
+        bool have = false;
+        std::optional<int> ended;
         {
             std::scoped_lock guard(lock_);
             // The very end rarely fills a grain: silence follows it.
@@ -238,14 +249,15 @@ void Player::output_loop()
             else if (!paused_ && playlist_end_ && chunks_.empty())
             {
                 playlist_end_ = false;
-                ended = true;
+                ended = ending_;
             }
+            now_playing_.silent = !have;
         }
         // Outside the lock: these call back into spirc.
         if (!reached.empty())
             handler_->notifyAudioReachedPlayback(reached);
         if (ended)
-            handler_->notifyAudioEnded();
+            handler_->notifyAudioEnded(*ended); // unless something else began just now
         if (!have)
         {
             hui::sys::sleep_us(10000);

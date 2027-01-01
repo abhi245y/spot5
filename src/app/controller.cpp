@@ -14,9 +14,9 @@
 
 #include "platform/ps5/system.hpp"
 #include "service/core_engine.hpp"
+#include "service/failure.hpp"
 #include "service/home.hpp"
 #include "service/library.hpp"
-#include "service/text.hpp"
 
 namespace app
 {
@@ -37,53 +37,6 @@ constexpr std::int64_t kArtworkWaitMs = 45000;
 constexpr std::uint32_t kPairingHoldMs = 15000;
 // So often may the core end by itself before the app plays without it.
 constexpr int kMaxCoreFailures = 3;
-
-std::string failure_text(const cspot::TrackFailure &failure)
-{
-    std::string title = "this song";
-    if (!failure.name.empty())
-    {
-        title = service::drawable(failure.name);
-        // Collapse control characters so multi-line notices cannot hide the reason.
-        for (char &ch : title)
-        {
-            const unsigned char byte = static_cast<unsigned char>(ch);
-            if (byte < 0x20 || byte == 0x7f)
-                ch = ' ';
-        }
-        // Cut long titles between UTF-8 characters.
-        std::size_t characters = 0;
-        for (std::size_t at = 0; at < title.size(); ++at)
-            if ((title[at] & 0xC0) != 0x80 && ++characters > 40)
-            {
-                title = title.substr(0, at) + "...";
-                break;
-            }
-        title = "\"" + title + "\"";
-    }
-    std::string text;
-    using Reason = cspot::TrackFailure::Reason;
-    switch (failure.reason)
-    {
-    case Reason::KEY_REFUSED:
-        text = "Spotify refused to play " + title + " on this player.";
-        break;
-    case Reason::KEY_OUTDATED:
-        // Observed fact + the action; a 403 alone cannot prove the token was
-        // retired, so the message does not claim more than it saw.
-        text = title + " won't play here: Spotify stopped answering this player's key requests. Check for a Spot5 update.";
-        break;
-    case Reason::UNAVAILABLE:
-        text = title + " isn't available in your country or for your account.";
-        break;
-    case Reason::DOWNLOAD:
-        text = "Couldn't download " + title + ". Check the network.";
-        break;
-    }
-    if (failure.name.empty() && (failure.reason == Reason::UNAVAILABLE || failure.reason == Reason::KEY_OUTDATED))
-        text[0] = 'T';
-    return failure.repeated ? "Paused after 3 failed songs. " + text : text;
-}
 
 std::int64_t now_ms()
 {
@@ -407,7 +360,7 @@ void Controller::connect()
     }
     catch (const std::exception &)
     {
-        set_state(State::Error, "Couldn't read the saved login. Choose Forget this login in Settings > Account.",
+        set_state(State::Error, "Couldn't read the saved login. Choose Log out in Settings > Account.",
                   "Can't sign in");
         return;
     }
@@ -651,7 +604,7 @@ void Controller::report_playback()
     if (const auto failure = session_->engine().take_failure())
     {
         // Free accounts play now, so a failure always surfaces its own reason.
-        set_notice(failure_text(*failure), failure->repeated);
+        set_notice(service::failure_text(*failure), service::stays(*failure));
     }
     const NowPlaying now = session_->engine().now_playing();
     if (!volume_told_ && settings_.phone_volume && !now.paused && session_->engine().phone_volume() == 0)

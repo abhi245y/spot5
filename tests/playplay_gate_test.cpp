@@ -2,15 +2,21 @@
 //   - high-priority music tracks preempt queued low-priority ad fetches
 //   - gate is released during retry sleeps so concurrent tracks proceed
 //   - a waiter cancelled right as the gate frees makes zero HTTP calls
+// and for the cooldown after a 429, which all callers share:
+//   - nobody asks while it runs, and one caller does once it is over
+//   - it doubles, starts over after a key, and takes Retry-After uncapped
+//   - every reply leaves one PP_REPLY line
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <atomic>
 #include <cassert>
+#include <cstdarg>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -284,10 +290,242 @@ void testCancelledOnWakeupSkipsHttp() {
   assert(waiterHttpCalls.load() == 0);
 }
 
+using Outcome = cspot::PlayPlayKeyFetcher::Outcome;
+
+// One fetch with the normal retries; the outcome.
+Outcome fetch(const std::shared_ptr<cspot::Context>& ctx, bool preroll = false) {
+  cspot::PlayPlayKeyFetcher f(ctx);
+  const auto cipher =
+      f.fetchCipher(makeFileId(0x31), "tok", "ct", [] { return true; },
+                    cspot::PlayPlayKeyFetcher::kDefaultMaxRetries, preroll);
+  assert((cipher != nullptr) == (f.lastOutcome() == Outcome::Ok));
+  return f.lastOutcome();
+}
+
+void waitOut(const std::shared_ptr<cspot::Context>& ctx) {
+  while (const auto ms = ctx->licenseCooldown->remainingMs()) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+  }
+}
+
+void testCooldownBlocksEveryCaller() {
+  std::atomic<int> posts{0};
+  std::atomic<int> status{429};
+  bell::HTTPClient::handler =
+      [&](const std::string&, const std::string&,
+          const bell::HTTPClient::Headers&,
+          const std::vector<uint8_t>&) -> bell::HTTPClient::StubReply {
+    ++posts;
+    // Long enough for the others to queue at the gate.
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    if (status == 200) return {200, validPlayPlayReply(), 24, {}};
+    return {status, "", 0, {}};
+  };
+  auto crowd = [](const std::shared_ptr<cspot::Context>& ctx) {
+    std::vector<std::thread> callers;
+    for (int i = 0; i < 6; ++i) {
+      callers.emplace_back([ctx, i] {
+        assert(fetch(ctx, i % 2 == 1) == Outcome::RateLimited);
+      });
+    }
+    for (auto& caller : callers) caller.join();
+  };
+
+  // Music and ads at once: the first 429 is the only request, and it is not
+  // retried. Nor does anyone ask later, while it is still hot.
+  auto ctx = makeCtx();
+  crowd(ctx);
+  assert(posts == 1);
+  crowd(ctx);
+  assert(posts == 1);
+  assert(ctx->licenseCooldown->remainingMs() > 0);
+
+  // Over: one of them asks, and its 429 stops the others again.
+  ctx->licenseCooldown->reset();
+  ctx->licenseCooldown->baseMs = 1;
+  assert(fetch(ctx) == Outcome::RateLimited && posts == 2);
+  waitOut(ctx);
+  ctx->licenseCooldown->baseMs = 5000;
+  crowd(ctx);
+  assert(posts == 3);
+
+  // An ad's 429 holds the music back, and an ad gets nothing while hot.
+  ctx->licenseCooldown->reset();
+  assert(fetch(ctx, true) == Outcome::RateLimited && posts == 4);
+  assert(fetch(ctx) == Outcome::RateLimited && posts == 4);
+  assert(fetch(ctx, true) == Outcome::RateLimited && posts == 4);
+
+  // Another session has its own.
+  status = 200;
+  assert(fetch(makeCtx()) == Outcome::Ok && posts == 5);
+
+  // Only a 429 starts it.
+  auto other = makeCtx();
+  status = 403;
+  assert(fetch(other) == Outcome::Refused && posts == 6);
+  assert(other->licenseCooldown->remainingMs() == 0);
+  status = 503;
+  cspot::PlayPlayKeyFetcher once(other);
+  assert(!once.fetchCipher(makeFileId(0x32), "tok", "ct", nullptr, 0));
+  assert(once.lastOutcome() == Outcome::Network && posts == 7);
+  assert(other->licenseCooldown->remainingMs() == 0);
+}
+
+void testCooldownBackoff() {
+  cspot::LicenseCooldown cooldown;
+  for (int64_t expected : {5000, 10000, 20000, 40000, 64000, 64000}) {
+    assert(cooldown.throttled(0) == expected);
+  }
+  cooldown.succeeded();
+  assert(cooldown.remainingMs() == 0);
+  assert(cooldown.throttled(0) == 5000);
+  // Retry-After only ever makes it longer, also past the cap.
+  assert(cooldown.throttled(1000) == 10000);
+  assert(cooldown.throttled(3600000) == 3600000);
+  assert(cooldown.remainingMs() > 3590000);
+
+  // It is the account's: a new login goes on with it, another account has its
+  // own, and without a name there is nothing to share.
+  using cspot::LicenseCooldown;
+  LicenseCooldown::of("ann")->throttled(30000);
+  assert(LicenseCooldown::of("ann")->remainingMs() > 29000);
+  assert(LicenseCooldown::of("bob")->remainingMs() == 0);
+  assert(LicenseCooldown::of("") != LicenseCooldown::of(""));
+
+  // Through the fetcher: a call that was held back does not count.
+  int status = 429;
+  std::string reply = validPlayPlayReply();
+  bell::HTTPClient::handler =
+      [&](const std::string&, const std::string&,
+          const bell::HTTPClient::Headers&,
+          const std::vector<uint8_t>&) -> bell::HTTPClient::StubReply {
+    return {status, status == 200 ? reply : "", 24, {}};
+  };
+  auto ctx = makeCtx();
+  ctx->licenseCooldown->baseMs = 50;
+  assert(fetch(ctx) == Outcome::RateLimited);
+  for (int i = 0; i < 5; ++i) fetch(ctx);
+  waitOut(ctx);
+  // A 200 without a key in it is no success: the next 429 still doubles.
+  status = 200;
+  reply = "busy";
+  assert(fetch(ctx) == Outcome::Malformed);
+  assert(ctx->licenseCooldown->sinceSuccessMs() == -1);
+  assert(ctx->licenseCooldown->throttled(0) == 100);
+  waitOut(ctx);
+  reply = validPlayPlayReply();
+  assert(fetch(ctx) == Outcome::Ok);
+  assert(ctx->licenseCooldown->sinceSuccessMs() >= 0);
+  assert(ctx->licenseCooldown->throttled(0) == 50);
+  assert(ctx->licenseCooldown->throttled(0) == 100);
+}
+
+// Keeps the PP_REPLY lines.
+struct ReplyLog : bell::AbstractLogger {
+  std::vector<std::string> lines;
+  void debug(std::string, int, std::string, const char*, ...) override {}
+  void error(std::string, int, std::string, const char*, ...) override {}
+  void info(std::string, int, std::string, const char* format, ...) override {
+    char text[512];
+    va_list args;
+    va_start(args, format);
+    std::vsnprintf(text, sizeof text, format, args);
+    va_end(args);
+    if (std::string(text).rfind("PP_REPLY ", 0) == 0) lines.push_back(text);
+  }
+};
+
+void testRetryAfterAndReplyLog() {
+  std::optional<std::string> header, date;
+  int status = 429;
+  bell::HTTPClient::handler =
+      [&](const std::string&, const std::string&,
+          const bell::HTTPClient::Headers&,
+          const std::vector<uint8_t>&) -> bell::HTTPClient::StubReply {
+    bell::HTTPClient::Headers headers;
+    if (header) headers.push_back({"Retry-After", *header});
+    if (date) headers.push_back({"Date", *date});
+    return {status, status == 200 ? validPlayPlayReply() : "", 24, headers};
+  };
+  ReplyLog log;
+  auto* const before = bell::bellGlobalLogger;
+  bell::bellGlobalLogger = &log;
+  auto has = [&](const std::string& part) {
+    return log.lines.back().find(part) != std::string::npos;
+  };
+
+  const struct {
+    std::optional<std::string> header;
+    int64_t askedMs, waitMs;
+    std::optional<std::string> date = std::nullopt;
+  } cases[] = {
+      {std::nullopt, -1, 5000},
+      {"30", 30000, 30000},
+      {"120", 120000, 120000},
+      // The stub's clock says 2023-11-14 22:13:20.
+      {"Tue, 14 Nov 2023 22:15:20 GMT", 120000, 120000},
+      {"Tue, 14 Nov 2023 22:13:00 GMT", 0, 5000},
+      {"2", 2000, 5000},
+      {"0", 0, 5000},
+      {"soon", 0, 5000},
+      // Seconds are taken at their word, a day of them too.
+      {"86400", 86400000, 86400000},
+      {"999999999", 999999999000, 999999999000},
+      // Never more than four hours when that is no delay but a point in time,
+      // in seconds or milliseconds, or no number that anything could mean.
+      {"1700000120", 14400000, 14400000},
+      {"1700000120000", 14400000, 14400000},
+      {"99999999999999999999999999", 14400000, 14400000},
+      // Nor when a date says so: one of the clocks may be wrong.
+      {"Fri, 14 Nov 2053 22:15:20 GMT", 14400000, 14400000},
+      // The server's own Date counts, however wrong the clock here is.
+      {"Sat, 03 Jan 2026 10:00:30 GMT", 30000, 30000,
+       "Sat, 03 Jan 2026 10:00:00 GMT"},
+      {"Wed, 01 Jan 2020 00:02:00 GMT", 120000, 120000,
+       "Wed, 01 Jan 2020 00:00:00 GMT"},
+      {"Tue, 14 Nov 2023 22:15:20 GMT", 120000, 120000, "today"},
+  };
+  size_t lines = 0;
+  for (const auto& c : cases) {
+    auto ctx = makeCtx();
+    header = c.header;
+    date = c.date;
+    assert(fetch(ctx) == Outcome::RateLimited);
+    const auto left = ctx->licenseCooldown->remainingMs();
+    assert(left <= c.waitMs && left > c.waitMs - 4000);
+    // One line for the reply, none for the call that was held back.
+    fetch(ctx);
+    assert(log.lines.size() == ++lines);
+    assert(has(" caller=music file=31313131 status=429 ra=\"" +
+               c.header.value_or("") + "\" ra_ms=" +
+               std::to_string(c.askedMs) +
+               " cd_ms=" + std::to_string(c.waitMs) + " since_ok_ms=-1"));
+  }
+
+  // What the server sends cannot break the line or flood the log.
+  header = "a\x1b[31m\"" + std::string(100, 'x');
+  fetch(makeCtx(), true);
+  assert(has(" caller=preroll ") &&
+         has(" ra=\"a?[31m?" + std::string(33, 'x') + "\" "));
+
+  auto ctx = makeCtx();
+  header.reset();
+  status = 200;
+  assert(fetch(ctx) == Outcome::Ok);
+  assert(has(" status=200 ") && has(" cd_ms=0 since_ok_ms=-1"));
+  status = 403;
+  assert(fetch(ctx) == Outcome::Refused);
+  assert(has(" status=403 ") && !has("since_ok_ms=-1"));
+  bell::bellGlobalLogger = before;
+}
+
 }  // namespace
 
 int main() {
   bell::setDefaultLogger();
+  testCooldownBlocksEveryCaller();
+  testCooldownBackoff();
+  testRetryAfterAndReplyLog();
   testPriorityPreemption();
   testGateReleasedDuringRetrySleep();
   testCancelledOnWakeupSkipsHttp();

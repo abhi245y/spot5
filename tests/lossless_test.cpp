@@ -10,287 +10,17 @@
 //   - waits for the access key before fetching extended-metadata offers
 //   - legacy OGG formats (0/1/2) bypass extended-metadata completely
 //   - delayed PRODUCT_INFO enables lossless on the next track
-//   - 429s on offers or FLAC licenses -> legacy 320
+//   - 429s on offers -> legacy 320
+//   - 429s on licenses -> the track is held and keeps its file; a hold that
+//     is cancelled or takes too long sends nothing more
+//   - a held track that is picked again, a seek, a quality change, another
+//     device taking over, and Previous after a hold
 //   - session refusal memory, replay cache and storage failure fallback
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-#undef NDEBUG
-#include <atomic>
-#include <cassert>
-#include <chrono>
-#include <cstdint>
-#include <cstdio>
-#include <functional>
-#include <memory>
-#include <mutex>
-#include <string>
-#include <thread>
-#include <utility>
-#include <vector>
-
-#include "AccessKeyFetcher.h"
-#include "AudioFilesFetcher.h"
-#include "BellLogger.h"
-#include "CSpotContext.h"
-#include "EventPublisher.h"
-#include "HTTPClient.h"
-#include "MercurySession.h"
-#include "PlaybackState.h"
-#include "PlayPlayKeyFetcher.h"
-#include "ProductInfo.h"
-#include "Session.h"
-#include "TimeProvider.h"
-#include "TrackQueue.h"
-#include "TrackReference.h"
-#include "Utils.h"
-#include "pplay/cvm.h"
-#include "pplay/playplay_derive.h"
-#include "protobuf/metadata.pb.h"
+#include "cspot_stubs.hpp"
 
 namespace {
-
-// test hooks controlled per case.
-std::mutex gHookMutex;
-std::string gProductInfoXml;
-std::function<std::vector<uint8_t>(const std::string&)> gMercuryMeta;
-std::atomic<int> gAccessKeyDelay{0};
-std::atomic<bool> gResourcesReady{true};
-
-}  // namespace
-
-namespace pplay {
-bool resourcesReady() { return gResourcesReady; }
-bool deriveRecord(const uint8_t[24], uint8_t record[kRecordSize]) {
-  for (int i = 0; i < kRecordSize; ++i) record[i] = 0;
-  return true;
-}
-std::unique_ptr<Cipher> Cipher::create(const uint8_t[kRecordSize],
-                                       const CipherResources&) {
-  return std::unique_ptr<Cipher>(new Cipher());
-}
-std::unique_ptr<Cipher> createCipher(const uint8_t record[kRecordSize]) {
-  CipherResources res{};
-  return Cipher::create(record, res);
-}
-Cipher Cipher::clone() const { return *this; }
-bool Cipher::decrypt(uint64_t, uint8_t*, size_t) { return true; }
-}  // namespace pplay
-
-namespace cspot {
-
-// minimal stubs for cspot classes not under test.
-class AuthChallenges {};
-class PlainConnection {};
-class ShannonConnection {};
-
-Session::Session() = default;
-Session::~Session() = default;
-
-TimeProvider::TimeProvider() = default;
-unsigned long long TimeProvider::getSyncedTimestamp() {
-  return 1700000000000ULL;
-}
-
-AccessKeyFetcher::AccessKeyFetcher(std::shared_ptr<Context> ctx) : ctx(ctx) {}
-std::string AccessKeyFetcher::getAccessKey() {
-  int left = gAccessKeyDelay.load();
-  while (left > 0 && !gAccessKeyDelay.compare_exchange_weak(left, left - 1)) {
-  }
-  if (left > 0) {
-    return {};
-  }
-  return "test-access-token";
-}
-std::string AccessKeyFetcher::getClientToken() { return "test-client-token"; }
-
-EventPublisher::EventPublisher(std::shared_ptr<Context> ctx) : ctx(ctx) {}
-void EventPublisher::publishTrackStart(const TrackEvent&, const std::string&,
-                                       const std::string&) {}
-
-PlaybackState::PlaybackState(std::shared_ptr<Context> ctx) : ctx(ctx) {
-  innerFrame = Frame_init_zero;
-  remoteFrame = Frame_init_zero;
-}
-PlaybackState::~PlaybackState() = default;
-
-TrackReference::TrackReference() : type(Type::TRACK) {}
-void TrackReference::decodeURI() {
-  if (!gid.empty() || uri.empty()) {
-    return;
-  }
-  static constexpr std::string_view kAlphabet =
-      "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
-  const auto idString = uri.substr(uri.find_last_of(':') + 1);
-  gid = {0};
-  for (char c : idString) {
-    const size_t d = kAlphabet.find(c);
-    gid = bigNumMultiply(gid, 62);
-    gid = bigNumAdd(gid, static_cast<int>(d));
-  }
-  if (uri.find("episode:") != std::string::npos) {
-    type = Type::EPISODE;
-  }
-}
-bool TrackReference::operator==(const TrackReference& other) const {
-  return other.gid == gid && other.uri == uri;
-}
-bool TrackReference::pbEncodeTrackList(pb_ostream_t*, const pb_field_t*,
-                                       void* const*) {
-  return true;
-}
-
-MercurySession::MercurySession(std::shared_ptr<TimeProvider> tp)
-    : bell::Task("mercury_stub", 4096, 0, 0), timeProvider(std::move(tp)) {}
-MercurySession::~MercurySession() = default;
-void MercurySession::runTask() {}
-bool MercurySession::triggerTimeout() { return false; }
-void MercurySession::unregister(uint64_t) {}
-void MercurySession::unregisterAudioKey(uint32_t) {}
-uint32_t MercurySession::requestAudioKey(const std::vector<uint8_t>&,
-                                         const std::vector<uint8_t>&,
-                                         AudioKeyCallback cb) {
-  if (cb) {
-    cb(false, {0, 0, 0, 1, 0, 1});
-  }
-  return 1;
-}
-void MercurySession::handlePacket(int) {
-  std::scoped_lock lock(accountTypeMutex);
-  std::scoped_lock hookLock(gHookMutex);
-  accountTypeXml = gProductInfoXml;
-  accountTypeName = accountType(accountTypeXml);
-  losslessCapablePlan = losslessCapable(accountTypeXml);
-}
-uint64_t MercurySession::executeSubscription(RequestType,
-                                             const std::string& uri,
-                                             ResponseCallback callback,
-                                             ResponseCallback, DataParts&, bool) {
-  std::vector<uint8_t> payload;
-  {
-    std::scoped_lock hookLock(gHookMutex);
-    if (gMercuryMeta) {
-      payload = gMercuryMeta(uri);
-    }
-  }
-  if (callback) {
-    Response res{};
-    res.fail = payload.empty();
-    if (!payload.empty()) {
-      res.parts.push_back(std::move(payload));
-    }
-    callback(res);
-  }
-  return 1;
-}
-
-}  // namespace cspot
-
-namespace {
-
-constexpr const char* kTrackUri = "spotify:track:69kOkLUCkxIZYexIgSG8rq";
-constexpr const char* kSecondUri = "spotify:track:69kOkLUCkxIZYexIgSG8rr";
-constexpr const char* kThirdUri = "spotify:track:69kOkLUCkxIZYexIgSG8rs";
-
-void putVarint(std::string& out, uint64_t v) {
-  while (v & ~static_cast<uint64_t>(0x7f)) {
-    out.push_back(static_cast<char>((v & 0x7f) | 0x80));
-    v >>= 7;
-  }
-  out.push_back(static_cast<char>(v));
-}
-
-std::string lpField(uint8_t tag, const std::string& payload) {
-  std::string out;
-  out.push_back(static_cast<char>(tag));
-  putVarint(out, payload.size());
-  out += payload;
-  return out;
-}
-
-std::string varintField(uint8_t tag, uint64_t v) {
-  std::string out;
-  out.push_back(static_cast<char>(tag));
-  putVarint(out, v);
-  return out;
-}
-
-std::vector<uint8_t> makeFileId(uint8_t tag) {
-  return std::vector<uint8_t>(20, tag);
-}
-
-// encodes a minimal metadata.Track protobuf with gid, name, duration, and
-// repeated AudioFile file (field 12).
-std::vector<uint8_t> buildTrackProto(
-    const std::vector<uint8_t>& gid,
-    const std::vector<std::pair<AudioFormat, std::vector<uint8_t>>>& files) {
-  std::string msg;
-  msg += lpField(0x0a, std::string(gid.begin(), gid.end()));  // gid (field 1)
-  msg += lpField(0x12, "Test Track");                         // name (field 2)
-  msg += varintField(0x38, 400000);                           // duration (7)
-  for (const auto& [fmt, fid] : files) {
-    std::string af;
-    af += lpField(0x0a, std::string(fid.begin(), fid.end()));  // file_id (1)
-    af += varintField(0x10, static_cast<uint64_t>(fmt));       // format (2)
-    msg += lpField(0x62, af);                                  // file (12)
-  }
-  return std::vector<uint8_t>(msg.begin(), msg.end());
-}
-
-// encodes an extended-metadata BatchedExtensionResponse with AUDIO_FILES offers.
-std::string buildOffersReply(
-    const std::string& trackUri,
-    const std::vector<std::pair<int, std::vector<uint8_t>>>& offers) {
-  std::string payload;
-  for (const auto& [fmt, fid] : offers) {
-    std::string af;
-    af += lpField(0x0a, std::string(fid.begin(), fid.end()));
-    af += varintField(0x10, static_cast<uint64_t>(fmt));
-    std::string eaf = lpField(0x0a, af) + varintField(0x20, 900000);
-    payload += lpField(0x0a, eaf);  // files (field 1)
-  }
-  const std::string anyMsg =
-      lpField(0x0a,
-              "type.googleapis.com/spotify.extendedmetadata.audiofiles."
-              "AudioFilesExtensionResponse") +
-      lpField(0x12, payload);
-  const std::string hdr = varintField(0x08, 200);
-  const std::string entity =
-      lpField(0x0a, hdr) + lpField(0x12, trackUri) + lpField(0x1a, anyMsg);
-  const std::string arr = lpField(0x0a, varintField(0x10, 86400)) +
-                          varintField(0x10, 5) + lpField(0x1a, entity);
-  return lpField(0x12, arr);
-}
-
-// encodes a StorageResolveResponse with result = CDN (0) and one URL.
-std::string buildStorageResolveReply(const std::string& url) {
-  // field 1: result = CDN (0), field 2: cdnurl = url.
-  return varintField(0x08, 0) + lpField(0x12, url);
-}
-
-std::string validPlayPlayReply() {
-  std::string out(24, '\x11');
-  out[0] = 0x0a;
-  out[1] = 16;
-  return out;
-}
-
-std::shared_ptr<cspot::Context> makeCtx(AudioFormat fmt,
-                                        const std::string& productXml) {
-  {
-    std::scoped_lock lock(gHookMutex);
-    gProductInfoXml = productXml;
-  }
-  auto ctx = std::make_shared<cspot::Context>();
-  ctx->timeProvider = std::make_shared<cspot::TimeProvider>();
-  ctx->session = std::make_shared<cspot::MercurySession>(ctx->timeProvider);
-  ctx->session->handlePacket(0);
-  ctx->config.clientId = "65b708073fc0480ea92a077233ca87bd";
-  ctx->config.countryCode = "US";
-  ctx->config.audioFormat = fmt;
-  ctx->accessKeys = std::make_shared<cspot::AccessKeyFetcher>(ctx);
-  ctx->eventPublisher = std::make_shared<cspot::EventPublisher>(ctx);
-  return ctx;
-}
 
 struct RunResult {
   std::shared_ptr<cspot::QueuedTrack> track;
@@ -305,7 +35,7 @@ struct RunOptions {
   bool replay = false;
   int offersStatus = 200;
   int refusedStatus = 403;
-  bool omitRetryAfter = false;
+  int refusals = 1 << 30;  // after so many the refused files are granted
   int waitSeconds = 5;
   int failFlacStorage = 0; // storage-resolve status for the FLAC files
   const char* productAfterRetirement = nullptr;
@@ -363,10 +93,8 @@ RunResult runSingleTrack(
         out.playPlayFileHexes.push_back(fileHex);
       }
       for (const auto& refused : refusedFileIds) {
-        if (bytesToHexString(refused) == fileHex) {
-          if (options.refusedStatus == 429 && !options.omitRetryAfter) {
-            return {429, "busy", 4, {{"Retry-After", "1"}}};
-          }
+        if (bytesToHexString(refused) == fileHex && options.refusals > 0) {
+          --options.refusals;
           return {options.refusedStatus, "refused", 7, {}};
         }
       }
@@ -436,18 +164,6 @@ RunResult runSingleTrack(
   queue.stopTask();
   return out;
 }
-
-constexpr const char* kXmlPlatinum =
-    "<?xml version=\"1.0\"?><products><product><type>premium</type>"
-    "<audio-quality>2</audio-quality><catalogue>premium</catalogue>"
-    "<multiuserplan-member-type>PLATINUM_MEMBER</multiuserplan-member-type>"
-    "</product></products>";
-constexpr const char* kXmlPremium =
-    "<?xml version=\"1.0\"?><products><product><type>premium</type>"
-    "<audio-quality>1</audio-quality></product></products>";
-constexpr const char* kXmlFree =
-    "<?xml version=\"1.0\"?><products><product><type>free</type>"
-    "<audio-quality>0</audio-quality></product></products>";
 
 void testSelectionMatrix() {
   const auto id24 = makeFileId(0x24);
@@ -680,19 +396,39 @@ void testSelectionMatrix() {
   const std::vector<std::string> directFallback = {bytesToHexString(id24),
                                                     bytesToHexString(id320)};
 
-  // 10. A 429 skips 16-bit and waits out Retry-After before asking for 320.
-  //     Without a header it still waits a second.
-  for (bool omit : {false, true}) {
+  // 10. A 429 holds the track, and the same FLAC file is asked for again. No
+  //     Ogg license, and nothing counts against FLAC. The second round is
+  //     held for longer than the whole lossless phase may take.
+  for (const auto& [baseMs, refusals] : {std::pair{50, 3}, {8500, 1}}) {
     auto ctx = makeCtx(AudioFormat_FLAC_FLAC, kXmlPlatinum);
-    auto res = runSingleTrack(ctx, legacy, both, {id24, id16},
-                              {.refusedStatus = 429, .omitRetryAfter = omit});
+    ctx->licenseCooldown->baseMs = baseMs;
+    auto res = runSingleTrack(ctx, legacy, both, {id24},
+                              {.refusedStatus = 429,
+                               .refusals = refusals,
+                               .waitSeconds = 15});
     assert(res.track->state == cspot::QueuedTrack::State::READY);
     assert(res.offersRequests == 1);
-    assert(res.track->getFileFormat() == AudioFormat_OGG_VORBIS_320);
-    assert(res.track->getFileId() == id320);
-    assert(res.playPlayFileHexes == directFallback);
-    assert(res.licenseGap >= std::chrono::milliseconds(omit ? 900 : 1000));
+    assert(res.track->getFileFormat() == AudioFormat_FLAC_FLAC_24BIT);
+    assert(res.track->getFileId() == id24);
+    assert(res.playPlayFileHexes ==
+           std::vector<std::string>(refusals + 1, bytesToHexString(id24)));
+    // Doubled with every refusal.
+    assert(res.licenseGap >=
+           std::chrono::milliseconds(baseMs << (refusals - 1)));
     assert(ctx->exhaustedFlacTracks == 0);
+    assert(!ctx->losslessDisabled);
+  }
+
+  // 10b. The same for an Ogg file, and it does not retire PlayPlay.
+  {
+    auto ctx = makeCtx(AudioFormat_OGG_VORBIS_320, kXmlPremium);
+    ctx->licenseCooldown->baseMs = 50;
+    auto res = runSingleTrack(ctx, legacy, {}, {id320},
+                              {.refusedStatus = 429, .refusals = 2});
+    assert(res.track->state == cspot::QueuedTrack::State::READY);
+    assert(res.track->usedPlayPlay());
+    assert(res.playPlayFileHexes ==
+           std::vector<std::string>(3, bytesToHexString(id320)));
   }
 
   // 11. Two all-refused tracks in one session -> no offers on the third.
@@ -933,12 +669,424 @@ void testPreloadFallback() {
   queue.stopTask();
 }
 
+// What may still be asked for once a track is held.
+void testHoldCancellation() {
+  using State = cspot::QueuedTrack::State;
+  const std::vector<std::string> uris = {kTrackUri, kSecondUri, kThirdUri};
+  std::vector<cspot::TrackReference> refs;
+  for (const auto& uri : uris) {
+    auto& ref = refs.emplace_back();
+    ref.uri = uri;
+    ref.decodeURI();
+  }
+  // Each song has one Ogg file of its own.
+  auto fileHex = [](size_t song) {
+    return bytesToHexString(makeFileId(static_cast<uint8_t>(0x41 + song)));
+  };
+  {
+    std::scoped_lock lock(gHookMutex);
+    gMercuryMeta = [refs](const std::string& url) {
+      for (size_t i = 0; i < refs.size(); ++i) {
+        if (url.ends_with(bytesToHexString(refs[i].gid))) {
+          return buildTrackProto(
+              refs[i].gid, {{AudioFormat_OGG_VORBIS_320,
+                             makeFileId(static_cast<uint8_t>(0x41 + i))}});
+        }
+      }
+      return std::vector<uint8_t>{};
+    };
+  }
+  std::mutex mu;
+  std::vector<std::string> asked;
+  std::string granted;  // the only file that gets a key; "*": all do
+  bell::HTTPClient::handler =
+      [&](const std::string&, const std::string& url,
+          const bell::HTTPClient::Headers&,
+          const std::vector<uint8_t>&) -> bell::HTTPClient::StubReply {
+    if (url.find("/playplay/") != std::string::npos) {
+      std::scoped_lock lock(mu);
+      asked.push_back(url.substr(url.rfind('/') + 1));
+      if (granted == "*" || granted == asked.back()) {
+        return {200, validPlayPlayReply(), 24, {}};
+      }
+      return {429, "", 0, {}};
+    }
+    return {200, buildStorageResolveReply("https://cdn.test/audio"), 0, {}};
+  };
+  auto grant = [&](const std::string& file) {
+    std::scoped_lock lock(mu);
+    granted = file;
+  };
+  auto count = [&](const std::string& file) {
+    std::scoped_lock lock(mu);
+    return std::count(asked.begin(), asked.end(), file);
+  };
+  auto reach = [](const std::function<bool()>& done) {
+    for (int i = 0; i < 1000 && !done(); ++i) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    assert(done());
+  };
+  // Starts the list at the first song and waits until the player's song is
+  // there and held.
+  struct Player {
+    std::shared_ptr<cspot::Context> ctx;
+    std::shared_ptr<cspot::PlaybackState> playback;
+    std::unique_ptr<cspot::TrackQueue> queue;
+    std::shared_ptr<cspot::QueuedTrack> track;
+  };
+  auto hold = [&](int64_t baseMs, int64_t capMs = 64000,
+                  int64_t holdLimitMs = 600000, int first = 0,
+                  AudioFormat quality = AudioFormat_OGG_VORBIS_320) {
+    {
+      std::scoped_lock lock(mu);
+      asked.clear();
+      granted.clear();
+    }
+    Player p;
+    p.ctx = makeCtx(quality, kXmlPlatinum);
+    p.ctx->licenseCooldown->baseMs = baseMs;
+    p.ctx->licenseCooldown->capMs = capMs;
+    p.ctx->licenseCooldown->holdLimitMs = holdLimitMs;
+    p.playback = std::make_shared<cspot::PlaybackState>(p.ctx);
+    p.playback->remoteTracks = refs;
+    p.playback->innerFrame.state.has_playing_track_index = true;
+    p.playback->innerFrame.state.playing_track_index = first;
+    p.queue = std::make_unique<cspot::TrackQueue>(p.ctx, p.playback);
+    p.queue->updateTracks(0, true);
+    int offset = 0;
+    p.track = p.queue->consumeTrack(nullptr, offset);
+    reach([&] { return p.track->state == State::RATE_LIMITED; });
+    return p;
+  };
+  const auto pause = [](int ms) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+  };
+
+  // Next: the song left behind is never asked for again, the new one is,
+  // and not before the wait is over.
+  {
+    auto p = hold(300);
+    const auto heldAt = std::chrono::steady_clock::now();
+    grant("*");
+    assert(p.queue->skipTrack(cspot::TrackQueue::SkipDirection::NEXT));
+    int offset = 0;
+    auto next = p.queue->consumeTrack(nullptr, offset);
+    reach([&] { return next->state == State::READY; });
+    assert(std::chrono::steady_clock::now() - heldAt >
+           std::chrono::milliseconds(200));
+    assert(count(fileHex(0)) == 1 && count(fileHex(1)) == 1);
+    assert(p.track->state == State::RATE_LIMITED);
+    p.queue->stopTask();
+  }
+
+  // The queue is replaced: the same.
+  {
+    auto p = hold(300);
+    grant("*");
+    p.playback->remoteTracks = {refs[2]};
+    p.queue->updateTracks(0, true);
+    int offset = 0;
+    auto next = p.queue->consumeTrack(nullptr, offset);
+    reach([&] { return next->state == State::READY; });
+    assert(count(fileHex(0)) == 1 && count(fileHex(2)) == 1);
+    p.queue->stopTask();
+  }
+
+  // Stop or logout: at once, and nothing more goes out.
+  {
+    auto p = hold(300);
+    const auto before = std::chrono::steady_clock::now();
+    p.queue->stopTask();
+    assert(std::chrono::steady_clock::now() - before <
+           std::chrono::milliseconds(250));
+    pause(500);
+    assert(count(fileHex(0)) == 1);
+  }
+
+  // The player gave up waiting and stopped there: no more requests, until
+  // Play starts the same song again.
+  {
+    auto p = hold(150);
+    p.track->abandonned = true;
+    p.queue->halt(p.track);
+    pause(500);
+    assert(count(fileHex(0)) == 1);
+    grant("*");
+    assert(p.queue->resumeHalted());
+    int offset = 0;
+    auto again = p.queue->consumeTrack(nullptr, offset);
+    assert(again != p.track && again->ref.uri == uris[0]);
+    reach([&] { return again->state == State::READY; });
+    p.queue->stopTask();
+  }
+
+  // Loaded ahead behind a song that plays (or stays paused): held as well,
+  // and it stops asking after the limit, until the player gets to it.
+  {
+    auto p = hold(20, 20, 400);
+    grant(fileHex(0));
+    reach([&] { return p.track->state == State::READY; });
+    reach([&] { return count(fileHex(1)) >= 2; });
+    pause(700);
+    const auto rested = count(fileHex(1));
+    pause(400);
+    assert(count(fileHex(1)) == rested && count(fileHex(2)) == 0);
+    assert(p.track->state == State::READY);
+    grant("*");
+    int offset = 0;
+    auto next = p.queue->consumeTrack(p.track, offset);
+    assert(offset == 1);
+    // The player has it, but the song before is still heard.
+    pause(300);
+    assert(count(fileHex(1)) == rested);
+    next->wanted = true;
+    reach([&] { return next->state == State::READY; });
+    assert(count(fileHex(1)) == rested + 1);
+    p.queue->stopTask();
+  }
+
+  // Next onto such a resting song: it is asked for before the one after it,
+  // whose 429 would make it wait again. Nobody has consumed it yet.
+  {
+    auto p = hold(20, 20, 200);
+    grant(fileHex(0));
+    reach([&] { return p.track->state == State::READY; });
+    reach([&] { return count(fileHex(1)) >= 2; });
+    pause(500);
+    const auto rested = count(fileHex(1));
+    grant("");
+    assert(p.queue->skipTrack(cspot::TrackQueue::SkipDirection::NEXT));
+    reach([&] { return count(fileHex(1)) > rested; });
+    assert(count(fileHex(2)) == 0);
+    p.queue->stopTask();
+  }
+
+  // The player gave up on a held song behind the one at the head. Picked
+  // again, by Next or in turn, it is asked for again.
+  for (const bool next : {true, false}) {
+    auto p = hold(20, 20);
+    grant(fileHex(0));
+    reach([&] { return p.track->state == State::READY; });
+    int offset = 0;
+    auto held = p.queue->consumeTrack(p.track, offset);
+    reach([&] { return held->state == State::RATE_LIMITED; });
+    held->abandonned = true;
+    pause(250);
+    const auto before = count(fileHex(1));
+    pause(250);
+    assert(count(fileHex(1)) == before);
+    grant("*");
+    if (next) {
+      assert(p.queue->skipTrack(cspot::TrackQueue::SkipDirection::NEXT));
+      assert(!held->abandonned);
+    }
+    assert(p.queue->consumeTrack(next ? nullptr : p.track, offset) == held);
+    reach([&] { return held->state == State::READY; });
+    p.queue->stopTask();
+  }
+
+  // The wait is over and the song queues at the license gate behind an ad
+  // when it is skipped: its request must not go out any more.
+  {
+    auto p = hold(100);
+    std::atomic<bool> adAsks{false}, adGoes{false};
+    const auto answer = bell::HTTPClient::handler;
+    const auto ad = makeFileId(0xad);
+    bell::HTTPClient::handler = [&](const std::string& method,
+                                    const std::string& url,
+                                    const bell::HTTPClient::Headers& headers,
+                                    const std::vector<uint8_t>& body) {
+      if (url.ends_with(bytesToHexString(ad))) {
+        adAsks = true;
+        while (!adGoes) {
+          std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+      }
+      return answer(method, url, headers, body);
+    };
+    std::thread preroll([&] {
+      // Another session, so that its 429 is not what stops the song.
+      cspot::PlayPlayKeyFetcher(makeCtx(AudioFormat_OGG_VORBIS_320, kXmlPremium))
+          .fetchCipher(ad, "tok", "ct", nullptr, 0, true);
+    });
+    reach([&] { return adAsks.load(); });
+    reach([&] { return p.track->state == State::KEY_REQUIRED; });
+    pause(50);
+    assert(count(fileHex(0)) == 1);
+    assert(p.queue->skipTrack(cspot::TrackQueue::SkipDirection::NEXT));
+    adGoes = true;
+    preroll.join();
+    reach([&] { return count(fileHex(1)) >= 1; });
+    assert(count(fileHex(0)) == 1);
+    p.queue->stopTask();
+    bell::HTTPClient::handler = answer;
+  }
+
+  // Another device plays: no requests, and nothing is left for a player that
+  // comes back without a new list. Next and Previous find an empty queue.
+  {
+    auto p = hold(20, 20);
+    p.queue->abandonPreloaded();
+    pause(250);
+    const auto before = count(fileHex(0));
+    int offset = 0;
+    assert(!p.queue->consumeTrack(nullptr, offset));
+    pause(300);
+    assert(count(fileHex(0)) == before);
+    p.queue->abandonPreloaded();
+    assert(p.queue->skipTrack(cspot::TrackQueue::SkipDirection::NEXT));
+    p.queue->abandonPreloaded();
+    assert(p.queue->skipTrack(cspot::TrackQueue::SkipDirection::PREV));
+    pause(300);
+    assert(count(fileHex(0)) == before && count(fileHex(1)) == 0);
+    grant("*");
+    p.playback->innerFrame.state.playing_track_index = 0;
+    p.queue->updateTracks(0, true);
+    auto track = p.queue->consumeTrack(nullptr, offset);
+    assert(track != p.track && track->ref.uri == uris[0]);
+    reach([&] { return track->state == State::READY; });
+    p.queue->stopTask();
+  }
+
+  // The synced clock is set back right after the position was noted.
+  {
+    cspot::PlaybackState playback(makeCtx(AudioFormat_OGG_VORBIS_320, kXmlPremium));
+    playback.setPlaybackState(cspot::PlaybackState::State::Playing);
+    playback.updatePositionMs(1500);
+    gClockMs -= 2000;
+    assert(playback.positionNow() == 1500 && playback.sinceMeasuredMs() == 0);
+    gClockMs += 5000;
+    assert(playback.positionNow() == 4500);
+  }
+
+  // Play after the limit starts where the song was to start, or where the
+  // user has moved it since.
+  for (const bool seek : {false, true}) {
+    auto p = hold(100);
+    p.track->abandonned = true;
+    p.queue->halt(p.track, 61000);
+    if (seek) {
+      p.queue->seekHalted(42000);
+    }
+    uint32_t position = 0;
+    assert(p.queue->resumeHalted(&position));
+    int offset = 0;
+    assert(position == (seek ? 42000 : 61000));
+    assert(p.queue->consumeTrack(nullptr, offset)->requestedPosition == position);
+    p.queue->stopTask();
+  }
+
+  // The silence does not count as playing: Previous goes back a song. Without
+  // the hold it starts the same one again.
+  for (const bool held : {true, false}) {
+    auto p = hold(60000, 64000, 600000, 1);
+    p.playback->setPlaybackState(cspot::PlaybackState::State::Playing);
+    p.playback->updatePositionMs(0);
+    p.playback->setHeld(held);
+    gClockMs += 10000;
+    p.playback->setHeld(false);
+    assert(p.playback->positionNow() == (held ? 0 : 10000));
+    assert(p.queue->skipTrack(cspot::TrackQueue::SkipDirection::PREV));
+    int offset = 0;
+    assert(p.queue->consumeTrack(nullptr, offset)->ref.uri ==
+           uris[held ? 0 : 1]);
+    p.queue->stopTask();
+  }
+
+  // The cooldown ends without a valid token: the song stays parked, and its
+  // lossless phase with it.
+  {
+    auto p = hold(300);
+    gAccessKeyDelay = 1 << 30;
+    pause(800);
+    assert(p.track->state == State::RATE_LIMITED && count(fileHex(0)) == 1);
+    grant("*");
+    gAccessKeyDelay = 0;
+    reach([&] { return p.track->state == State::READY; });
+    p.queue->stopTask();
+  }
+
+  // Held as FLAC when the user picks Ogg: the FLAC file is not asked for any
+  // more, and the wait still is.
+  {
+    const auto answer = bell::HTTPClient::handler;
+    const auto flac = makeFileId(0x16);
+    bell::HTTPClient::handler = [&](const std::string& method,
+                                    const std::string& url,
+                                    const bell::HTTPClient::Headers& headers,
+                                    const std::vector<uint8_t>& body)
+        -> bell::HTTPClient::StubReply {
+      if (url.find("/extended-metadata/") != std::string::npos) {
+        return {200, buildOffersReply(uris[0], {{AudioFormat_FLAC_FLAC, flac}}),
+                0, {}};
+      }
+      return answer(method, url, headers, body);
+    };
+    auto p = hold(500, 64000, 600000, 0, AudioFormat_FLAC_FLAC);
+    assert(count(bytesToHexString(flac)) == 1);
+    p.ctx->setAudioFormat(AudioFormat_OGG_VORBIS_320);
+    pause(200);
+    assert(count(fileHex(0)) == 0);
+    grant("*");
+    reach([&] { return p.track->state == State::READY; });
+    assert(p.track->getFileFormat() == AudioFormat_OGG_VORBIS_320);
+    assert(count(fileHex(0)) == 1 && count(bytesToHexString(flac)) == 1);
+    p.queue->stopTask();
+
+    // FLAC was refused and the song is held as Ogg. The user picks Ogg and then
+    // FLAC again: the same setting as before, but FLAC gets another try.
+    for (const bool refusedAgain : {false, true}) {
+      bool refuse = true;
+      bell::HTTPClient::handler = [&](const std::string& method,
+                                      const std::string& url,
+                                      const bell::HTTPClient::Headers& headers,
+                                      const std::vector<uint8_t>& body)
+          -> bell::HTTPClient::StubReply {
+        if (url.find("/extended-metadata/") != std::string::npos) {
+          return {200, buildOffersReply(uris[0], {{AudioFormat_FLAC_FLAC, flac}}),
+                  0, {}};
+        }
+        std::unique_lock lock(mu);
+        if (refuse && url.ends_with(bytesToHexString(flac))) {
+          asked.push_back(bytesToHexString(flac));
+          return {403, "refused", 7, {}};
+        }
+        lock.unlock();
+        return answer(method, url, headers, body);
+      };
+      auto p = hold(500, 64000, 600000, 0, AudioFormat_FLAC_FLAC);
+      assert(p.track->getFileFormat() == AudioFormat_OGG_VORBIS_320);
+      assert(count(bytesToHexString(flac)) == 1 && count(fileHex(0)) == 1);
+      assert(p.ctx->exhaustedFlacTracks == 1);
+      p.ctx->setAudioFormat(AudioFormat_OGG_VORBIS_320);
+      p.ctx->setAudioFormat(AudioFormat_FLAC_FLAC);
+      assert(p.ctx->exhaustedFlacTracks == 0);
+      {
+        std::scoped_lock lock(mu);
+        refuse = refusedAgain;
+        granted = "*";
+      }
+      reach([&] { return p.track->state == State::READY; });
+      assert(count(bytesToHexString(flac)) == 2);
+      assert(p.track->getFileFormat() == (refusedAgain
+                                              ? AudioFormat_OGG_VORBIS_320
+                                              : AudioFormat_FLAC_FLAC));
+      // Refused once more, it counts once more.
+      assert(p.ctx->exhaustedFlacTracks == (refusedAgain ? 1 : 0));
+      p.queue->stopTask();
+    }
+    bell::HTTPClient::handler = answer;
+  }
+}
+
 }  // namespace
 
 int main() {
   bell::setDefaultLogger();
   testSelectionMatrix();
   testPreloadFallback();
+  testHoldCancellation();
   std::puts("lossless: ok");
   return 0;
 }

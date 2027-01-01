@@ -7,6 +7,8 @@
 // Core -> app
 //   {"build": "..."}            first message; another build's core is asked to quit
 //   {"state": {...}, "position": ms}   whenever anything but the position changed
+//                               (state.now is now_json.hpp; "silent": the position
+//                               stands still, "held": because Spotify limits the requests)
 //   {"position": ms}            about once a second while playing
 //   {"failure": {"reason", "name", "repeated"}}   a track was given up (TrackFailure.h)
 //   {"credentials": "..."}      the refreshed login, for the app to save

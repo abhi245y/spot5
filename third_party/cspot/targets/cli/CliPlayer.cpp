@@ -84,6 +84,7 @@ CliPlayer::CliPlayer(std::unique_ptr<AudioSink> sink,
             break;
           }
           case cspot::SpircHandler::EventType::DEPLETED:
+            this->endedPlayback = std::get<int>(event->data);
             this->playlistEnd = true;
             break;
           case cspot::SpircHandler::EventType::VOLUME: {
@@ -125,7 +126,7 @@ void CliPlayer::runTask() {
 
       if (!chunk || chunk->pcmSize == 0) {
         if (this->playlistEnd) {
-            this->handler->notifyAudioEnded();
+            this->handler->notifyAudioEnded(this->endedPlayback);
             this->playlistEnd = false;
         }
         BELL_SLEEP_MS(10);

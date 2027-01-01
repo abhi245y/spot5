@@ -20,6 +20,7 @@
 - Hold the touchpad for just 2 seconds to quit Spot5.
 - New installs have Background play and Lyrics on by default.
 - Spot5 no longer shows a message when the connection drops briefly.
+- When Spotify limits requests, Spot5 waits and goes on with the same song instead of skipping it.
 - Spot5 keeps your login and settings when an app store replaces the Spot5 folder.
 
 ## Fixed

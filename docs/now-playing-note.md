@@ -22,7 +22,8 @@ name, no Spotify id and no picture address in it.
 1. Look at both files and use the one with the newer `updated`.
 2. Drop a note that is older than 45 seconds or from the future: Spot5 was closed, crashed or
    the console slept. While Spot5 runs it repeats the note every 15 seconds.
-3. While `paused` is false the position is `position_ms` plus the time since `updated`, at most
+3. `paused` is also true while there is no sound yet, for example because the song still loads.
+   While `paused` is false the position is `position_ms` plus the time since `updated`, at most
    `duration_ms`.
 4. Ignore a `version` other than 1, and fields you do not know.
 5. Ask before sending the song to anybody else. This switch covers this console only.
