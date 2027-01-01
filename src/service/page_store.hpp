@@ -70,7 +70,6 @@ class PageStore
     bool write(const std::string &path, const std::string &text);
     void load_rows();
     void write_rows();
-    void trim(); // the size limit
     void trim_rows();
 
     std::string dir_;
@@ -80,7 +79,6 @@ class PageStore
     bool rows_changed_ = false; // written within 30 s
     bool rows_read_ = false;    // only when they were used: written at the end
     bool told_ = false;         // a failed write is logged once
-    int writes_ = 0;            // since the last trim()
 };
 
 // What the store keeps, to and from JSON. decode(): false when something is missing or of the

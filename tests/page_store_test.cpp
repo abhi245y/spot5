@@ -1,11 +1,10 @@
 // spot5 - The page store: what is fresh, old or not there, and what never gets written.
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Writes under build/tests/pages (about 70 MB for a moment: not for /tmp).
+// Writes under build/tests/pages.
 #undef NDEBUG
 #include "service/page_store.hpp"
 
 #include <cassert>
-#include <chrono>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -50,11 +49,6 @@ static fs::path file_with(const std::string &part)
             return path;
     assert(!"no such file");
     return {};
-}
-
-static void age(const fs::path &path, int seconds)
-{
-    fs::last_write_time(path, fs::file_time_type::clock::now() - std::chrono::seconds(seconds));
 }
 
 static void no_secrets(const json &value, bool envelope)
@@ -202,41 +196,25 @@ int main()
         assert(files().empty());
     }
 
-    { // at most 2000 page files: the longest unused go
-        {
-            PageStore store(kRoot, "alice", clock_now);
-            store.put(Kind::tracks, "spotify:playlist:old", body);
-            store.put(Kind::tracks, "spotify:playlist:used", body);
-        }
-        age(file_with("playlist:old"), 1000);
-        age(file_with("playlist:used"), 900);
-        {
-            PageStore store(kRoot, "alice", clock_now);
-            assert(store.get(Kind::tracks, "spotify:playlist:used")); // reading touches it
-            for (int i = 0; i < 1999; ++i)
-                store.put(Kind::tracks, "spotify:playlist:" + std::to_string(i), body);
-        }
-        for (const fs::path &path : files())
-            if (slurp(path).find("playlist:used") == std::string::npos && slurp(path).find("playlist:old") == std::string::npos)
-                age(path, 500);
+    { // a fixed set of files, and clear() finds them without listing the folder
         PageStore store(kRoot, "alice", clock_now);
-        assert(files().size() == 2000);
-        assert(!store.get(Kind::tracks, "spotify:playlist:old") && store.get(Kind::tracks, "spotify:playlist:used"));
+        for (int i = 0; i < 5000; ++i)
+            store.put(Kind::tracks, "spotify:playlist:" + std::to_string(i), body);
+        assert(files().size() <= 1024);
+        assert(store.get(Kind::tracks, "spotify:playlist:4999"));
+        int kept = 0; // one that lost its file is not there, never another's songs
+        for (int i = 0; i < 5000; ++i)
+            kept += store.get(Kind::tracks, "spotify:playlist:" + std::to_string(i)).has_value();
+        assert(kept == static_cast<int>(files().size()));
         store.clear();
+        assert(files().empty());
     }
 
-    { // at most 64 MB
-        const json big = {{"text", std::string(23 << 20, 'x')}};
-        {
-            PageStore store(kRoot, "alice", clock_now);
-            store.put(Kind::tracks, "spotify:playlist:first", big);
-            age(files().at(0), 100);
-            store.put(Kind::tracks, "spotify:playlist:second", big);
-            store.put(Kind::tracks, "spotify:playlist:third", big);
-        }
+    { // a page too large is not kept, and its older copy goes
         PageStore store(kRoot, "alice", clock_now);
-        assert(files().size() == 2 && !store.get(Kind::tracks, "spotify:playlist:first"));
-        store.clear();
+        store.put(Kind::tracks, list, body);
+        store.put(Kind::tracks, list, {{"text", std::string(128 << 10, 'x')}});
+        assert(!store.get(Kind::tracks, list) && files().empty());
     }
 
     { // a list forgotten without an open store: only that one, of that user

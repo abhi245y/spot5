@@ -9,7 +9,6 @@
 #include <sstream>
 #include <utility>
 
-#include <dirent.h>
 #include <sys/stat.h>
 
 #include "service/reply_json.hpp"
@@ -41,32 +40,40 @@ constexpr Rule kRules[] = {
 };
 
 constexpr std::size_t kMaxRows = 20000;
-constexpr std::size_t kMaxFiles = 2000;
-constexpr std::uint64_t kMaxBytes = 64 << 20;
+// An app on the PS5 cannot list a folder, so the files have fixed numbers: clear() knows them all,
+// and there are never more. Two pages with one number: the newer one stays.
+constexpr int kFiles = 1024;
+constexpr std::size_t kMaxPage = 128 << 10; // about 3300 songs; a larger page is not kept
 constexpr off_t kMaxFile = 24 << 20; // rows.json with kMaxRows is about 10 MB
-constexpr int kTrimEvery = 50; // writes
 constexpr std::int64_t kRowsEveryMs = 30 * 1000;
 constexpr const char *kRowsFile = "rows.json";
+constexpr const char *kHalfFile = "half.tmp"; // being written
 
 const Rule &rule_of(PageStore::Kind kind)
 {
     return kRules[static_cast<int>(kind)];
 }
 
-// FNV-1a, 64 bit: names files and the user's folder.
-std::string hash_name(const std::string &text)
+// FNV-1a, 64 bit.
+std::uint64_t hash_of(const std::string &text)
 {
     std::uint64_t hash = 14695981039346656037ull;
     for (char c : text)
         hash = (hash ^ static_cast<std::uint8_t>(c)) * 1099511628211ull;
+    return hash;
+}
+
+// The user's folder.
+std::string hash_name(const std::string &text)
+{
     char name[24];
-    std::snprintf(name, sizeof(name), "%016llx", static_cast<unsigned long long>(hash));
+    std::snprintf(name, sizeof(name), "%016llx", static_cast<unsigned long long>(hash_of(text)));
     return name;
 }
 
 std::string file_name(PageStore::Kind kind, const std::string &key)
 {
-    return hash_name(std::string(rule_of(kind).name) + " " + key) + ".json";
+    return std::to_string(hash_of(std::string(rule_of(kind).name) + " " + key) % kFiles) + ".json";
 }
 
 // Nothing when it is larger than this app ever writes.
@@ -86,35 +93,12 @@ std::string dump(const json &value)
     return value.dump(-1, ' ', false, json::error_handler_t::replace);
 }
 
-std::vector<std::string> names_in(const std::string &dir)
-{
-    std::vector<std::string> names;
-    if (DIR *folder = opendir(dir.c_str()))
-    {
-        while (const dirent *entry = readdir(folder))
-            if (entry->d_name[0] != '.')
-                names.push_back(entry->d_name);
-        closedir(folder);
-    }
-    return names;
-}
-
 void empty_folder(const std::string &dir)
 {
-    for (const std::string &name : names_in(dir))
-        std::remove((dir + "/" + name).c_str());
-}
-
-// Reading counts as use: writing the first byte back moves the file's time.
-void touch(const std::string &path)
-{
-    if (std::FILE *file = std::fopen(path.c_str(), "r+b"))
-    {
-        const int first = std::fgetc(file);
-        if (first != EOF && std::fseek(file, 0, SEEK_SET) == 0)
-            std::fputc(first, file);
-        std::fclose(file);
-    }
+    for (int i = 0; i < kFiles; ++i)
+        std::remove((dir + "/" + std::to_string(i) + ".json").c_str());
+    std::remove((dir + "/" + kRowsFile).c_str());
+    std::remove((dir + "/" + kHalfFile).c_str());
 }
 
 } // namespace
@@ -126,7 +110,6 @@ PageStore::PageStore(const std::string &root, const std::string &username, Clock
         mkdir(dir_.substr(0, slash).c_str(), 0777); // 0777 so FTP can clear it
     mkdir(dir_.c_str(), 0777);
     load_rows();
-    trim();
 }
 
 PageStore::~PageStore()
@@ -148,7 +131,6 @@ std::optional<PageStore::Found> PageStore::get(Kind kind, const std::string &key
         Found found;
         std::int64_t fetched = 0;
         Row *row = nullptr;
-        std::string file;
         if (kind == Kind::row)
         {
             const auto at = rows_.find(key);
@@ -160,8 +142,7 @@ std::optional<PageStore::Found> PageStore::get(Kind kind, const std::string &key
         }
         else
         {
-            file = file_of(kind, key);
-            const json doc = parse_reply(read(file));
+            const json doc = parse_reply(read(file_of(kind, key)));
             if (!doc.is_object() || doc.at("v") != 1 || doc.at("kind") != rule.name || doc.at("key") != key ||
                 !doc.at("fetched").is_number_integer())
                 return std::nullopt;
@@ -181,8 +162,6 @@ std::optional<PageStore::Found> PageStore::get(Kind kind, const std::string &key
             row->used = now;
             rows_read_ = true;
         }
-        else
-            touch(file);
         return found;
     }
     catch (const std::exception &)
@@ -205,8 +184,11 @@ void PageStore::put(Kind kind, const std::string &key, const json &body)
             return;
         }
         const json doc = {{"v", 1}, {"kind", rule_of(kind).name}, {"key", key}, {"fetched", now}, {"body", body}};
-        if (write(file_of(kind, key), dump(doc)) && ++writes_ >= kTrimEvery)
-            trim();
+        const std::string text = dump(doc);
+        if (text.size() <= kMaxPage)
+            write(file_of(kind, key), text);
+        else
+            drop(kind, key); // the older copy is out of date
     }
     catch (const std::exception &)
     {
@@ -241,7 +223,7 @@ void PageStore::forget_list(const std::string &root, const std::string &username
 // To a temporary file first, so a cut leaves the old one.
 bool PageStore::write(const std::string &path, const std::string &text)
 {
-    const std::string temporary = path + ".tmp";
+    const std::string temporary = dir_ + "/" + kHalfFile;
     std::ofstream file(temporary, std::ios::binary | std::ios::trunc);
     file << text;
     file.close(); // a full disk may only show here
@@ -301,42 +283,6 @@ void PageStore::trim_rows()
     std::nth_element(used.begin(), end, used.end());
     for (auto at = used.begin(); at != end; ++at)
         rows_.erase(at->second);
-}
-
-// Page files over the limit go, the longest unused first. Half-written ones too.
-void PageStore::trim()
-{
-    writes_ = 0;
-    struct File
-    {
-        std::int64_t used;
-        std::uint64_t size;
-        std::string path;
-    };
-    std::vector<File> files;
-    std::uint64_t total = 0;
-    for (const std::string &name : names_in(dir_))
-    {
-        const std::string path = dir_ + "/" + name;
-        struct stat info{};
-        if (name.ends_with(".tmp"))
-            std::remove(path.c_str());
-        else if (name != kRowsFile && stat(path.c_str(), &info) == 0)
-        {
-            files.push_back({info.st_mtime, static_cast<std::uint64_t>(info.st_size), path});
-            total += static_cast<std::uint64_t>(info.st_size);
-        }
-    }
-    std::sort(files.begin(), files.end(), [](const File &a, const File &b) { return a.used < b.used; });
-    std::size_t left = files.size();
-    for (const File &file : files)
-    {
-        if (left <= kMaxFiles && total <= kMaxBytes)
-            break;
-        std::remove(file.path.c_str());
-        --left;
-        total -= file.size;
-    }
 }
 
 namespace pages

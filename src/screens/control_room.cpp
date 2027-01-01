@@ -231,8 +231,8 @@ constexpr Row kAboutRows[] = {
      "issue.",
      Kind::action, Field::collect_logs},
     {"Clear cache",
-     "Deletes saved album covers and saved copies of Home and Your Library. Spot5 downloads them again as you "
-     "browse. Your login and settings stay.",
+     "Deletes saved album covers and saved copies of Home, Your Library and pages you opened. Spot5 downloads "
+     "them again as you browse. Your login and settings stay.",
      Kind::action, Field::clear_cache},
     {"Reset all settings", "Returns every setting to its original value. You stay signed in.", Kind::action,
      Field::reset},
@@ -1794,7 +1794,7 @@ class ControlRoom final : public Screen
             return {"Do you want to log out?", "You'll need to sign in again on this PS5. Spotify on your phone stays signed in.", "Log out", true};
         case Ask::clear:
             return {"Clear cache?",
-                    "Spot5 will download covers, Home and Your Library again as you browse. Your login and settings stay.", "Clear", true};
+                    "Spot5 will download covers and pages again as you browse. Your login and settings stay.", "Clear", true};
         case Ask::reset:
             return {"Reset all settings?", "Every setting will go back to its original value. You'll stay signed in.", "Reset", true};
         case Ask::download:
