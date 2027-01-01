@@ -373,9 +373,9 @@ const rowsOf = (from, n) => Array.from({ length: n }, (_, i) => "row" + (from + 
   assert.ok(card().text.includes(waits));
   show({ ...playing, track: "", title: "", still: true, failure: waits });
   assert.ok(card().text.includes(waits));
-  const before = w.commands.length;
+  const unsent = w.commands.length;
   press("note"); // it goes on by itself
-  assert.equal(w.commands.length, before);
+  assert.equal(w.commands.length, unsent);
   show(playing);
   settle();
 
