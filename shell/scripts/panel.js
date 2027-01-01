@@ -685,6 +685,7 @@
       if (motion()) {
         coverIn.setValue(0);
         RN.Animated.timing(coverIn, { toValue: 1, duration: 260, useNativeDriver: true }).start();
+        setTimeout(function () { if (art.now === now) art.before = ""; emit(); }, 300); // else it shines through while a drop-down dims the menu
       }
     }
     var top = h(RN.Image, { key: "now-" + now, source: { uri: now || ASSETS + "no-cover.png" }, style: style });
@@ -693,7 +694,7 @@
 
   function stageSig() {
     var said = noteNow();
-    return JSON.stringify([model.title, model.artist, model.album, coverOf(), model.small, model.paused, model.volume, model.shuffle, model.repeat,
+    return JSON.stringify([model.title, model.artist, model.album, coverOf(), art.before, model.small, model.paused, model.volume, model.shuffle, model.repeat,
       model.playing, look, focused, page.name, page.state, intoList(), railIds().length, said && said.text]);
   }
   function Stage() {
