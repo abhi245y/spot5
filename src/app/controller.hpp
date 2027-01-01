@@ -26,6 +26,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -73,6 +74,7 @@ struct Status
     std::shared_ptr<const screens::Queue> queue;
     std::shared_ptr<const screens::Lyrics> lyrics;
     std::shared_ptr<const screens::Canvas> canvas;
+    std::shared_ptr<const screens::SongSaves> saves;
     std::shared_ptr<const screens::Library> library; // kept across reconnects
     bool library_loading = false;
     bool library_failed = false; // the last try brought nothing
@@ -132,6 +134,8 @@ class Controller
     void publish_now_playing();
     void step_browser();
     void handle_request(const screens::Request &request);
+    void edit_saves(const std::string &uri, const std::function<void(screens::SongSaves &)> &change, bool begin = false);
+    static std::string set_saved(screens::SongSaves &saves, const std::string &place, bool on, const std::string &name);
     void publish_page();
     void load_page();                              // asks for page_'s tracks
     void load_artist(const screens::Card &card);
@@ -184,6 +188,7 @@ class Controller
     // URIs already asked for (so a row on screen is asked once).
     std::map<std::string, screens::TrackRow> details_;
     std::set<std::string> described_;
+    std::set<std::string> saving_; // song + place, on the way to Spotify
     screens::PlaylistPage page_;
     std::vector<std::string> page_uris_;
     // Pages replaced by an open, newest last; Back puts them back. One per

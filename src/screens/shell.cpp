@@ -343,7 +343,7 @@ void Shell::update(const Model &model, const InputFrame &input, float dt, ui::Fe
     }
     else
     {
-        song_menu_.update(song_menu_.is_open() ? input : InputFrame{}, dt, feedback);
+        song_menu_.update(model, song_menu_.is_open() ? input : InputFrame{}, dt, feedback);
         context_.song_menu_open = song_menu_.is_open();
         screen(current_).update(model, picking ? InputFrame{} : input, dt, feedback, commands);
         if (context_.song_pick)

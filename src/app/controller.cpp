@@ -792,6 +792,22 @@ void Controller::step_browser()
         if (status_.lyrics && status_.lyrics->uri == lyrics->uri) // else the song has changed
             status_.lyrics = std::move(lyrics);
     }
+    if (auto places = browser.take_places())
+        edit_saves(places->uri, [&](screens::SongSaves &saves) {
+            saves.places = places->list;
+            saves.error = places->error;
+        });
+    for (const service::Saved &saved : browser.take_saved())
+    {
+        const bool asked = saving_.erase(saved.uri + saved.place) != 0; // else it only says how it is
+        const bool on = saved.on == saved.error.empty(); // refused: it is as it was
+        std::string name = saved.place == screens::kLikedSongs ? "Liked Songs" : "the playlist";
+        edit_saves(saved.uri, [&](screens::SongSaves &saves) { name = set_saved(saves, saved.place, on, name); });
+        if (!saved.error.empty())
+            set_notice(saved.error);
+        else if (asked)
+            set_notice((on ? "Added to " : "Removed from ") + name);
+    }
     if (auto canvas = browser.take_canvas())
     {
         std::scoped_lock guard(lock_);
@@ -935,6 +951,33 @@ void Controller::step_browser()
     }
 }
 
+// Changes what is known about `uri`, if that is the song asked about last (`begin`: it is from now on).
+void Controller::edit_saves(const std::string &uri, const std::function<void(screens::SongSaves &)> &change, bool begin)
+{
+    std::scoped_lock guard(lock_);
+    const bool same = status_.saves && status_.saves->uri == uri;
+    if (!same && !begin)
+        return;
+    auto saves = same ? std::make_shared<screens::SongSaves>(*status_.saves) : std::make_shared<screens::SongSaves>();
+    saves->uri = uri;
+    change(*saves);
+    status_.saves = std::move(saves);
+}
+
+// The song is in `place` or not. Returns the place's name, or `name` when it is not in the list.
+std::string Controller::set_saved(screens::SongSaves &saves, const std::string &place, bool on, const std::string &name)
+{
+    if (place == screens::kLikedSongs)
+        saves.liked = on;
+    for (screens::SavePlace &entry : saves.places)
+        if (entry.uri == place)
+        {
+            entry.holds = on;
+            return entry.name;
+        }
+    return name;
+}
+
 void Controller::handle_request(const screens::Request &request)
 {
     using Kind = screens::Request::Kind;
@@ -1076,6 +1119,25 @@ void Controller::handle_request(const screens::Request &request)
     case Kind::canvas:
         if (settings_.canvas && !request.uris.empty())
             browser.canvas(request.uris.front());
+        break;
+    case Kind::liked:
+    case Kind::places:
+        if (request.uris.empty())
+            break;
+        edit_saves(request.uris.front(), [&](screens::SongSaves &saves) {
+            if (request.kind == Kind::places)
+                saves.places.clear(), saves.error.clear();
+        }, true);
+        if (request.kind == Kind::liked)
+            browser.liked(request.uris.front());
+        else
+            browser.places(request.uris.front());
+        break;
+    case Kind::save: // shown at once; taken back if Spotify refuses
+        if (request.uris.empty() || !saving_.insert(request.uris.front() + request.card.uri).second)
+            break;
+        edit_saves(request.uris.front(), [&](screens::SongSaves &saves) { set_saved(saves, request.card.uri, request.index != 0, {}); });
+        browser.save(request.uris.front(), request.card.uri, request.index != 0);
         break;
     case Kind::search:
         search_query_ = request.query;
