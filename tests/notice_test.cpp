@@ -13,11 +13,11 @@ using Reason = cspot::TrackFailure::Reason;
 void failures()
 {
     const cspot::TrackFailure memory{Reason::NO_MEMORY, "", false}, last{Reason::DOWNLOAD, "Gunjo", false},
-        third{Reason::DOWNLOAD, "Gunjo", true};
+        third{Reason::DOWNLOAD, "Gunjo", true}, login{Reason::LOGIN_REFUSED, "Gunjo", false};
     // The app's message stays for as long as playback is stopped by it.
-    assert(service::stays(memory) && service::stays(third) && !service::stays(last));
+    assert(service::stays(memory) && service::stays(third) && service::stays(login) && !service::stays(last));
 
-    for (const auto &failure : {memory, last, third})
+    for (const auto &failure : {memory, last, third, login})
     {
         // Playback stopped while the app is closed: the card says it, and the app when it is back.
         service::FailureNews news;

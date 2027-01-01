@@ -46,6 +46,7 @@ inline std::function<std::vector<uint8_t>(const std::string&)> gMercuryMeta;
 // what MercurySession does with a frame another device sent
 inline cspot::MercurySession::ResponseCallback gSubscription;
 inline std::atomic<int> gAccessKeyDelay{0};
+inline std::atomic<bool> gLoginRefused{false};
 inline std::atomic<unsigned long long> gClockMs{1700000000000ULL};
 inline std::function<void()> gOnClock;  // set it before anything runs
 inline std::atomic<bool> gResourcesReady{true};
@@ -94,6 +95,7 @@ std::string AccessKeyFetcher::getAccessKey() {
   }
   return "test-access-token";
 }
+bool AccessKeyFetcher::loginRefused() const { return gLoginRefused; }
 std::string AccessKeyFetcher::getClientToken() { return "test-client-token"; }
 
 EventPublisher::EventPublisher(std::shared_ptr<Context> ctx) : ctx(ctx) {}

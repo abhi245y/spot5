@@ -183,6 +183,10 @@ bool AccessKeyFetcher::isExpired() {
   return isExpiredLocked(context);
 }
 
+bool AccessKeyFetcher::loginRefused() const {
+  return refused;
+}
+
 std::string AccessKeyFetcher::getAccessKey() {
   auto context = ctx.lock();
   if (!context) {
@@ -429,11 +433,15 @@ void AccessKeyFetcher::updateAccessKeyLocked(
           context->timeProvider->getSyncedTimestamp() + expiresIn * 1000LL / 2;
       validUntil = expiresAt + expiresIn * 1000LL / 2;
       CSPOT_LOG(info, "Access token sucessfully fetched");
+      refused = false;
       success = true;
     } else if (response.which_response == Login5Response_error_tag) {
       auto error = response.response.error;
       CSPOT_LOG(error, "login5 error %d (%d/%d)", (int)error, attempt,
                 MAX_TRIES);
+      // While the last token still works, nothing is lost yet.
+      refused = error == Login5Error_LOGIN5_INVALID_CREDENTIALS &&
+                context->timeProvider->getSyncedTimestamp() > validUntil;
       if (error != Login5Error_LOGIN5_TIMEOUT &&
           error != Login5Error_LOGIN5_TOO_MANY_ATTEMPTS &&
           error != Login5Error_LOGIN5_TRY_AGAIN_LATER) {
