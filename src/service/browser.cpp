@@ -1252,7 +1252,7 @@ void Browser::send_save(const Job &job)
     if (reply.status != 200 || !library::parse_save(reply.body))
         saved.error = reply.status == 401 ? outdated("save songs") : kNotSaved;
     else // that list has changed. Without opening the store: the core has none
-        PageStore::forget_list(app::paths::kPages, ctx_->config.username, job.place);
+        PageStore::forget_list(keeps_ ? app::paths::kPages : app::paths::kPagesFromCore, ctx_->config.username, job.place);
     hui::sys::log("[HOME] save %s: HTTP %d%s", job.on ? "on" : "off", reply.status, saved.error.empty() ? "" : ", refused");
     std::scoped_lock guard(lock_);
     saved_.push_back(std::move(saved));

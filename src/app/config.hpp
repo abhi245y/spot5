@@ -31,8 +31,11 @@ const std::string kWebPlayerIds = std::string(kDataDir) + "/web-player-ids.json"
 // Downloaded covers, by URL hash. ponytail: never pruned (directory listing
 // does not work under /app0); a few MB a month. Prune with an index if it grows.
 const std::string kCovers = std::string(kDataDir) + "/covers";
-// Pages fetched before, a folder for each user (service/page_store).
-constexpr const char *kPages = "/data/spot5/cache/pages";
+// Pages fetched before, a folder for each user (service/page_store). In the app's private storage:
+// it may not write to /data/spot5, and folders under /app0 cannot be listed.
+constexpr const char *kPages = "/download0/spt/pages";
+// The same folder for the core, while the app is open.
+constexpr const char *kPagesFromCore = "/mnt/sandbox/PPSA99061_000/download0/spt/pages";
 constexpr const char *kCopies = "/download0/spt/kept";
 // Shipped with the app (read-only).
 constexpr const char *kCertBundle = "/app0/assets/x509_bundle.bin";
