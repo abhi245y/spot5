@@ -100,7 +100,8 @@
   // position is where the track was at the time `at`; it is counted on from there.
   // null: the core does not say it, and the part that would show it is left out.
   var OFF = { running: false, signedIn: false, track: "", title: "", artist: "", album: "", cover: "", duration: 0, position: 0, at: 0, paused: false, volume: 0,
-    shuffle: null, repeat: null, quality: null, maxQuality: null, playing: null, sleep: null, sleepLeft: 0, queue: null };
+    shuffle: null, repeat: null, quality: null, maxQuality: null, playing: null, sleep: null, sleepLeft: 0, queue: null,
+    menu: "", list: null, image: "", small: "" };
   var model = OFF;
   var line = "", lineAt = 0, queueLine = ""; // the last lines taken, and when the state first came
   var unmuted = 0; // the level to go back to
@@ -178,13 +179,16 @@
       paused: d.paused === true, volume: Math.round(num(d.volume, 10)),
       shuffle: flag(d.shuffle), repeat: flag(d.repeat), quality: whole(d.quality, 0, 3), maxQuality: whole(d.max_quality, 0, 3),
       playing: whole(d.playing, 0, 3), sleep: whole(d.sleep, -1, 60), sleepLeft: num(d.sleep_left, 3600),
-      queue: queueOf(more)
+      queue: queueOf(more),
+      menu: /^[0-9a-f]{32}$/.test(d.menu) ? d.menu : "", list: whole(d.list, 0, 4294967295), image: str(d.image), small: /^https:\/\//.test(d.small) ? d.small : ""
     };
     if (next.track !== model.track) dropSeek();
+    if (next.list !== model.list && lists.next) lists.next.stale = true;
     model = next;
   };
   function pull() {
     try { console.log("[spot5] pull"); } catch (e) {}
+    try { refresh(); } catch (e) { log("refresh: " + e); }
     emit();
   }
 
@@ -229,21 +233,7 @@
   }
   function turn(way) { setVolume(Math.max(0, Math.min(10, model.volume + way))); }
   var QUALITIES = ["96 kbps", "160 kbps", "320 kbps", "Lossless"]; // as Control Room's
-  function turnQuality(way) {
-    var q = Math.max(0, Math.min(model.maxQuality, model.quality + way));
-    if (q === model.quality) return;
-    change({ quality: q });
-    send("quality " + q);
-    emit();
-  }
   var SLEEP = [0, 15, 30, 45, 60, -1]; // minutes; -1: the end of the song
-  function turnSleep(way) {
-    var v = SLEEP[Math.max(0, Math.min(SLEEP.length - 1, SLEEP.indexOf(model.sleep) + way))];
-    if (v === model.sleep) return;
-    change({ sleep: v, sleepLeft: v > 0 ? v * 60 : 0 });
-    send("sleep " + v);
-    emit();
-  }
   function jump(songs, i) { // as the row was drawn: the queue can be another one by now
     var id = songs[i].id; // the same song can be there twice
     var before = songs.slice(0, i).filter(function (s) { return s.id === id; }).length;
@@ -253,7 +243,9 @@
     emit();
   }
   function press(id) {
-    if (id === "play") {
+    if (id === "like") like();
+    else if (id === "add" || id === "radio" || id === "settings") toggle(id);
+    else if (id === "play") {
       change({ paused: !model.paused });
       send(model.paused ? "pause" : "play");
     } else if (id === "next" || id === "previous") {
@@ -276,9 +268,222 @@
     emit();
   }
 
+  // ---- The core's own answers: GET http://127.0.0.1:7870/<key>/<name>?... (shell/README.md) ----
+  var LINK = "http://127.0.0.1:7870/", LIKED = "spotify:collection:tracks";
+  var LATE = "Spot5 didn't answer. Try again.";
+  function online() { return !!(model.menu && g.XMLHttpRequest); }
+  // done(answer), null when none came within `wait` ms.
+  function ask(name, fields, done, wait) {
+    var x = null, over = false, timer = 0;
+    function end() {
+      if (over) return;
+      over = true;
+      clearTimeout(timer);
+      var d = null;
+      try { if (x.status === 200) d = JSON.parse(x.responseText); } catch (e) {}
+      if (!d) log("no answer to " + name);
+      try { done(d); } catch (e) { log(name + ": " + e); }
+      emit();
+    }
+    try {
+      x = new g.XMLHttpRequest();
+      x.onreadystatechange = function () { if (x.readyState === 4) end(); };
+      x.onerror = end;
+      x.open("GET", LINK + model.menu + "/" + name + "?" + Object.keys(fields).map(function (k) { return k + "=" + encodeURIComponent(fields[k]); }).join("&"));
+      timer = setTimeout(function () { end(); try { x.abort(); } catch (e) {} }, wait || 28000);
+      x.send(null);
+    } catch (e) { log(name + ": " + e); end(); }
+  }
+
+  // ---- What the menu knows beyond the state line ----
+  var version = 0; // of everything below: the list pane draws again when it changes
+  var look = { track: "", liked: null, raw: "", light: "" }; // the song's heart and its cover's colours
+  var note = { text: "", bad: false, until: 0 }; // said in the album's place for a moment
+  var saving = {}; // song + place: on its way to Spotify
+  // The page beside the song: "next", "radio", "add" or "settings". `song` is what it was opened for.
+  var page = { name: "next", song: "", title: "", state: "ready", error: "", radio: null, places: [] };
+  var spots = {}; // per page: the row last used and how far the list is scrolled (px)
+  var lists = {}; // "next" and "radio": songs, fetched in pieces around what is shown
+  var stopAsked = 0; // when Stop was pressed the first time
+
+  function newList(of) { return { of: of, total: null, rows: {}, stale: true, busy: false, tries: 0, home: false }; }
+  function openPage(name, song, title) {
+    page = { name: name, song: song || "", title: title || "", state: "ready", error: "", radio: null, places: [] };
+    if (name !== "next" || !spots.next) spots[name] = { row: 0, y: 0 };
+    stopAsked = 0;
+    version++;
+    place(false);
+    if (motion()) {
+      paneIn.setValue(0);
+      RN.Animated.timing(paneIn, { toValue: 1, duration: 200, easing: EASE, useNativeDriver: true }).start();
+    }
+  }
+  function say(text, bad) { note = { text: text, bad: !!bad, until: Date.now() + 3500 }; }
+  function noteNow() { return Date.now() < note.until ? note : null; }
+
+  function about() {
+    var track = model.track, image = model.image;
+    if (!online() || !track || look.track === track) return;
+    look = { track: track, liked: null, raw: look.raw, light: look.light };
+    ask("song", { song: track, image: image }, function (d) {
+      if (look.track !== track) return;
+      var color = function (v) { return /^#[0-9a-f]{6}$/i.test(v) ? v : ""; };
+      look = { track: track, liked: d ? flag(d.liked) : null, raw: color(d && d.raw), light: color(d && d.light) };
+    }, 9000);
+  }
+
+  // Fetches what is missing around the rows on screen.
+  function load(name) {
+    var list = lists[name], spot = spots[name];
+    if (!list || !spot || list.busy || !online()) return;
+    var first = Math.floor(spot.y / ROW_H), missing = list.stale;
+    var end = Math.min(first + FIT + 6, list.total === null ? 0 : list.total);
+    for (var i = Math.max(0, first - 4); i < end && !missing; i++)
+      if (!list.rows[i] || (!list.rows[i][1] && list.tries < 5)) missing = true;
+    if (!missing) return;
+    var fresh = list.stale, from = Math.max(0, first - 12);
+    list.stale = false;
+    list.busy = true;
+    ask("list", { of: list.of, from: from, n: 40 }, function (d) {
+      if (lists[name] !== list) return;
+      list.busy = false;
+      version++;
+      if (!d || !Array.isArray(d.rows)) { list.stale = list.stale || fresh; list.failed = true; return; }
+      var old = list.rows;
+      if (fresh) { list.rows = {}; list.tries = 0; } else list.tries++;
+      list.failed = false;
+      list.total = num(d.total, 1e6);
+      d.rows.forEach(function (row, i) { if (Array.isArray(row)) list.rows[from + i] = row; });
+      if (!fresh) return load(name);
+      if (list.home) { // a song was chosen: the list begins after it
+        list.home = false;
+        spot.row = spot.y = 0;
+        place(false);
+      } else follow(name, old, list.rows);
+      if (page.name === name) keepRow();
+    }, 4000);
+  }
+  // The songs moved up under the focused one: it goes with them.
+  function follow(name, old, rows) {
+    var spot = spots[name], was = old[spot.row];
+    if (!was || !spot.row || (rows[spot.row] && rows[spot.row][0] === was[0])) return;
+    for (var by = 1; by <= 12 && by <= spot.row; by++) {
+      var row = rows[spot.row - by];
+      if (!row || row[0] !== was[0]) continue;
+      spot.row -= by;
+      spot.y = Math.max(0, spot.y - by * ROW_H);
+      if (page.name === name) place(false);
+      return;
+    }
+  }
+
+  function refresh() {
+    if (!ui.open || kind() !== "track") return;
+    if (!lists.next) lists.next = newList("queue");
+    about();
+    load("next");
+    if (page.name === "radio" && page.state === "ready") load("radio");
+  }
+
+  // ---- What the presses do ----
+  function save(song, to, on, done) {
+    if (saving[song + to]) return false;
+    saving[song + to] = true;
+    ask("save", { song: song, to: to, on: on ? 1 : 0 }, function (d) {
+      delete saving[song + to];
+      version++;
+      var ok = !!(d && d.ok);
+      if (!ok) say(str(d && d.error) || LATE, true);
+      done(ok);
+    });
+    return true;
+  }
+  function like() {
+    var song = model.track, on = !look.liked;
+    if (!online()) return;
+    if (!save(song, LIKED, on, function (ok) {
+      if (look.track === song) look.liked = ok ? on : !on;
+      if (ok) say(on ? "Added to Liked Songs" : "Removed from Liked Songs");
+    })) return;
+    look.liked = on;
+    if (on && motion()) {
+      heart.setValue(1);
+      RN.Animated.sequence([
+        RN.Animated.timing(heart, { toValue: 1.2, duration: 90, useNativeDriver: true }),
+        RN.Animated.timing(heart, { toValue: 1, duration: 120, useNativeDriver: true })
+      ]).start();
+    }
+  }
+  function pick(item) { // a playlist
+    var song = page.song, on = !item.holds;
+    if (!save(song, item.uri, on, function (ok) {
+      if (!ok) item.holds = !on;
+      else {
+        say((on ? "Added to " : "Removed from ") + item.name);
+        if (item.uri === LIKED && look.track === song) look.liked = on;
+      }
+    })) return;
+    item.holds = on;
+    version++;
+  }
+  // Opens a page that has to ask first. Its rows take the focus if it is still on the button.
+  function fetchPage(name, song, title) {
+    openPage(name, song, title);
+    page.state = "loading";
+    var mine = page;
+    ask(name === "add" ? "places" : "radio", { song: song }, function (d) {
+      if (page !== mine) return;
+      version++;
+      if (!d || d.error) {
+        page.state = "error";
+        page.error = str(d && d.error) || LATE;
+      } else if (name === "add") {
+        page.state = "ready";
+        page.places = (Array.isArray(d.places) ? d.places : []).filter(Array.isArray)
+          .map(function (p) { return { uri: str(p[0]), name: str(p[1]), image: str(p[2]), holds: p[3] === true }; });
+      } else {
+        page.state = "ready";
+        page.radio = { name: str(d.name) || "Song radio", image: str(d.image) };
+        lists.radio = newList("radio");
+        load("radio");
+      }
+      if (focused === name) wanted = "row0";
+    });
+  }
+  function toggle(name) {
+    if (page.name === name) return openPage("next");
+    if (name === "settings") { openPage(name); wanted = "row0"; }
+    else if (online()) fetchPage(name, model.track, model.title);
+  }
+  function playRadio(index) {
+    var name = page.radio.name;
+    ask("play", { song: page.song, index: index }, function (d) {
+      if (!d || !d.ok) return say("The radio didn't start. Try again.", true);
+      say("Playing " + name);
+      chosen();
+      if (page.name !== "radio") return;
+      openPage("next");
+      wanted = "row0";
+    }, 9000);
+  }
+  function jumpTo(row, ahead) {
+    ask("jump", { song: row[0], ahead: ahead }, function (d) {
+      if (d && d.ok) return chosen();
+      say("That song is no longer in the list", true);
+      lists.next.stale = true;
+    }, 9000);
+  }
+  function chosen() { // another song, and another list after it
+    dropSeek();
+    change({ position: 0, paused: false });
+    lists.next.stale = lists.next.home = true;
+    setTimeout(pull, 150);
+  }
+
   // ---- View layer (react-native + Sony primitives from NPXS40003's own bundle) ----
   var RN = null;
   var rnTried = false;
+  var paneIn = null, scroll = null, heart = null, coverIn = null, EASE; // Animated.Value
   function rn() {
     if (RN || rnTried) return RN;
     rnTried = true;
@@ -289,16 +494,28 @@
     RN = ok(ex) ? ex : findExports(function (m) {
       return has(m, "View") && has(m, "Text") && has(m, "Image") && has(m, "StyleSheet");
     });
-    log("react-native " + (RN ? "ready FocusLayerPS=" + typeof RN.FocusLayerPS : "NOT FOUND"));
+    try {
+      var A = RN && RN.Animated;
+      if (A && A.View && A.Value && A.timing && A.sequence) {
+        EASE = RN.Easing && RN.Easing.bezier ? RN.Easing.bezier(0.2, 0.8, 0.2, 1) : undefined;
+        paneIn = new A.Value(1); scroll = new A.Value(0); heart = new A.Value(1); coverIn = new A.Value(1);
+      }
+    } catch (e) { paneIn = null; }
+    log("react-native " + (RN ? "ready FocusLayerPS=" + typeof RN.FocusLayerPS + " motion=" + motion() : "NOT FOUND"));
     return RN;
   }
+  function motion() { return !!paneIn; } // without it everything is shown in its place at once
 
-  var WHITE = "#f8f9ff", DIM = "#b5bbc8", GREEN = "#1ed760", TRACK = "#ffffff29";
-  // Two panes when something plays: the player, and beside it what comes next.
-  var W = 652, WIDE = 1240, HEIGHT = 580, BAR = 588, VOLUME_BAR = 480;
+  var WHITE = "#f8f9ff", DIM = "#b5bbc8", INK = "#15131c", GREEN = "#1ed760", AMBER = "#ffc46b", FAINT = "#ffffff1f", TILE = "#ffffff14";
+  // The song on a sleeve in its cover's colours, and beside it a list that changes with the page.
+  var WIDE = 1240, HEIGHT = 760, EDGE = 10, SLEEVE = 460, INSIDE = 412, COVER = 300;
+  var HEAD = 84, ROW_H = 76, VIEW_H = HEIGHT - HEAD, FIT = Math.floor(VIEW_H / ROW_H);
+  var NOTE_W = 800, NOTE_H = 320;
   var ROW = { flexDirection: "row", alignItems: "center" };
+  var FILL = { position: "absolute", left: 0, right: 0, top: 0, bottom: 0 };
   var refs = {};
   var focused = null;
+  var wanted = null; // takes the focus as soon as it is there
 
   function mix() {
     var out = {};
@@ -330,13 +547,18 @@
     var kids = Array.prototype.slice.call(arguments, 1);
     return h.apply(null, [RN.View, { style: style }].concat(kids));
   }
+  // A View whose style holds Animated values.
+  function A(style) {
+    var kids = Array.prototype.slice.call(arguments, 1);
+    return h.apply(null, [RN.Animated.View, { style: style }].concat(kids));
+  }
   function T(text, size, style) {
     return h(RN.Text, { style: mix({ color: WHITE, fontSize: font(size) }, style), numberOfLines: 1 }, text);
   }
-  function P(name, size, style) {
-    return h(RN.Image, { source: { uri: ASSETS + name + ".png" }, style: mix({ width: size, height: size }, style) });
+  function P(name, size, color, style) { // the icons are white: `color` dyes them
+    return h(RN.Image, { source: { uri: ASSETS + name + ".png" }, style: mix({ width: size, height: size }, color ? { tintColor: color } : null, style) });
   }
-  function hr(style) { return V(mix({ height: 1, backgroundColor: "#ffffff1f" }, style)); }
+  function picture(uri, style) { return h(RN.Image, { source: { uri: uri || ASSETS + "no-cover.png" }, style: style }); }
 
   // Key handlers return false to consume the press (Sony's own convention).
   function consume(fn) {
@@ -345,6 +567,7 @@
       return false;
     };
   }
+  function isRepeat(e) { return !!e && (e.keyEventType === "Repeat" || e.repeat === true); }
 
   // Every focusable thing. The PS5 draws its own focus ring around it.
   function tap(id, label, style, extra) {
@@ -356,17 +579,24 @@
       ref: function (node) { refs[id] = node; },
       focusable: true,
       accessibilityLabel: label,
-      onFocus: function () { focused = id; },
+      onFocus: function () { focused = id; emit(); },
       onPress: function () { press(id); },
-      style: mix({ borderRadius: 8 }, style)
+      style: mix({ borderRadius: 10 }, style)
     }, extra)].concat(kids));
   }
 
-  // Where the D-pad goes from here when Sony's own pick would be wrong.
-  function toward(focus) { return { focusCustomSettings: focus }; }
-  // Left and Right change the row's value, so up and down are the way out.
-  function slideKeys(by, focus) {
-    return mix(toward(mix({ canMoveLeft: false, canMoveRight: false }, focus)), {
+  // Where the D-pad goes from here when Sony's own pick would be wrong: { up: id, ... }, null for nowhere.
+  function toward(ways, more) {
+    var focus = {};
+    for (var way in ways) {
+      if (ways[way]) focus[way + "Candidate"] = "spot5-" + ways[way];
+      else focus["canMove" + way.charAt(0).toUpperCase() + way.slice(1)] = false;
+    }
+    return mix({ focusCustomSettings: focus }, more);
+  }
+  // Left and Right change the value, so up and down are the way out.
+  function slideKeys(by, ways) {
+    return toward(mix({ left: null, right: null }, ways), {
       onLeftKeyDown: consume(function () { by(-1); }),
       onRightKeyDown: consume(function () { by(1); })
     });
@@ -378,106 +608,348 @@
     if (hours) m = hours + ":" + (m % 60 < 10 ? "0" : "") + (m % 60);
     return m + ":" + (s < 10 ? "0" : "") + s;
   }
-  function bar(width, part, color) {
-    return V({ width: width, height: 8, borderRadius: 4, backgroundColor: TRACK, overflow: "hidden" },
-      V({ width: Math.round(width * part), height: 8, backgroundColor: color }));
+  function light() { return look.light || "#f2b6c6"; }
+  // A level with a knob while it has the focus.
+  function bar(width, part, color, on) {
+    var at = Math.round(width * part), size = on ? 20 : 0;
+    return V({ width: width, height: 20, justifyContent: "center" },
+      V({ width: width, height: 6, borderRadius: 3, backgroundColor: "#ffffff3d", overflow: "hidden" }, V({ width: at, height: 6, backgroundColor: color })),
+      on ? V({ position: "absolute", top: 0, left: Math.max(0, Math.min(width - size, at - size / 2)), width: size, height: size, borderRadius: size / 2, backgroundColor: WHITE }) : null);
   }
-  function button(id, label, icon, size, style, extra, under) {
-    return tap(id, label, mix({ width: size, height: size, borderRadius: size / 2, marginHorizontal: 14, alignItems: "center", justifyContent: "center" }, style), extra, P(icon, 40), under || null);
-  }
-  // Shuffle and repeat: on is a green icon with a dot under it.
-  function toggle(id, label, extra) {
-    var on = model[id];
-    return button(id, label + (on ? " on" : " off"), id + (on ? "-on" : ""), 76, null, extra,
-      on ? V({ position: "absolute", bottom: 8, width: 6, height: 6, borderRadius: 3, backgroundColor: GREEN }) : null);
-  }
-  function stopRow(extra) {
-    return [hr({ key: "line", marginTop: 8, marginHorizontal: 32 }),
-      tap("stop", "Stop Spot5", { height: 52, marginTop: 4, marginHorizontal: 20, alignItems: "center", justifyContent: "center" }, extra, T("Stop Spot5", 24, { color: DIM }))];
-  }
-
-  // What can take the focus in the right pane, from the top.
-  function rightIds() {
-    var ids = (model.queue ? model.queue.songs : []).map(function (s, i) { return "song" + i; });
-    if (model.quality !== null && model.maxQuality !== null) ids.push("quality");
-    if (model.sleep !== null) ids.push("sleep");
-    return ids.concat("stop");
+  // Round; white while it has the focus. look: { icon, color, back, size, glyph, inner }.
+  function button(id, label, size, icon, style, ways) {
+    var on = focused === id;
+    var glyph = P(icon.name, icon.size || 34, on ? INK : icon.color || WHITE);
+    return tap(id, label, mix({ width: size, height: size, borderRadius: size / 2, alignItems: "center", justifyContent: "center", backgroundColor: on ? WHITE : icon.back || "#0c0a1266" }, style),
+      toward(ways), icon.pop && motion() ? A({ transform: [{ scale: heart }] }, glyph) : glyph,
+      icon.dot ? V({ position: "absolute", bottom: 7, width: 6, height: 6, borderRadius: 3, backgroundColor: on ? INK : light() }) : null);
   }
 
-  function playerPane() {
-    var at = position(), long = model.duration;
-    var right = toward({ rightCandidate: "spot5-" + rightIds()[0] });
-    var chip = model.playing === null ? null : V({ alignSelf: "flex-start", marginTop: 12, paddingHorizontal: 12, paddingVertical: 2, borderRadius: 6, borderWidth: 1, borderColor: "#ffffff40" },
-      T(QUALITIES[model.playing], 21, { color: DIM }));
-    return V({ width: W },
-      V({ flexDirection: "row", height: 200, marginTop: 24, marginHorizontal: 32 },
-        h(RN.Image, { source: { uri: model.cover || ASSETS + "app.png" }, style: { width: 200, height: 200, borderRadius: 8 } }),
-        V({ flex: 1, marginLeft: 24, justifyContent: "center" },
-          T(model.title, 30), T(model.artist, 24, { color: DIM, marginTop: 8 }), T(model.album, 21, { color: DIM, marginTop: 8 }), chip)),
-      tap("progress", "Position " + time(at) + " of " + time(long), { height: 64, marginTop: 16, marginHorizontal: 20, paddingHorizontal: 12, justifyContent: "center" }, slideKeys(seek, { downCandidate: "spot5-play" }),
-        bar(BAR, long ? at / long : 0, model.paused ? DIM : GREEN),
-        V(mix(ROW, { justifyContent: "space-between", marginTop: 8 }), T(time(at), 21, { color: DIM }), T(time(long), 21, { color: DIM }))),
-      V(mix(ROW, { height: 88, marginTop: 8, justifyContent: "center" }),
-        model.shuffle === null ? null : toggle("shuffle", "Shuffle"),
-        button("previous", "Previous", "previous", 76),
-        button("play", model.paused ? "Play" : "Pause", model.paused ? "play" : "pause", 88, { backgroundColor: "#ffffff1f" }),
-        button("next", "Next", "next", 76, null, model.repeat === null ? right : null),
-        model.repeat === null ? null : toggle("repeat", "Repeat", right)),
-      tap("volume", model.volume ? "Volume " + model.volume : "Muted", mix(ROW, { height: 68, marginTop: 8, marginHorizontal: 20, paddingHorizontal: 12 }), slideKeys(turn, { upCandidate: "spot5-play" }),
-        P(model.volume ? "volume" : "muted", 32, { marginRight: 16 }), bar(VOLUME_BAR, model.volume / 10, WHITE), T(String(model.volume), 24, { width: 44, marginLeft: 16, textAlign: "right" })));
-  }
+  // ---- The sleeve ----
+  // Where Right leads from the sleeve: the row last used.
+  function intoList() { return count() ? "row" + Math.min(spots[page.name].row, count() - 1) : null; }
+  function railIds() { return online() ? ["like", "add", "radio", "settings"] : ["settings"]; }
 
-  function queuePane() {
-    var queue = model.queue, ids = rightIds(), rows = [];
-    var left = toward({ leftCandidate: "spot5-play" });
-    var inset = { height: 78, marginHorizontal: 20, paddingHorizontal: 12, justifyContent: "center" };
-    if (queue) {
-      rows.push(V({ key: "from", height: 36, marginHorizontal: 32, justifyContent: "center" },
-        T(queue.from ? "Up next \u00b7 " + queue.from : "Up next", 24, { color: DIM })));
-      queue.songs.forEach(function (song, i, songs) {
-        rows.push(tap("song" + i, "Play " + (song.title || "next song"), inset, mix(left, { onPress: function () { jump(songs, i); } }),
-          T(song.title || "\u2026", 24), T(song.artist, 21, { color: DIM, marginTop: 2 })));
-      });
-      if (!queue.songs.length) rows.push(V(mix({ key: "none" }, inset), T("No more songs queued", 24, { color: DIM })));
+  function hint() {
+    switch (focused) {
+      case "like": return look.liked ? "Remove from Liked Songs" : "Add to Liked Songs";
+      case "add": return "Add to playlist";
+      case "radio": return "Song radio";
+      case "settings": return "Settings";
+      case "shuffle": return model.shuffle ? "Shuffle is on" : "Shuffle is off";
+      case "repeat": return model.repeat ? "Repeat is on" : "Repeat is off";
     }
-    var value = function (id, label, shown, by) {
-      var i = ids.indexOf(id);
-      return tap(id, label + " " + shown, mix(ROW, { height: 52, marginHorizontal: 20, paddingHorizontal: 12 }),
-        slideKeys(by, { upCandidate: "spot5-" + (i ? ids[i - 1] : "play"), downCandidate: "spot5-" + ids[i + 1] }),
-        T(label, 24, { flex: 1 }), T("\u2039  " + shown + "  \u203a", 24, { color: DIM }));
+    return "";
+  }
+  function Progress() {
+    useModel(function () { return [Math.floor(position() / 1000), model.duration, model.paused, light(), focused === "progress", railIds().length].join(); });
+    var at = position(), long = model.duration, on = focused === "progress";
+    return tap("progress", "Position " + time(at) + " of " + time(long), { height: 62, marginTop: 20, marginHorizontal: -8, paddingHorizontal: 8, justifyContent: "center", backgroundColor: on ? FAINT : "#00000000" },
+      slideKeys(seek, { up: "settings", down: "play" }),
+      bar(INSIDE, long ? at / long : 0, model.paused ? DIM : light(), on),
+      V(mix(ROW, { justifyContent: "space-between", marginTop: 2 }), T(time(at), 21, { color: DIM }), T(time(long), 21, { color: DIM })));
+  }
+
+  var art = { now: "", before: "" }; // covers: the new one fades in over the old
+  function coverOf() { return model.cover || model.small; }
+  function covers() {
+    var now = coverOf(), style = { position: "absolute", left: 0, top: 0, width: COVER, height: COVER, borderRadius: 12 };
+    if (now !== art.now) {
+      art = { now: now, before: art.now };
+      if (motion()) {
+        coverIn.setValue(0);
+        RN.Animated.timing(coverIn, { toValue: 1, duration: 260, useNativeDriver: true }).start();
+      }
+    }
+    var top = h(RN.Image, { key: "now-" + now, source: { uri: now || ASSETS + "no-cover.png" }, style: style });
+    return V({ width: COVER, height: COVER }, picture(motion() ? art.before || now : now, style), motion() ? A(mix(style, { opacity: coverIn }), top) : top);
+  }
+
+  function stageSig() {
+    var said = noteNow();
+    return JSON.stringify([model.title, model.artist, model.album, coverOf(), model.small, model.paused, model.volume, model.shuffle, model.repeat,
+      model.playing, look, focused, page.name, page.state, intoList(), railIds().length, said && said.text]);
+  }
+  function Stage() {
+    useModel(stageSig);
+    var into = intoList(), rail = railIds(), said = noteNow(), name = hint();
+    var icons = {
+      like: { name: look.liked ? "heart-on" : "heart", color: look.liked ? GREEN : WHITE, pop: true },
+      add: { name: "add" }, radio: { name: "radio" }, settings: { name: "settings" }
     };
-    var sleeps = model.sleep > 0 ? model.sleep + " min, " + time(model.sleepLeft * 1000) + " left" : model.sleep ? "End of song" : "Off";
-    return V({ flex: 1, paddingTop: 16 }, rows,
-      V({ key: "gap", flex: 1 }),
-      hr({ key: "line", marginBottom: 4, marginHorizontal: 32 }),
-      ids.indexOf("quality") < 0 ? null : value("quality", "Audio quality", QUALITIES[model.quality], turnQuality),
-      ids.indexOf("sleep") < 0 ? null : value("sleep", "Sleep timer", sleeps, turnSleep),
-      stopRow(left), V({ height: 8 }));
+    var labels = { like: look.liked ? "Remove from Liked Songs" : "Add to Liked Songs", add: "Add to playlist", radio: "Song radio", settings: "Settings" };
+    var side = rail.map(function (id, i) {
+      var icon = icons[id];
+      if (page.name === id) { icon.back = light(); icon.color = INK; }
+      return button(id, labels[id], 64, icon, null, { left: null, right: into, up: i ? rail[i - 1] : null, down: rail[i + 1] || "progress" });
+    });
+    var chip = model.playing === null ? null : V({ marginLeft: 12, paddingHorizontal: 10, paddingVertical: 1, borderRadius: 7, borderWidth: 1, borderColor: "#ffffff52" }, T(QUALITIES[model.playing], 21, { color: WHITE }));
+    var on = function (id) { return { name: id, color: model[id] ? light() : DIM, size: 30, back: "#00000000", dot: model[id] }; };
+    var last = model.repeat === null ? "next" : "repeat";
+    var ways = function (id) { return id === last ? { up: "progress", down: "volume", right: into } : { up: "progress", down: "volume" }; };
+    var loud = focused === "volume";
+    return V({ position: "absolute", left: EDGE, top: EDGE, width: SLEEVE, height: HEIGHT - 2 * EDGE, borderRadius: 14, overflow: "hidden", backgroundColor: look.raw || "#4a2a4f" },
+      // The smallest cover, drawn large and a few times beside itself: nothing but soft colour is left.
+      model.small ? V(FILL, [[0, 0], [-90, -110], [90, 110], [-90, 110], [90, -110]].map(function (off, i) {
+        return h(RN.Image, { key: i + model.small, source: { uri: model.small }, resizeMode: "stretch", style: { position: "absolute", left: off[0] - 100, top: off[1] - 120, width: SLEEVE + 200, height: HEIGHT + 220, opacity: 1 / (i + 1) } });
+      })) : null,
+      h(RN.Image, { key: "scrim", source: { uri: ASSETS + "scrim.png" }, resizeMode: "stretch", style: mix(FILL, { width: SLEEVE, height: HEIGHT - 2 * EDGE }) }),
+      V({ padding: 24 },
+        V({ flexDirection: "row", justifyContent: "space-between", height: COVER }, covers(), V({ width: 64, justifyContent: rail.length > 1 ? "space-between" : "flex-end" }, side)),
+        T(model.title, 32, { marginTop: 18, fontWeight: "bold" }),
+        T(model.artist, 24, { marginTop: 4, color: "#e4e6f0" }),
+        V(mix(ROW, { height: 34, marginTop: 6 }),
+          T(said ? said.text : name || model.album, 21, { flex: 1, color: said ? (said.bad ? AMBER : WHITE) : name ? WHITE : DIM }), chip),
+        h(Progress, {}),
+        V(mix(ROW, { height: 92, marginTop: 12, justifyContent: "space-between" }),
+          model.shuffle === null ? null : button("shuffle", "Shuffle " + (model.shuffle ? "on" : "off"), 60, on("shuffle"), null, ways("shuffle")),
+          button("previous", "Previous", 66, { name: "previous", back: "#00000000" }, null, ways("previous")),
+          button("play", model.paused ? "Play" : "Pause", 84, { name: model.paused ? "play" : "pause", size: 42, back: "#ffffff2e" }, null, ways("play")),
+          button("next", "Next", 66, { name: "next", back: "#00000000" }, null, ways("next")),
+          model.repeat === null ? null : button("repeat", "Repeat " + (model.repeat ? "on" : "off"), 60, on("repeat"), null, ways("repeat"))),
+        tap("volume", model.volume ? "Volume " + model.volume : "Muted", mix(ROW, { height: 56, marginTop: 20, marginHorizontal: -8, paddingHorizontal: 8, backgroundColor: loud ? FAINT : "#00000000" }), slideKeys(turn, { up: "play", down: null }),
+          P(model.volume ? "volume" : "muted", 30, null, { marginRight: 16 }), bar(INSIDE - 92, model.volume / 10, WHITE, loud), T(String(model.volume), 24, { width: 34, marginLeft: 12, textAlign: "right" }))));
   }
 
-  function trackView() {
-    return [V({ key: "panes", flex: 1, flexDirection: "row" },
-      playerPane(),
-      V({ width: 1, marginVertical: 24, backgroundColor: "#ffffff1f" }),
-      queuePane())];
+  // ---- The list beside it ----
+  // A row: { title, sub, image or icon, time, mark (true, false), value, faint, press }. null: on its way.
+  function songItem(row, press) {
+    return { title: str(row[1]) || "\u2026", sub: str(row[2]), image: str(row[4]), time: num(row[3], 1e9), press: press };
+  }
+  var SLEEP_NAMES = { "0": "Off", "15": "15 minutes", "30": "30 minutes", "45": "45 minutes", "60": "1 hour", "-1": "End of this song" };
+  function sleepText() { return model.sleep > 0 ? time(model.sleepLeft * 1000) + " to go" : model.sleep ? "Stops when this song ends" : "Stops the music after a while"; }
+  function settingRows() {
+    var rows = [];
+    if (model.quality !== null && model.maxQuality !== null) rows.push({ id: "quality", icon: "bars", title: "Audio quality",
+      sub: model.playing === null ? "For the songs to come" : "You hear " + QUALITIES[model.playing] + " now", value: QUALITIES[model.quality], press: function () { openPicker("quality"); } });
+    if (model.sleep !== null) rows.push({ id: "sleep", icon: "moon", title: "Sleep timer", sub: sleepText(), value: SLEEP_NAMES[model.sleep], press: function () { openPicker("sleep"); } });
+    var sure = Date.now() - stopAsked < 5000;
+    rows.push({ id: "stop", icon: "power", title: "Stop Spot5", sub: sure ? "Press again to stop the music" : "Ends the music, also behind a game", warn: sure, press: function () {
+      if (Date.now() - stopAsked < 5000) return press("stop");
+      stopAsked = Date.now();
+    } });
+    return rows;
+  }
+  function count() {
+    var list = lists[page.name];
+    switch (page.name) {
+      case "settings": return settingRows().length;
+      case "add": return page.state === "error" ? 1 : page.places.length;
+      case "radio": return page.state === "error" ? 1 : page.state === "ready" && list && list.total ? list.total + 1 : 0;
+    }
+    if (online() && list && list.total !== null) return list.total || 1;
+    return model.queue ? model.queue.songs.length : 0;
+  }
+  function itemAt(i) {
+    var list = lists[page.name], row;
+    if (page.state === "error") return { icon: "repeat", title: "Try again", sub: page.error, warn: true, press: function () { fetchPage(page.name, page.song, page.title); } };
+    if (page.name === "settings") return settingRows()[i];
+    if (page.name === "add") {
+      var to = page.places[i];
+      return { title: to.name, image: to.image, icon: to.uri === LIKED ? "heart-on" : "", mark: to.holds, faint: !!saving[page.song + to.uri], press: function () { pick(to); } };
+    }
+    if (page.name === "radio") {
+      if (!i) return { title: "Start radio", sub: list.total + " songs like this one", icon: "play", strong: true, press: function () { playRadio(0); } };
+      row = list.rows[i - 1];
+      return row ? songItem(row, function () { playRadio(i - 1); }) : null;
+    }
+    if (online() && list && list.total === 0) return { title: "Song radio", sub: "Nothing comes after this song. Go on with a radio?", icon: "radio", press: function () { toggle("radio"); } };
+    row = online() && list && list.rows[i];
+    if (row) return songItem(row, function () { jumpTo(row, i); });
+    var songs = model.queue && model.queue.songs, song = songs && songs[i];
+    if (!song || (list && list.total !== null && online())) return null;
+    return { title: song.title || "\u2026", sub: song.artist, image: "", press: function () { jump(songs, i); } };
   }
 
+  function furthest() { return Math.max(0, count() * ROW_H + 8 - VIEW_H); }
+  // Moves the list so that row i and one beside it can be seen.
+  function show(i, quick) {
+    var spot = spots[page.name];
+    spot.row = i;
+    var y = Math.min(Math.max(spot.y, (i + 2) * ROW_H + 8 - VIEW_H), Math.max(0, i - 1) * ROW_H);
+    y = Math.max(0, Math.min(furthest(), y));
+    if (y === spot.y) return;
+    spot.y = y;
+    place(true, quick);
+  }
+  function place(slide, quick) {
+    if (!motion()) return;
+    var y = spots[page.name].y;
+    if (slide) RN.Animated.timing(scroll, { toValue: -y, duration: quick ? 90 : 180, easing: EASE, useNativeDriver: true }).start();
+    else { scroll.stopAnimation && scroll.stopAnimation(); scroll.setValue(-y); }
+  }
+  // After the list changed: the row that was used is still there, or the last one.
+  function keepRow() {
+    var spot = spots[page.name], n = count(), on = /^row/.test(focused || "");
+    spot.row = Math.max(0, Math.min(spot.row, n - 1));
+    if (spot.y > furthest()) { spot.y = furthest(); place(false); }
+    if (on && focused !== "row" + spot.row) wanted = n ? "row" + spot.row : home();
+  }
+  var held = 0; // steps since Up or Down went down: a long list goes faster
+  function step(way) {
+    return consume(function (e) {
+      held = isRepeat(e) ? held + 1 : 0;
+      var i = Math.max(0, Math.min(count() - 1, spots[page.name].row + way * (held > 24 ? 5 : held > 10 ? 2 : 1)));
+      if (i === spots[page.name].row) return;
+      show(i, held > 0);
+      wanted = "row" + i;
+      if (refs[wanted]) { var id = wanted; wanted = null; focusItem(id); }
+      load(page.name);
+      emit();
+    });
+  }
+
+  function rowKeys(id, i) {
+    return toward({ left: page.name === "next" ? "play" : page.name, right: null }, {
+      onFocus: function () { focused = id; show(i); load(page.name); emit(); },
+      onUpKeyDown: step(-1),
+      onDownKeyDown: step(1)
+    });
+  }
+  function rowView(i) {
+    var item = i < count() ? itemAt(i) : null, id = "row" + i, on = focused === id;
+    var box = mix(ROW, { position: "absolute", left: 12, top: 4 + i * ROW_H, width: 708, height: ROW_H - 6, paddingHorizontal: 10, borderRadius: 12 });
+    if (!item) { // on its way
+      var blank = [V({ width: 52, height: 52, borderRadius: 6, backgroundColor: TILE }),
+        V({ marginLeft: 16 }, V({ width: 260, height: 16, borderRadius: 5, backgroundColor: TILE }), V({ width: 160, height: 13, marginTop: 10, borderRadius: 5, backgroundColor: TILE }))];
+      return i < count() ? tap.apply(null, [id, "Loading", mix(box, { backgroundColor: on ? FAINT : "#00000000" }), mix(rowKeys(id, i), { onPress: null })].concat(blank)) : h.apply(null, [RN.View, { key: id, style: box }].concat(blank));
+    }
+    var side = item.time ? T(time(item.time), 21, { marginLeft: 16, color: DIM })
+      : item.value ? V(mix(ROW, { marginLeft: 16 }), T(item.value, 24, { color: on ? WHITE : DIM }), P("chevron", 28, on ? WHITE : DIM, { marginLeft: 6 }))
+      : item.mark === undefined ? null
+      : V({ marginLeft: 16, width: 36, height: 36, borderRadius: 18, alignItems: "center", justifyContent: "center", borderWidth: item.mark ? 0 : 2, borderColor: "#ffffff66", backgroundColor: item.mark ? GREEN : "#00000000" }, item.mark ? P("check", 24, INK) : null);
+    var tile = item.icon
+      ? V({ width: 52, height: 52, borderRadius: item.strong ? 26 : 10, alignItems: "center", justifyContent: "center", backgroundColor: item.strong ? light() : TILE }, P(item.icon, 30, item.strong ? INK : item.icon === "heart-on" ? GREEN : WHITE))
+      : picture(item.image, { width: 52, height: 52, borderRadius: 6 });
+    return tap(id, item.title + (item.value ? ", " + item.value : item.mark ? ", added" : "") + (item.sub ? ", " + item.sub : ""), mix(box, { backgroundColor: on ? FAINT : "#00000000", opacity: item.faint ? 0.55 : 1 }),
+      mix(rowKeys(id, i), { onPress: function () { item.press(); emit(); } }),
+      tile, V({ flex: 1, marginLeft: 16 }, T(item.title, 24), item.sub ? T(item.sub, 21, { marginTop: 1, color: item.warn ? AMBER : DIM }) : null), side);
+  }
+
+  function header() {
+    var title = "Up next", sub = model.queue && model.queue.from, n = lists[page.name] && lists[page.name].total, at = spots[page.name].row;
+    if (page.name === "radio") { title = page.radio ? page.radio.name : "Song radio"; sub = "From " + page.title; at--; }
+    else if (page.name === "add") { title = "Add to playlist"; sub = page.title; n = 0; }
+    else if (page.name === "settings") { title = "Settings"; sub = ""; n = 0; }
+    var where = !n ? "" : /^row/.test(focused || "") && at >= 0 ? (at + 1) + " of " + n : n + (n === 1 ? " song" : " songs");
+    return V(mix(ROW, { height: HEAD, paddingLeft: 22, paddingRight: 32, paddingTop: 8 }),
+      V({ flex: 1 }, T(title, 30, { fontWeight: "bold" }), sub ? T(sub, 21, { color: DIM }) : null),
+      where ? T(where, 21, { marginLeft: 20, color: DIM }) : null);
+  }
+  function paneSig() {
+    return JSON.stringify([page.name, page.state, version, spots[page.name], /^row/.test(focused || "") ? focused : "", online(), model.queue, light(), nav.picker, nav.open,
+      page.name === "settings" && [model.quality, model.maxQuality, model.playing, model.sleep, model.sleepLeft, Date.now() - stopAsked < 5000]]);
+  }
+  function Pane() {
+    useModel(paneSig);
+    React.useEffect(function () { // after every change: a row that had to be drawn first
+      if (wanted && refs[wanted]) { var id = wanted; wanted = null; focusItem(id); }
+      else if (/^row/.test(focused || "") && !refs[focused]) focusItem(count() ? "row" + spots[page.name].row : page.name === "next" ? "play" : page.name); // its row went
+    });
+    var spot = spots[page.name], n = count(), rows = [], i;
+    var waits = !n && (page.state === "loading" || (page.name !== "add" && page.name !== "settings" && online()));
+    if (waits) for (i = 0; i < FIT; i++) rows.push(rowView(i));
+    else for (i = Math.max(0, Math.floor(spot.y / ROW_H) - 6); i < Math.min(n, Math.ceil((spot.y + VIEW_H) / ROW_H) + 6); i++) rows.push(rowView(i));
+    if (!n && !waits) rows.push(T(page.name === "add" ? "You have no playlists yet" : "No more songs queued", 24, { marginLeft: 24, marginTop: 20, color: DIM }));
+    var long = n * ROW_H + 8 > VIEW_H, thumb = long ? Math.max(40, Math.round((VIEW_H - 24) * VIEW_H / (n * ROW_H))) : 0;
+    var inner = { height: Math.max(VIEW_H, n * ROW_H + 8) };
+    var body = V({ flex: 1, overflow: "hidden" },
+      motion() ? A(mix(inner, { transform: [{ translateY: scroll }] }), rows) : V(mix(inner, { marginTop: -spot.y }), rows),
+      page.name === "settings" ? evening(744, { position: "absolute", left: 0, bottom: EDGE }, model.sleep > 0 ? [time(model.sleepLeft * 1000), "until the music stops"] : null) : null,
+      long ? V({ position: "absolute", right: 7, top: 8 + Math.round((VIEW_H - 24 - thumb) * spot.y / furthest()), width: 4, height: thumb, borderRadius: 2, backgroundColor: "#ffffff4d" }) : null);
+    var style = { position: "absolute", left: EDGE + SLEEVE + 6, top: 0, width: WIDE - EDGE - SLEEVE - 6, height: HEIGHT };
+    return motion() ? A(mix(style, { opacity: paneIn, transform: [{ translateY: paneIn.interpolate({ inputRange: [0, 1], outputRange: [10, 0] }) }] }), header(), body) : V(style, header(), body);
+  }
+  // The evening picture: under the settings, and where nothing plays.
+  function evening(width, style, says) {
+    return V(mix({ width: width, height: 300, borderRadius: 14, overflow: "hidden" }, style),
+      h(RN.Image, { source: { uri: ASSETS + "dusk.png" }, resizeMode: "cover", style: { width: width, height: 300 } }),
+      says ? V({ position: "absolute", left: 32, bottom: 28 }, T(says[0], 42, { fontWeight: "bold" }), T(says[1], 24, { color: "#e4e6f0" })) : null);
+  }
+
+  // ---- Sony's own list for a choice, over the row, with a check mark on what is set (as Dcord's) ----
+  var nav = { picker: "", open: false, run: 0 }, shutTimer = 0;
+  function choices(id) { return id === "quality" ? QUALITIES.slice(0, model.maxQuality + 1) : SLEEP.map(function (v) { return SLEEP_NAMES[v]; }); }
+  function chosenAt(id) { return id === "quality" ? model.quality : SLEEP.indexOf(model.sleep); }
+  function choose(id, at) {
+    if (at === chosenAt(id)) return;
+    var v = id === "quality" ? at : SLEEP[at];
+    change(id === "quality" ? { quality: v } : { sleep: v, sleepLeft: v > 0 ? v * 60 : 0 });
+    send(id + " " + v);
+  }
+  function anchor(id) {
+    var at = settingRows().map(function (r) { return r.id; }).indexOf(id), ref = refs["row" + at];
+    return ref && RN.findNodeHandle ? RN.findNodeHandle(ref) : null;
+  }
+  function openPicker(id) {
+    if (nav.picker) return; // the last one is still closing
+    if (RN.PopupMenuPS && RN.MenuListItemPS && RN.MenuListItemPS.Selectable && anchor(id)) nav = { picker: id, open: true, run: nav.run + 1 };
+    else choose(id, (chosenAt(id) + 1) % choices(id).length);
+  }
+  // It stays mounted until onClose, because the choice may be told after the wish to close; the
+  // timer is for an onClose that never comes.
+  function shutPicker() {
+    if (!nav.open) return;
+    var run = nav.run;
+    nav.open = false;
+    emit();
+    clearTimeout(shutTimer);
+    shutTimer = setTimeout(function () { if (nav.run === run) closePicker(); }, 1000);
+  }
+  function closePicker() {
+    clearTimeout(shutTimer);
+    nav.picker = "";
+    nav.open = false;
+    emit();
+  }
+  function Picker() {
+    useModel(function () { return [nav.picker, nav.open, nav.run, model.quality, model.sleep].join(); });
+    var id = nav.picker, run = nav.run;
+    if (!id) return null;
+    var mine = function (f) { return function (e) { if (nav.run === run) f(e); }; }; // not an earlier list's late events
+    var target = anchor(id);
+    if (!target) { setTimeout(mine(closePicker), 0); return null; }
+    return h(RN.PopupMenuPS, {
+      key: "picker-" + run,
+      testID: "spot5-picker",
+      open: nav.open,
+      animationType: "dropdown",
+      menuStyle: { menuPosition: "center", verticalAlign: "center", horizontalAlign: "right", collision: "fit", verticalOffset: 0 },
+      style: { minWidth: 280, maxWidth: 560 },
+      targetComponent: target,
+      initialFocusItem: { sectionIndex: 0, itemIndex: Math.max(0, chosenAt(id)) },
+      soundEffectsEnabled: true,
+      contextItems: choices(id).map(function (name, i) {
+        return h(RN.MenuListItemPS.Selectable, { key: i, value: i, label: name, checked: i === chosenAt(id) });
+      }),
+      onItemSelect: mine(function (e) {
+        var at = e && e.nativeEvent ? e.nativeEvent.position : -1;
+        if (at >= 0 && at < choices(id).length) choose(id, at);
+        shutPicker();
+      }),
+      onRequestClose: mine(shutPicker),
+      onClose: mine(closePicker)
+    });
+  }
+
+  // ---- Where nothing plays ----
   var SAYS = {
-    off: "Open Spot5 to play music.",
-    out: "Signed out. Open Spot5 to sign in.",
-    idle: "Nothing playing. Pick a song in Spot5."
+    off: ["Spot5 is closed", "Open Spot5 to play music."],
+    out: ["Signed out", "Open Spot5 to sign in."],
+    idle: ["Nothing playing", "Pick a song in Spot5."]
   };
   function messageView(view) {
-    return [tap("note", SAYS[view], mix(ROW, { height: 150, marginTop: 28, marginHorizontal: 20, paddingHorizontal: 12 }), null,
-      P("app", 96, { marginRight: 24 }),
-      h(RN.Text, { style: { flex: 1, color: WHITE, fontSize: font(24) }, numberOfLines: 3 }, SAYS[view]))].concat(view === "off" ? [] : stopRow());
+    var says = SAYS[view];
+    return [tap("note", says.join(". "), { position: "absolute", left: EDGE, top: EDGE, borderRadius: 14 }, null,
+      evening(NOTE_W - 2 * EDGE),
+      V({ position: "absolute", left: 36, top: 36 }, P("dock", 64), T(says[0], 32, { marginTop: 24, fontWeight: "bold" }), T(says[1], 24, { marginTop: 8, color: "#e4e6f0" })))
+    ].concat(view === "off" ? [] : tap("stop", "Stop Spot5", { position: "absolute", left: EDGE, right: EDGE, top: NOTE_H + 2, height: 56, alignItems: "center", justifyContent: "center", backgroundColor: focused === "stop" ? FAINT : "#00000000" }, null, T("Stop Spot5", 24, { color: DIM })));
   }
 
   function menuSize() {
     if (ui.broken) return {};
     var view = kind();
-    if (view === "track") return { menuWidth: WIDE, menuHeight: HEIGHT };
-    return { menuWidth: W, menuHeight: view === "off" ? 216 : 263 };
+    return view === "track" ? { menuWidth: WIDE, menuHeight: HEIGHT } : { menuWidth: NOTE_W, menuHeight: NOTE_H + (view === "off" ? 0 : 68) };
   }
 
   // Focus the wanted item, or the first mounted one if it no longer exists.
@@ -493,21 +965,37 @@
   }
   function home() { return kind() === "track" ? "play" : "note"; }
 
-  // All the card shows: it renders again when this changes.
-  function cardSig() {
-    return JSON.stringify([kind(), model.title, model.artist, model.album, model.cover, model.duration, model.paused,
-      model.volume, model.shuffle, model.repeat, model.quality, model.maxQuality, model.playing, model.sleep, model.sleepLeft,
-      model.queue, Math.floor(position() / 1000)]);
+  // Circle: first out of the page, then out of the menu (true lets Sony's popup close itself).
+  function back(e) {
+    if (isRepeat(e)) return false;
+    if (nav.picker) { shutPicker(); return false; }
+    if (kind() !== "track" || page.name === "next") return true;
+    wanted = page.name;
+    openPage("next");
+    var id = wanted;
+    wanted = null;
+    focusItem(id);
+    emit();
+    return false;
   }
 
   function Spot5Card() {
-    useModel(cardSig);
+    if (!ui.open) { // opened: always on the same page, from its top
+      spots = {};
+      openPage("next");
+    }
+    useModel(function () { return [kind(), focused === "stop"].join(); });
     var view = kind();
     React.useEffect(function () {
       ui.open = true;
       pull();
       var t = setInterval(pull, 1000);
-      return function () { ui.open = false; clearInterval(t); };
+      return function () {
+        ui.open = false;
+        clearInterval(t);
+        look.track = ""; // a phone may change the heart before the next time
+        if (lists.next) lists.next.stale = true;
+      };
     }, []);
     // When the card changes its rows. The second attempt covers the popup's open animation and
     // only acts if nothing took focus.
@@ -517,10 +1005,6 @@
       var b = setTimeout(function () { if (focused === null) focusItem(home()); }, 260);
       return function () { clearTimeout(a); clearTimeout(b); };
     }, [view]);
-    // A row under the focus can go (the queue got shorter).
-    React.useEffect(function () {
-      if (focused !== null && !refs[focused]) focusItem(home());
-    });
 
     var Layer = RN.FocusLayerPS || RN.View;
     var size = menuSize();
@@ -528,12 +1012,13 @@
       // No background or border: Sony's popup already draws the rounded panel.
       style: { width: size.menuWidth, height: size.menuHeight },
       focusInBehavior: { type: "lastFocusedItem", initialFocusItem: "spot5-" + home() }
-    }, h.apply(null, [RN.View, { key: view, style: { flex: 1 } }].concat(view === "track" ? trackView() : messageView(view))));
+    }, h.apply(null, [RN.View, { key: view, style: { flex: 1 }, onBackKeyDown: back }].concat(view === "track" ? [h(Stage, { key: "stage" }), h(Pane, { key: "pane" })] : messageView(view))),
+      view === "track" ? h(Picker, { key: "picker" }) : null);
   }
 
   // Native list used only if the custom view cannot render on this firmware.
   function ListFallback() {
-    useModel(cardSig);
+    useModel(dockSig);
     var FC = findFunctionControl();
     if (!FC) return RN ? h(RN.View, { focusable: true, accessibilityLabel: "Spot5", style: { padding: 40 } }, T("Spot5 could not load", 24)) : null;
     var entry = function (id, label) {
@@ -541,7 +1026,7 @@
     };
     var view = kind(), items = view === "track"
       ? [entry("play", model.paused ? "Play" : "Pause"), entry("next", "Next"), entry("previous", "Previous")]
-      : [entry("note", SAYS[view])];
+      : [entry("note", SAYS[view][1])];
     return h(FC, { title: "Spot5", listItems: view === "off" ? items : items.concat(entry("stop", "Stop Spot5")) });
   }
 

@@ -19,7 +19,7 @@ Spot5 app (screens) ──127.0.0.1:7866──▶ core payload ──127.0.0.1:7
 
 ## Living beside Dcord and others
 
-- Own names for everything: ports 7864 to 7869, `/data/spot5`, `[spot5]` log lines, `__spot5` globals,
+- Own names for everything: ports 7864 to 7870, `/data/spot5`, `[spot5]` log lines, `__spot5` globals,
   process names `spot5-*.elf`. Spot5 never ends or restarts SceShellUI or another program's process.
 - Loading into SceShellUI takes turns through `/data/shellui-coord/pt.lock`, as Dcord does. Dcord's card
   loader comes 15 s after a home screen start and gives up when the lock stays busy for 5 s, so Spot5
@@ -52,7 +52,7 @@ UTF-8 JSON, at most 2000 bytes; long names are cut by the core at a character bo
 {"v":1,"signed_in":true,"track":"spotify:track:id","title":"...","artist":"...","album":"...",
  "cover":"/user/data/spot5/shell/cover-0123.jpg","duration":215000,"position":61000,"paused":false,
  "volume":8,"device":"PS5","shuffle":false,"repeat":false,"quality":2,"max_quality":3,"playing":2,
- "sleep":0,"sleep_left":0}
+ "sleep":0,"sleep_left":0,"menu":"32 hex digits","list":4,"image":"https://...","small":"https://..."}
 ```
 
 - `track` is `""` when nothing is loaded. `cover` is `""` until the picture is on the disk.
@@ -61,6 +61,8 @@ UTF-8 JSON, at most 2000 bytes; long names are cut by the core at a character bo
 - `quality` is the setting and `max_quality` the best the account may choose (0: 96, 1: 160, 2: 320 kbps,
   3: Lossless); both are missing while the account is not known. `playing` is what is heard, the same way.
 - `sleep` is the sleep timer's choice (0: off, minutes, -1: end of song), `sleep_left` its seconds to go.
+- `menu` is the key for the questions below, `list` changes whenever other songs are to come, `image` is the
+  cover's address and `small` the same cover at 64 px. All are missing when nobody is signed in.
 - The card leaves out the part whose field is missing, so an older core keeps working.
 
 ## Next songs (`Q`)
@@ -85,6 +87,25 @@ The script sends `console.log("[spot5] do <command>")`, at most 31 characters: `
 
 Shuffle moves only the songs after the playing one (and not one that is decoded already); turned off,
 what is left goes back into the list's order. A new list starts unshuffled.
+
+## The menu's own questions (127.0.0.1:7870, the core listens)
+
+The state line is too small for a whole list, a radio or the user's playlists. The card's script asks the core
+for those itself: `GET /<key>/<question>?<field>=<value>`, one answer in JSON per connection. Without the key,
+which changes with every start of the core and is only in the state line, the answer is 403. Signed out, every
+answer is `{}`. The core asks Spotify only while the menu is open, and answers when Spotify has.
+
+| Question | Answer |
+| --- | --- |
+| `list?of=queue\|radio&from=0&n=40` | `{"total":214,"from":0,"rows":[["uri","title","artists",ms,"64 px picture"]]}`, at most 40 rows |
+| `song?song=<uri>&image=<cover>` | `{"liked":true,"raw":"#402030","light":"#f0b0c0"}`: is it in Liked Songs, and the cover's colours |
+| `radio?song=<uri>` | `{"name":"...","image":"...","total":50}`; its songs are then `list?of=radio` |
+| `play?song=<uri>&index=0` | `{"ok":true}`: that song's radio plays, from its song `index` |
+| `jump?song=<uri>&ahead=12` | `{"ok":true}`: the list goes on at that song, `ahead` songs after the playing one |
+| `places?song=<uri>` | `{"places":[["uri","name","picture",holds]]}`: Liked Songs and the playlists the user may change |
+| `save?song=<uri>&to=<place>&on=1` | `{"ok":true,"error":""}`: put into that place, or taken out (`on=0`) |
+
+`radio` and `places` say `{"error":"..."}` when it did not work.
 
 ## Files
 
