@@ -495,6 +495,7 @@ void testRetryAfterAndReplyLog() {
   size_t lines = 0;
   for (const auto& c : cases) {
     auto ctx = makeCtx();
+    ctx->licenseCooldown->baseMs = 5000;
     header = c.header;
     date = c.date;
     assert(fetch(ctx) == Outcome::RateLimited);
