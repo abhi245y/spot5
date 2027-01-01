@@ -398,26 +398,27 @@
   }
 
   // ---- What the presses do ----
-  function save(song, to, on, done) {
+  function save(song, to, on, done) { // shown at once, and taken back if it did not work
     if (saving[song + to]) return false;
     saving[song + to] = true;
+    marked(song, to, on);
     ask("save", { song: song, to: to, on: on ? 1 : 0 }, function (d) {
       delete saving[song + to];
       version++;
       var ok = !!(d && d.ok);
-      if (!ok) say(str(d && d.error) || LATE, true);
-      done(ok);
+      marked(song, to, ok ? on : !on);
+      if (ok) done();
+      else {
+        say(str(d && d.error) || LATE, true);
+        if (look.track === song) { look.set = false; look.image = null; look.tries = 0; } // it may have worked after all: Spotify is asked
+      }
     });
     return true;
   }
   function like() {
     var song = model.track, on = !look.liked;
     if (!online()) return;
-    if (!save(song, LIKED, on, function (ok) {
-      marked(song, LIKED, ok ? on : !on);
-      if (ok) say(on ? "Added to Liked Songs" : "Removed from Liked Songs");
-    })) return;
-    marked(song, LIKED, on);
+    if (!save(song, LIKED, on, function () { say(on ? "Added to Liked Songs" : "Removed from Liked Songs"); })) return;
     if (on && motion()) {
       heart.setValue(1);
       RN.Animated.sequence([
@@ -433,11 +434,7 @@
   }
   function pick(item) { // a playlist
     var song = page.song, on = !item.holds;
-    if (!save(song, item.uri, on, function (ok) {
-      marked(song, item.uri, ok ? on : !on);
-      if (ok) say((on ? "Added to " : "Removed from ") + item.name);
-    })) return;
-    marked(song, item.uri, on);
+    save(song, item.uri, on, function () { say((on ? "Added to " : "Removed from ") + item.name); });
   }
   // Opens a page that has to ask first. Its rows take the focus if it is still on the button.
   function fetchPage(name, song, title) {
@@ -454,7 +451,7 @@
         page.state = "ready";
         page.places = (Array.isArray(d.places) ? d.places : []).filter(Array.isArray)
           .map(function (p) { return { uri: str(p[0]), name: str(p[1]), image: str(p[2]), holds: p[3] === true }; });
-        page.places.forEach(function (p) { if (p.uri === LIKED && look.track === song) marked(song, LIKED, saving[song + LIKED] ? look.liked : p.holds); });
+        page.places.forEach(function (p) { if (p.uri === LIKED && look.track === song) { if (look.set) p.holds = look.liked; else look.liked = p.holds; } });
       } else {
         page.state = "ready";
         page.radio = { name: str(d.name) || "Song radio", image: str(d.image) };

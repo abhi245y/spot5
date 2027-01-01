@@ -806,10 +806,8 @@ void Controller::step_browser()
         if (saved.asked)
         {
             const auto wish = saving_.extract(saved.uri + saved.place);
-            if (!wish.empty() && wish.mapped() != saved.on) // pressed again meanwhile
+            if (!wish.empty() && wish.mapped() != saved.on) // pressed again meanwhile; also after an error, which may have come too late
             {
-                if (!saved.error.empty())
-                    continue; // refused, so it already is as it is wanted now
                 screens::Request again;
                 again.kind = screens::Request::Kind::save;
                 again.uris = {saved.uri};
