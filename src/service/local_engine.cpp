@@ -270,7 +270,7 @@ std::vector<std::string> LocalEngine::upcoming() const
 {
     int index = -1;
     std::vector<std::string> songs = queue(index);
-    songs.erase(songs.begin(), songs.begin() + std::min<std::ptrdiff_t>(index + 1, std::ssize(songs)));
+    songs.erase(songs.begin(), songs.begin() + std::clamp<std::ptrdiff_t>(index + 1, 0, std::ssize(songs)));
     if (handler_->contextUri() == rest_context_)
         songs.insert(songs.end(), rest_.begin(), rest_.end());
     return songs;
@@ -281,7 +281,7 @@ bool LocalEngine::jump_ahead(const std::string &song, std::size_t ahead)
     // One look at the queue: places in it stay what they are while the next song begins.
     int index = -1;
     std::vector<std::string> songs = queue(index);
-    const std::size_t queued = songs.size(), first = static_cast<std::size_t>(index + 1);
+    const std::size_t queued = songs.size(), first = static_cast<std::size_t>(std::max(index + 1, 0));
     if (handler_->contextUri() == rest_context_)
         songs.insert(songs.end(), rest_.begin(), rest_.end());
     const std::size_t wanted = first + ahead;

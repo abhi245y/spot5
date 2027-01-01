@@ -532,6 +532,14 @@ const rowsOf = (from, n) => Array.from({ length: n }, (_, i) => "row" + (from + 
   show({ ...linked, image: "https://i.scdn.co/image/" + "c".repeat(40) });
   assert.deepEqual(w.asked.filter((a) => a[0] === "song").length, 1);
   show(linked);
+  // No answer about the heart: asked twice more, then left alone.
+  w.core = (name, f) => name === "song" ? null : normal(name, f);
+  w.asked.length = 0;
+  show({ ...linked, track: "spotify:track:3" });
+  for (let i = 0; i < 6; i++) { w.now += 1000; api.pull(); }
+  assert.equal(w.asked.filter((a) => a[0] === "song").length, 3);
+  w.core = normal;
+  show(linked);
   // Letters the PS5's font does not have are left out while something readable remains.
   for (const [title, seen] of [["Amsham - \u0d05\u0d02", "Amsham"], ["\u0d05\u0d02", "\u0d05\u0d02"], ["Kesariya (\u0915\u0947) Mix", "Kesariya Mix"], ["(\u65e5\u672c) \u0d05", "(\u65e5\u672c)"], ["24 \u0d05", "24 \u0d05"]]) {
     show({ ...linked, title });

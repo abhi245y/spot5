@@ -797,11 +797,28 @@ void Controller::step_browser()
         edit_saves(places->uri, [&](screens::SongSaves &saves) {
             saves.places = places->list;
             saves.error = places->error;
+            for (const screens::SavePlace &place : saves.places)
+                if (saves.liked < 0 && place.uri == screens::kLikedSongs)
+                    saves.liked = place.holds;
         });
     for (const service::Saved &saved : browser.take_saved())
     {
         if (saved.asked)
-            saving_.erase(saved.uri + saved.place);
+        {
+            const auto wish = saving_.extract(saved.uri + saved.place);
+            if (!wish.empty() && wish.mapped() != saved.on) // pressed again meanwhile
+            {
+                if (!saved.error.empty())
+                    continue; // refused, so it already is as it is wanted now
+                screens::Request again;
+                again.kind = screens::Request::Kind::save;
+                again.uris = {saved.uri};
+                again.card.uri = saved.place;
+                again.index = wish.mapped();
+                handle_request(again);
+                continue;
+            }
+        }
         else if (saving_.count(saved.uri + saved.place))
             continue; // it says how it was before that
         const bool on = saved.on == saved.error.empty(); // refused: it is as it was
@@ -1138,11 +1155,15 @@ void Controller::handle_request(const screens::Request &request)
             browser.places(request.uris.front());
         break;
     case Kind::save: // shown at once; taken back if Spotify refuses
-        if (request.uris.empty() || !saving_.insert(request.uris.front() + request.card.uri).second)
+    {
+        if (request.uris.empty())
             break;
-        edit_saves(request.uris.front(), [&](screens::SongSaves &saves) { set_saved(saves, request.card.uri, request.index != 0, {}); });
-        browser.save(request.uris.front(), request.card.uri, request.index != 0);
-        break;
+        const bool on = request.index != 0;
+        edit_saves(request.uris.front(), [&](screens::SongSaves &saves) { set_saved(saves, request.card.uri, on, {}); });
+        if (saving_.insert_or_assign(request.uris.front() + request.card.uri, on).second)
+            browser.save(request.uris.front(), request.card.uri, on);
+        break; // else it goes out when the one before is done
+    }
     case Kind::search:
         search_query_ = request.query;
         browser.search(request.query);

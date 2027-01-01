@@ -1053,12 +1053,18 @@ void Browser::fetch_places(const std::string &uri)
     auto places = std::make_shared<Places>();
     places->uri = uri;
     std::vector<std::string> folders{""}; // the top level, then what it has
-    int status = 200;
+    int status = 200, pages = 0;
+    const auto go_on = [&] {
+        std::scoped_lock guard(lock_);
+        return !stop_ && ++pages <= 40; // whatever the answers say of their length
+    };
     for (std::size_t at = 0; at < folders.size() && at <= kMaxFolders && status == 200; ++at)
     {
         int total = 0;
         for (int offset = 0; offset == 0 || (offset < total && places->list.size() < kMaxPlaces); offset += library::kPageSize)
         {
+            if (!go_on())
+                break;
             const Reply reply = graphql("editablePlaylists", library::kEditablePlaylists,
                                         library::places_variables(uri, folders[at], offset));
             status = reply.status;

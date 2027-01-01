@@ -188,7 +188,7 @@ class Controller
     // URIs already asked for (so a row on screen is asked once).
     std::map<std::string, screens::TrackRow> details_;
     std::set<std::string> described_;
-    std::set<std::string> saving_; // song + place, on the way to Spotify
+    std::map<std::string, bool> saving_; // song + place, on the way to Spotify: how the user wants it by now
     screens::PlaylistPage page_;
     std::vector<std::string> page_uris_;
     // Pages replaced by an open, newest last; Back puts them back. One per

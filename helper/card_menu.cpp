@@ -262,7 +262,10 @@ std::optional<json> CardMenu::rows(const Ask &ask, bool begun, bool late, LocalE
             list.push_back({songs[i], name.title, name.artist, 0, ""});
         }
         else
+        {
+            wanted_.erase(songs[i]); // did not come in time: asked for again with the next question
             list.push_back({songs[i], "", "", 0, ""});
+        }
     }
     return json{{"total", songs.size()}, {"from", from}, {"rows", std::move(list)}};
 }
