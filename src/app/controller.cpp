@@ -710,6 +710,7 @@ void Controller::forget_profile()
     profile_ = {};
     profile_page_ms_ = 0;
     profile_fetching_ = false;
+    song_times_.clear(); // another account
 }
 
 void Controller::step_browser()
@@ -1416,8 +1417,9 @@ void Controller::publish_now_playing()
     if (!now.title.empty() && now.track_id != counted_song_)
     {
         counted_song_ = now.track_id;
-        song_times_.push_back(now_ms());
-        while (now_ms() - song_times_.front() > kSlowMs)
+        const std::int64_t at = now_ms();
+        song_times_.push_back(at);
+        while (at - song_times_.front() > kSlowMs)
             song_times_.pop_front();
         if (song_times_.size() >= kManySongs)
         {
