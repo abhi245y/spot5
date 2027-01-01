@@ -14,6 +14,7 @@
 
 ## Better
 - Pages you opened before show at once, and Spot5 asks Spotify less often.
+- Spot5 tells you to take it slow when you open many pages at once, because Spotify can then pause your music.
 - The start screen shows what Spot5 is loading.
 - Select any setting to see what it does.
 - Spot5 uses your Spotify name and your PS5's name.

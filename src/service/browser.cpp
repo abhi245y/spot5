@@ -51,20 +51,28 @@ std::int64_t now_ms()
 const char *g_asking = "other"; // the job that runs
 std::deque<std::pair<std::int64_t, const char *>> g_requests;
 std::int64_t g_reported_ms = 0;
+std::atomic<int> g_lately{0}; // how many; for the controller's thread
+
+void forget_old_requests()
+{
+    while (!g_requests.empty() && now_ms() - g_requests.front().first > 10 * 60 * 1000)
+        g_requests.pop_front();
+    g_lately = static_cast<int>(g_requests.size());
+}
 
 void count_request()
 {
     if (g_requests.empty())
         g_reported_ms = now_ms(); // the first line comes a minute later
     g_requests.emplace_back(now_ms(), g_asking);
+    forget_old_requests();
 }
 
 // One line a minute while there is something to say.
 void report_requests()
 {
     const std::int64_t now = now_ms();
-    while (!g_requests.empty() && now - g_requests.front().first > 10 * 60 * 1000)
-        g_requests.pop_front();
+    forget_old_requests();
     if (g_requests.empty() || now - g_reported_ms < 60 * 1000)
         return;
     g_reported_ms = now;
@@ -278,6 +286,11 @@ Browser::~Browser()
     wake_.notify_all();
     if (started_)
         pthread_join(thread_, nullptr);
+}
+
+int Browser::requests_lately()
+{
+    return g_lately;
 }
 
 void Browser::refresh(bool forget)

@@ -171,6 +171,7 @@ class Controller
     bool retry_sound_ = false; // Background play was just turned on by hand
     bool configured_ = false;  // settings_ holds the saved settings
     bool volume_told_ = false;       // once
+    std::int64_t slow_told_ms_ = 0;  // when the user was last asked to take it slow
     std::int64_t home_asked_ms_ = 0; // last refresh request, to keep calls rare
     std::int64_t artwork_since_ms_ = 0; // launch: when Step::artwork began
     std::int64_t library_asked_ms_ = 0; // last library request, to keep calls rare

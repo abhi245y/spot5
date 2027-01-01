@@ -107,6 +107,8 @@ class Browser
     Browser(const Browser &) = delete;
     Browser &operator=(const Browser &) = delete;
 
+    // Requests to Spotify in the last 10 minutes.
+    static int requests_lately();
     // Fetch Home again (the caller decides how often). `forget`: drop the
     // metadata kept in memory first, so every title and cover is fetched anew.
     void refresh(bool forget = false);
