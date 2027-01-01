@@ -286,6 +286,11 @@ Browser::~Browser()
         pthread_join(thread_, nullptr);
 }
 
+bool Browser::login_refused() const
+{
+    return keys_->loginRefused();
+}
+
 void Browser::refresh(bool forget)
 {
     Job job;

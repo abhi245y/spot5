@@ -739,6 +739,10 @@ void Controller::step_browser()
 
     if (std::string notice = browser.take_notice(); !notice.empty())
         set_notice(notice);
+    const bool refused = browser.login_refused();
+    if (refused && !refused_told_)
+        set_notice(service::kLoginRefused, true);
+    refused_told_ = refused;
     for (service::ProfileNews &news : browser.take_profile())
         adopt_profile(std::move(news));
     if (auto library = browser.take_library())

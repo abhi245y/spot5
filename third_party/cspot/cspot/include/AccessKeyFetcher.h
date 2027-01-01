@@ -39,12 +39,20 @@ class AccessKeyFetcher {
   */
   std::string getClientToken();
 
+  /**
+  * @brief spot5: login5 answered that it does not accept the saved login. The
+  * access point can still accept it, so the session looks fine, but nothing
+  * loads until the user signs in again.
+  */
+  bool loginRefused() const;
+
  private:
   // spot5: weak back-reference breaks the Context <-> AccessKeyFetcher
   // ownership cycle created by Context::createFromBlob().
   std::weak_ptr<cspot::Context> ctx;
 
   std::atomic<bool> keyPending = false;
+  std::atomic<bool> refused = false;
   std::string accessKey;
   long long int expiresAt = 0;  // time to refresh, half the lifetime
   long long int validUntil = 0;

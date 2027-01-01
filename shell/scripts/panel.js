@@ -193,7 +193,7 @@
   }
 
   function kind() { return !model.running ? "off" : !model.signedIn ? "out" : !model.track ? "idle" : "track"; }
-  function failed() { return model.paused ? model.failure : ""; } // gone at once when Play is pressed
+  function failed() { return model.paused || model.still ? model.failure : ""; } // gone at once when Play is pressed
   function position() {
     if (seeking) return seeking.to;
     var p = model.position + (model.paused || model.still ? 0 : Math.max(0, Date.now() - model.at));
@@ -244,7 +244,7 @@
     emit();
   }
   function press(id) {
-    if (id === "note" && kind() === "idle" && failed()) id = "play"; // the note asks for it, and has no other button
+    if (id === "note" && kind() === "idle" && model.paused && failed()) id = "play"; // the note asks for it, and has no other button
     if (id === "like") like();
     else if (id === "add" || id === "radio" || id === "settings") toggle(id);
     else if (id === "play") {

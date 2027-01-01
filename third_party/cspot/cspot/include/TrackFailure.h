@@ -16,13 +16,16 @@ struct TrackFailure {
   // with `repeated` the hold took too long and playback stopped.
   // NO_MEMORY: the system refused what the next track's entry needs. Nothing
   // was asked of the network, and playback stopped. Has no name.
+  // LOGIN_REFUSED: would be DOWNLOAD, but Spotify gives no access token for
+  // the saved login, so no track can load until the user signs in again.
   enum class Reason {
     KEY_REFUSED,
     UNAVAILABLE,
     DOWNLOAD,
     KEY_OUTDATED,
     RATE_LIMITED,
-    NO_MEMORY
+    NO_MEMORY,
+    LOGIN_REFUSED
   };
 
   Reason reason = Reason::DOWNLOAD;

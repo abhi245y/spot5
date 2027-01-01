@@ -372,7 +372,14 @@ void testCooldownBlocksEveryCaller() {
 }
 
 void testCooldownBackoff() {
+  // Sooner than five minutes only starts Spotify's limit anew, and a track
+  // must be able to wait for more than one try.
   cspot::LicenseCooldown cooldown;
+  assert(cooldown.throttled(0) > 5 * 60000 && cooldown.throttled(0) > 5 * 60000);
+  assert(cooldown.holdLimitMs > 2 * cooldown.capMs);
+  cooldown.reset();
+  cooldown.baseMs = 5000;
+  cooldown.capMs = 64000;
   for (int64_t expected : {5000, 10000, 20000, 40000, 64000, 64000}) {
     assert(cooldown.throttled(0) == expected);
   }
@@ -488,6 +495,7 @@ void testRetryAfterAndReplyLog() {
   size_t lines = 0;
   for (const auto& c : cases) {
     auto ctx = makeCtx();
+    ctx->licenseCooldown->baseMs = 5000;
     header = c.header;
     date = c.date;
     assert(fetch(ctx) == Outcome::RateLimited);

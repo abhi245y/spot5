@@ -29,6 +29,7 @@
 - Songs no longer stop with "Paused after 3 failed songs" on newer Premium accounts.
 - If Spot5 can't start at 1440p, it switches to 1080p to avoid a black screen.
 - Pairing with the Spotify app on your phone works more reliably.
+- When Spotify no longer accepts a saved login, Spot5 asks you to sign in again. Before, it said to check the network, and Home stayed empty.
 - Log files hold fewer private details.
 - We fixed several crashes and freezes that happened when connecting or changing songs.
 

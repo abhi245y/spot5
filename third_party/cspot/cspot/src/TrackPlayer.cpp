@@ -15,6 +15,7 @@
 #include <utility>      // for move
 #include <vector>       // for vector, vector<>::value_type
 
+#include "AccessKeyFetcher.h"  // for AccessKeyFetcher::loginRefused
 #include "BellLogger.h"        // for AbstractLogger
 #include "BellUtils.h"         // for BELL_SLEEP_MS
 #include "CSpotContext.h"       // for Context::session (the account type)
@@ -390,6 +391,10 @@ void TrackPlayer::runTask() {
   };
 
   auto giveUp = [&](TrackFailure::Reason reason) {
+    if (reason == TrackFailure::Reason::DOWNLOAD && ctx->accessKeys &&
+        ctx->accessKeys->loginRefused()) {
+      reason = TrackFailure::Reason::LOGIN_REFUSED;
+    }
     track->abandonned = true;
     tellHeld(false);
     if (!firstFailed) {

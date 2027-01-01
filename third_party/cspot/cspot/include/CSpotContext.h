@@ -53,10 +53,13 @@ class LicenseCooldown {
     return cooldown;
   }
 
+  // Measured on a PS5: a limited account got its next key after about five
+  // and a half minutes without any request (once not even then). Asking again
+  // after 5 s to 3 min was always refused, and kept the limit alive.
   // Set before the threads start; the tests use short ones.
-  int64_t baseMs = 5000;            // after the first 429, doubling from there
-  int64_t capMs = 64000;            // a longer Retry-After still wins
-  int64_t holdLimitMs = 10 * 60000; // one track waits this long at most
+  int64_t baseMs = 330000;          // after the first 429, doubling from there
+  int64_t capMs = 330000;           // a longer Retry-After still wins
+  int64_t holdLimitMs = 12 * 60000; // one track waits this long: two tries
 
   // 0 when a request may go out.
   int64_t remainingMs() const {

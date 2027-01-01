@@ -367,6 +367,15 @@ const rowsOf = (from, n) => Array.from({ length: n }, (_, i) => "row" + (from + 
   assert.equal(w.commands.length, sent + 1);
   show({ ...playing, track: "", title: "", paused: false });
   assert.ok(!says() && card().text.includes("Pick a song in Spot5."));
+  // Spotify limits the requests: not paused, and the song waits for minutes.
+  const waits = "Spotify is limiting requests. Playback will resume in a few minutes.";
+  show({ ...playing, still: true, failure: waits });
+  assert.ok(card().text.includes(waits));
+  show({ ...playing, track: "", title: "", still: true, failure: waits });
+  assert.ok(card().text.includes(waits));
+  const unsent = w.commands.length;
+  press("note"); // it goes on by itself
+  assert.equal(w.commands.length, unsent);
   show(playing);
   settle();
 

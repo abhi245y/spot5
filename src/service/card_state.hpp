@@ -20,7 +20,7 @@ struct CardState
     std::uint32_t duration_ms = 0, position_ms = 0;
     bool paused = true;
     bool still = false; // not paused, but silent: the position does not go on
-    std::string failure; // why playback stopped; "": it did not, or was only paused
+    std::string failure; // why playback stopped or waits; "": it plays, or was only paused
     int volume = 10;
     // The menu's own; only said when signed in.
     bool shuffle = false, repeat = false;
