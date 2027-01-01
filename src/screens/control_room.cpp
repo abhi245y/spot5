@@ -160,17 +160,13 @@ constexpr Row kPlaybackRows[] = {
      "Higher sounds better and uses more data. Lossless gives you the highest quality and uses the most data. "
      "Changes take effect on the next song or the one after.",
      Kind::stepper, Field::quality},
-    {"Console volume",
+    {"Music volume",
      "How loud music plays on this PS5, from 0 to 10. At 0 you hear nothing. At 10 you hear the full volume "
      "set on your phone.",
      Kind::slider, Field::volume},
-    {"Phone volume buttons",
-     "Use your phone's volume buttons in Spotify to turn this PS5 up or down. Turn this off to keep the "
-     "console volume separate.",
+    {"Control volume with phone", "Use your phone to control Spotify's music volume.",
      Kind::toggle, Field::phone_volume},
-    {"Background play",
-     "Music keeps playing in games and after you close Spot5. You need an ELF loader running on your PS5. "
-     "Changing this setting stops the song.",
+    {"Background play", "Music keeps playing in games and after you close or minimize Spot5.",
      Kind::toggle, Field::background},
     {"Control Center card",
      "Press the PS button to see Spot5's music controls in the Control Center. Background play needs to be on. "

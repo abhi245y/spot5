@@ -146,7 +146,7 @@ These files are unedited and show your Spotify username, console name and song t
 
 ### Settings
 
-- **Playback** — audio quality (96, 160 or 320 kbps, plus **Lossless** when your Spotify plan is Premium Platinum), volume, whether your phone's volume buttons control the console, **Background play** (on by default; switching stops the song), **Control Center card** (on by default, used with Background play) and **Lyrics** (on by default).
+- **Playback** — audio quality (96, 160 or 320 kbps, plus **Lossless** when your Spotify plan is Premium Platinum), volume, whether your phone controls the music volume, **Background play** (on by default; switching stops the song), **Control Center card** (on by default, used with Background play) and **Lyrics** (on by default).
 - **Device** — the name shown in Spotify's device list, and the time zone for Home.
 - **Account** — who is signed in, *Forget this login*, and *Song note* (off by default; a note of the current song for other apps on the console).
 - **Display** — resolution (1080p, 1440p, 4K), reduce motion, **Canvas** (off by default; also off while Reduce motion is on) and how the song menu opens.
