@@ -80,6 +80,13 @@ struct Saved
     std::string error; // for the user; then `on` is what was asked and did not happen
 };
 
+// The colours of a cover, as "#RRGGBB".
+struct Colors
+{
+    std::string image; // its address
+    std::string raw, light; // the main one; one that reads on black. Empty: Spotify has none
+};
+
 class Browser
 {
   public:
@@ -124,6 +131,8 @@ class Browser
     void places(const std::string &uri);
     // Puts the song in a place, or takes it out (take_saved()).
     void save(const std::string &uri, const std::string &place, bool on);
+    // The colours of a cover (take_colors()).
+    void colors(const std::string &image);
     // Search (take_search()). It goes ahead of everything queued, and
     // replaces a search still waiting.
     void search(const std::string &query);
@@ -150,6 +159,7 @@ class Browser
     std::shared_ptr<const screens::SearchPage> take_search();
     std::shared_ptr<const Places> take_places();
     std::vector<Saved> take_saved();
+    std::optional<Colors> take_colors();
     long long library_fetched_ms();
     // A fetch is running or waiting (searches not counted).
     bool busy();
@@ -160,10 +170,10 @@ class Browser
     struct Job
     {
         enum class Kind { refresh, resolve, open, describe, library, artist, lyrics, canvas, search, profile,
-                          profile_page, liked, places, save } kind = Kind::refresh;
+                          profile_page, liked, places, save, colors } kind = Kind::refresh;
         bool forget = false;                // refresh
         screens::PlayRequest play;          // resolve
-        std::string uri;                    // open (a track's URI for radio), artist, canvas, liked, places, save; search: the words
+        std::string uri;                    // open (a track's URI for radio), artist, canvas, liked, places, save, colors (a picture); search: the words
         std::string place;                  // save
         bool on = false;                    // save
         service::lyrics::Song song;         // lyrics
@@ -180,7 +190,7 @@ class Browser
     static bool aside(const Job &job)
     {
         return job.kind == Job::Kind::search || job.kind == Job::Kind::profile || job.kind == Job::Kind::profile_page ||
-               job.kind == Job::Kind::liked || job.kind == Job::Kind::places || job.kind == Job::Kind::save;
+               job.kind == Job::Kind::liked || job.kind == Job::Kind::places || job.kind == Job::Kind::save || job.kind == Job::Kind::colors;
     }
     static bool waited_for(const Job &job)
     {
@@ -214,6 +224,7 @@ class Browser
     void fetch_liked(const std::string &uri);
     void fetch_places(const std::string &uri);
     void send_save(const Job &job);
+    void fetch_colors(const std::string &image);
     void fetch_profile(const std::string &username);
     Reply profile_view(const std::string &username, int items);
     void fetch_profile_page(const std::string &username);
@@ -247,6 +258,7 @@ class Browser
     std::shared_ptr<const screens::SearchPage> search_;
     std::shared_ptr<const Places> places_;
     std::vector<Saved> saved_;
+    std::optional<Colors> colors_;
     long long library_fetched_ms_ = 0;
     std::size_t library_shown_ = 0; // worker thread only: items of a first load that show already
     screens::Library library_kept_; // worker thread only: the last library, for its wide art

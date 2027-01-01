@@ -266,6 +266,38 @@ void LocalEngine::set_shuffle(bool on)
     rest_context_ = handler_->contextUri();
 }
 
+std::vector<std::string> LocalEngine::upcoming() const
+{
+    int index = -1;
+    std::vector<std::string> songs = queue(index);
+    songs.erase(songs.begin(), songs.begin() + std::min<std::ptrdiff_t>(index + 1, std::ssize(songs)));
+    if (handler_->contextUri() == rest_context_)
+        songs.insert(songs.end(), rest_.begin(), rest_.end());
+    return songs;
+}
+
+bool LocalEngine::jump_ahead(std::size_t ahead)
+{
+    const std::vector<std::string> songs = upcoming();
+    int index = -1;
+    const std::size_t queued = queue(index).size(), first = static_cast<std::size_t>(index + 1);
+    if (ahead >= songs.size())
+        return false;
+    if (first + ahead < queued)
+        return jump(static_cast<int>(first + ahead));
+    // Further than the queue goes: it starts again a little before that song, as in play().
+    handler_->cutContext(first);
+    int same = -1;
+    const std::size_t kept = std::max(queue(same).size(), first) - first; // one cspot decodes already stays
+    const std::size_t start = std::max(kept, ahead > 20 ? ahead - 20 : 0);
+    const auto begin = songs.begin() + static_cast<std::ptrdiff_t>(start);
+    const auto end = begin + std::min<std::ptrdiff_t>(kQueueWindow, songs.end() - begin);
+    handler_->appendToContext({begin, end});
+    rest_.assign(end, songs.end());
+    rest_context_ = handler_->contextUri();
+    return jump(static_cast<int>(first + kept + ahead - start));
+}
+
 LocalEngine::SongName LocalEngine::song_name(const std::string &uri)
 {
     if (!names_)

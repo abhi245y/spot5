@@ -170,6 +170,10 @@ class LocalEngine : public Engine
     // For the card, which only the core has: shuffle (the songs after the playing one),
     // the sleep timer's fade, and the names of queued songs.
     void set_shuffle(bool on);
+    // All songs after the playing one, also those of a long list that are not queued yet...
+    std::vector<std::string> upcoming() const;
+    // ... and a jump to the one with `ahead` others before it.
+    bool jump_ahead(std::size_t ahead);
     bool shuffle() const { return shuffle_; }
     void set_fade(float gain) { player_->set_fade(gain); }
     struct SongName

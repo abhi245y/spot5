@@ -70,6 +70,11 @@ int main(int argc, char **argv)
     assert(!library::parse_save(R"({"data":{"applyCurations":[{"__typename":"GenericError","message":"no"}]}})"));
     assert(!library::parse_save(R"({"errors":[{}]})") && !library::parse_save(""));
 
+    std::string raw, light;
+    assert(library::parse_colors(R"({"data":{"extractedColors":[{"__typename":"ExtractedColors","colorRaw":{"hex":"#705030"},"colorLight":{"hex":"#D0A878"}}]}})", raw, light));
+    assert(raw == "#705030" && light == "#D0A878");
+    assert(!library::parse_colors(R"({"data":{"extractedColors":[{"colorRaw":{"hex":"red;"},"colorLight":null}]}})", raw, light));
+
     screens::Library library;
     library.items = items;
     screens::Library back;

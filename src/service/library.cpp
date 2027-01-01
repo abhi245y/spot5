@@ -536,6 +536,24 @@ bool parse_save(const std::string &reply)
     });
 }
 
+std::string colors_variables(const std::string &image)
+{
+    return json({{"imageUris", {image}}}).dump();
+}
+
+bool parse_colors(const std::string &reply, std::string &raw, std::string &light)
+{
+    const json doc = parse_reply(reply);
+    const json found = list(field(doc, "data"), "extractedColors");
+    const json colors = found.empty() ? json() : found[0];
+    raw = str(field(colors, "colorRaw"), "hex");
+    light = str(field(colors, "colorLight"), "hex");
+    const auto valid = [](const std::string &hex) {
+        return hex.size() == 7 && hex[0] == '#' && hex.find_first_not_of("0123456789abcdefABCDEF", 1) == std::string::npos;
+    };
+    return valid(raw) && valid(light);
+}
+
 bool parse_library_page(const std::string &reply, std::vector<screens::LibraryItem> &items, int &total)
 {
     const json doc = parse_reply(reply);

@@ -384,6 +384,17 @@ void Browser::save(const std::string &uri, const std::string &place, bool on)
     wake_.notify_all();
 }
 
+void Browser::colors(const std::string &image)
+{
+    Job job;
+    job.kind = Job::Kind::colors;
+    job.uri = image;
+    std::scoped_lock guard(lock_);
+    std::erase_if(jobs_, [](const Job &queued) { return queued.kind == Job::Kind::colors; });
+    jobs_.push_back(std::move(job));
+    wake_.notify_all();
+}
+
 void Browser::forget_library()
 {
     std::scoped_lock guard(lock_);
@@ -547,6 +558,12 @@ std::vector<Saved> Browser::take_saved()
     return std::exchange(saved_, {});
 }
 
+std::optional<Colors> Browser::take_colors()
+{
+    std::scoped_lock guard(lock_);
+    return std::exchange(colors_, std::nullopt);
+}
+
 long long Browser::library_fetched_ms()
 {
     std::scoped_lock guard(lock_);
@@ -698,6 +715,9 @@ void Browser::work(Job job)
             break;
         case Job::Kind::save:
             send_save(job);
+            break;
+        case Job::Kind::colors:
+            fetch_colors(job.uri);
             break;
         }
     }
@@ -1052,6 +1072,16 @@ void Browser::fetch_places(const std::string &uri)
         places->error = status == 401 ? outdated("load your playlists") : kNoPlaces;
     std::scoped_lock guard(lock_);
     places_ = std::move(places);
+}
+
+void Browser::fetch_colors(const std::string &image)
+{
+    Colors colors{image, {}, {}};
+    const Reply reply = graphql("fetchExtractedColors", library::kExtractedColors, library::colors_variables(image));
+    if (reply.status != 200 || !library::parse_colors(reply.body, colors.raw, colors.light))
+        colors.raw = colors.light = {};
+    std::scoped_lock guard(lock_);
+    colors_ = std::move(colors);
 }
 
 void Browser::send_save(const Job &job)

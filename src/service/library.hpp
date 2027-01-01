@@ -25,6 +25,7 @@ constexpr const char *kUserTopContent = "49ee15704de4a7fdeac65a02db20604aa11e46f
 constexpr const char *kInLibrary = "134337999233cc6fdd6b1e6dbf94841409f04a946c5c7b744b09ba0dfe5a85ed";
 constexpr const char *kEditablePlaylists = "d5c4b8096437dcc2ac9528c91dfcd299e35b747cda2f8f75d28f41f49c5092ba";
 constexpr const char *kApplyCurations = "05b739a3a73091c213385233b9d3ed8a857c2ca29d2eebadb3d04ed12e288697";
+constexpr const char *kExtractedColors = "36e90fcaea00d47c695fce31874efeb2519b97d4cd0ee1abfb4f8dc9348596ea";
 constexpr int kPageSize = 50;
 constexpr std::size_t kProfileItems = 10; // of each list on the user's page
 constexpr std::size_t kSearchSongs = 8;      // songs shown for a search
@@ -58,6 +59,9 @@ bool parse_places(const std::string &reply, std::vector<screens::SavePlace> &pla
 // applyCurations puts the song in a place or takes it out. True when Spotify did it.
 std::string save_variables(const std::string &uri, const std::string &place, bool on);
 bool parse_save(const std::string &reply);
+// fetchExtractedColors for one picture: its main colour and one that reads on black, as "#RRGGBB".
+std::string colors_variables(const std::string &image);
+bool parse_colors(const std::string &reply, std::string &raw, std::string &light);
 // Recent searches, newest first: `query` moves to the front, ten are kept.
 void remember_search(std::vector<std::string> &recent, const std::string &query);
 // ... and their cache file (searches.json). A broken file is an empty list.

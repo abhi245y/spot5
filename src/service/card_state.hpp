@@ -25,6 +25,9 @@ struct CardState
     int quality = -1, max_quality = -1; // 0..3 as Settings::quality; -1: not known yet
     int playing = -1;                   // the quality that is heard; -1: not known
     int sleep = 0, sleep_left = 0;      // the timer's choice (SleepTimer) and its seconds to go
+    std::string image;                  // the cover's address
+    std::string menu;                   // the key for service/menu_link.hpp; "": not there
+    unsigned list = 0;                  // changes when other songs are to come
 };
 
 // The second line: what comes after the playing song.
@@ -37,6 +40,24 @@ struct UpNext
     std::string from; // the list's name; "" if not known
     std::vector<Song> songs;
 };
+
+// "spotify:track:" or the like and a Spotify id.
+inline bool is_uri(const std::string &text, const std::string &start)
+{
+    return text.size() == start.size() + 22 && text.compare(0, start.size(), start) == 0 &&
+           text.find_first_not_of("0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ", start.size()) == std::string::npos;
+}
+inline bool is_song(const std::string &uri) { return is_uri(uri, "spotify:track:") || is_uri(uri, "spotify:episode:"); }
+
+// The same album cover at 64 px; any other address as it is.
+inline std::string small_cover(std::string url)
+{
+    const std::string kind = "/image/ab67616d";
+    const std::size_t at = url.find(kind);
+    if (at != std::string::npos && url.size() > at + kind.size() + 8)
+        url.replace(at + kind.size(), 8, "00004851");
+    return url;
+}
 
 // At most `limit` bytes, never ending inside a UTF-8 character.
 inline std::string cut(const std::string &text, std::size_t limit)
@@ -71,6 +92,13 @@ inline std::string to_json(const CardState &card, std::size_t share = 1)
         line["repeat"] = card.repeat;
         line["sleep"] = card.sleep;
         line["sleep_left"] = card.sleep_left;
+        if (!card.menu.empty())
+        {
+            line["menu"] = card.menu;
+            line["list"] = card.list;
+            line["image"] = card.image;
+            line["small"] = small_cover(card.image);
+        }
         if (card.max_quality >= 0 && card.quality >= 0)
         {
             line["quality"] = card.quality;

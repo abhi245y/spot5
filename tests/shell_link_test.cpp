@@ -14,6 +14,7 @@
 #include "app/config.hpp"
 #include "link.hpp"
 #include "service/card_state.hpp"
+#include "service/menu_link.hpp"
 #include "service/core_protocol.hpp"
 #include "service/list_loop.hpp"
 #include "service/sleep_timer.hpp"
@@ -359,10 +360,84 @@ void settings_of_a_wrong_type()
     assert(app::clamp_quality(9, false) == 2);
 }
 
+// The menu's own questions (service/menu_link.hpp), over a real connection.
+void menu_questions()
+{
+    const std::string key(32, 'a');
+    service::MenuLink link;
+    const int port = 20000 + static_cast<int>(getpid() % 20000);
+    assert(link.listen(key, port));
+    {
+        service::MenuLink second;
+        assert(!second.listen("", port + 1)); // never without a key
+    }
+    const auto ask = link.read("GET /" + key + "/list?of=queue&from=40&n=-3&song=spotify%3Atrack%3A1&x HTTP/1.1\r\n\r\n");
+    assert(ask && ask->name == "list" && ask->text("song") == "spotify:track:1" && ask->number("from", 30) == 30 && ask->number("n", 9) == 0);
+    assert(ask->text("x").empty() && ask->number("nothing", 5) == 0);
+    for (const char *bad : {"GET /list HTTP/1.1", "POST /aaaa/list HTTP/1.1", "GET /", ""})
+        assert(!link.read(bad));
+    assert(!link.read("GET /" + std::string(31, 'a') + "b/list HTTP/1.1\r\n\r\n") && !link.read("GET /" + key + "/list"));
+
+    const auto call = [&](const std::string &text) {
+        const int fd = socket(AF_INET, SOCK_STREAM, 0);
+        sockaddr_in address{};
+        address.sin_family = AF_INET;
+        address.sin_port = htons(static_cast<std::uint16_t>(port));
+        address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        assert(connect(fd, reinterpret_cast<sockaddr *>(&address), sizeof address) == 0);
+        assert(send(fd, text.data(), text.size(), 0) == static_cast<ssize_t>(text.size()));
+        return fd;
+    };
+    const auto next = [&] {
+        std::optional<service::MenuLink::Ask> got;
+        for (int i = 0; i < 200 && !(got = link.pump()); ++i)
+            usleep(1000);
+        return got;
+    };
+    const auto all = [](int fd) {
+        std::string text;
+        char bytes[65536];
+        for (ssize_t got; (got = recv(fd, bytes, sizeof bytes, 0)) > 0;)
+            text.append(bytes, static_cast<std::size_t>(got));
+        close(fd);
+        return text;
+    };
+    // Two at once; the second is answered first, the other one waits without holding anything up.
+    const int slow = call("GET /" + key + "/places?song=1 HTTP/1.1\r\n\r\n"), fast = call("GET /" + key + "/list HTTP/1.1\r\nA: b\r\n\r\n");
+    const auto one = next(), two = next();
+    assert(one && two && one->name == "places" && two->name == "list");
+    link.answer(two->id, "{\"total\":1}");
+    const std::string said = all(fast);
+    assert(said.starts_with("HTTP/1.1 200 OK\r\n") && said.ends_with("\r\n\r\n{\"total\":1}") && said.find("Content-Length: 11\r\n") != std::string::npos);
+    assert(link.waits(one->id) && !link.waits(two->id));
+    close(slow); // the menu was closed: nobody waits any more
+    for (int i = 0; i < 200 && link.waits(one->id); ++i, usleep(1000))
+        link.pump();
+    assert(!link.waits(one->id));
+    link.answer(one->id, "{}");
+    // Without the key.
+    const int stranger = call("GET /list HTTP/1.1\r\n\r\n");
+    assert(!next() && all(stranger).starts_with("HTTP/1.1 403"));
+
+    assert(service::is_song("spotify:track:" + std::string(22, '7')) && !service::is_song("spotify:track:7"));
+    assert(!service::is_uri("spotify:playlist:" + std::string(21, 'a') + "\"", "spotify:playlist:"));
+    assert(service::small_cover("https://i.scdn.co/image/ab67616d0000b2730123") == "https://i.scdn.co/image/ab67616d000048510123");
+    assert(service::small_cover("https://mosaic.scdn.co/300/abc") == "https://mosaic.scdn.co/300/abc" && service::small_cover("").empty());
+    service::CardState card;
+    card.menu = key;
+    card.image = "https://i.scdn.co/image/ab67616d0000b2730123";
+    assert(service::to_json(card).find("menu") == std::string::npos); // signed out: no key
+    card.signed_in = true;
+    card.title = std::string(400, '"');
+    const std::string line = service::to_json(card);
+    assert(line.size() <= 2000 && line.find("\"menu\":\"" + key) != std::string::npos && line.find("ab67616d00004851") != std::string::npos);
+}
+
 } // namespace
 
 int main()
 {
+    menu_questions();
     reader_joins_pieces();
     ring_keeps_every_frame();
     messages_split_and_join();
