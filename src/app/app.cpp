@@ -529,6 +529,8 @@ void App::run()
     // (everything is drawn at the physical size, so 4K is natively sharp).
     restore_copies(); // an app store replaced the folder
     screens::Settings settings = load_settings(paths::kSettings, default_device);
+    if (read_file(paths::kSettings).empty() && !read_file(paths::kCredentials).empty())
+        settings.news_seen.clear(); // had Spot5 before, never changed a setting
     // Before anything that can stop the app: an update cut half way is finished from here.
     static service::Updater updater;
     updater.set(settings.updates);
@@ -633,6 +635,7 @@ void App::run()
     };
     context.console_utc_minutes = utc_minutes;
     context.default_device_name = default_device;
+    context.release_notes = read_file("/app0/assets/release-notes.md");
     for (int i = 0; i < 4; ++i)
     {
         std::string data;

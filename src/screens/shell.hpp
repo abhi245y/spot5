@@ -55,6 +55,7 @@ class Shell
         artist,  // an artist opened from Home or Library
         search,  // the Search tab
         profile, // the user's own page: the picture at the end of the top bar
+        news,    // What's new and the release notes, over everything else
     };
     enum class Move
     {
@@ -77,7 +78,7 @@ class Shell
     void draw_overlays(gfx::DrawList &list, const Model &model);
 
     Context &context_;
-    std::unique_ptr<Screen> launch_, home_, playing_, menu_, page_, library_, artist_, search_, profile_;
+    std::unique_ptr<Screen> launch_, home_, playing_, menu_, page_, library_, artist_, search_, profile_, news_;
     bool menu_open_ = false;
     SongMenu song_menu_; // Options on a song, over any screen
     bool playing_open_ = false; // Triangle on Home or a page opens Now Playing; Circle closes it

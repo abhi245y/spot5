@@ -332,6 +332,7 @@ std::shared_ptr<const screens::Queue> fixture_queue()
 
 // Covers by URL: the fixture's file if downloaded, else a test cover. URLs
 // with no file are listed in missing-covers.txt (tools/preview.sh fetches them).
+std::string g_assets;
 screens::Art preview_art(const std::string &url)
 {
     static std::map<std::string, screens::Art> loaded;
@@ -340,7 +341,8 @@ screens::Art preview_art(const std::string &url)
     const TestCover &fallback = g_covers[std::hash<std::string>{}(url) % 2];
     screens::Art art{fallback.texture, fallback.palette, fallback.width, fallback.height};
     std::string data;
-    if (save::read_file(cover_file(url), &data))
+    constexpr std::string_view kOwn = "/app0/assets"; // the app's own pictures
+    if (save::read_file(url.starts_with(kOwn) ? g_assets + url.substr(kOwn.size()) : cover_file(url), &data))
     {
         int w = 0, h = 0, n = 0;
         if (std::uint8_t *px = stbi_load_from_memory(reinterpret_cast<const std::uint8_t *>(data.data()),
@@ -464,6 +466,30 @@ const std::vector<Beat> &story()
         {0.7f, nullptr, 0, nullptr, Direction::left},
         {1.8f, nullptr, kConfirm},
         {1.2f, nullptr, kConfirm, "s5-end"},
+
+        // After an update: What's new comes up by itself, a page at a time; one is turned off and on,
+        // then the release notes and back, and on to a setting.
+        {3.6f, [](Model &) { g_settings->news_seen.clear(); }, 0, "s6-news"},
+        {1.3f, nullptr, kConfirm},
+        {0.9f, nullptr, 0, nullptr, Direction::right},
+        {0.7f, nullptr, kConfirm},
+        {0.9f, nullptr, kConfirm},
+        {1.5f, nullptr, 0, nullptr, Direction::right},
+        {1.3f, nullptr, action_bit(Action::page_next)},
+        {1.6f, nullptr, action_bit(Action::north)},
+        {0.4f, nullptr, 0, nullptr, Direction::down},
+        {0.4f, nullptr, 0, nullptr, Direction::down},
+        {1.0f, nullptr, action_bit(Action::page_next)},
+        {1.0f, nullptr, kBack},
+        {0.3f, nullptr, action_bit(Action::page_next)}, // three in a row, quickly
+        {0.3f, nullptr, action_bit(Action::page_next)},
+        {1.5f, nullptr, action_bit(Action::page_next)},
+        {1.2f, nullptr, action_bit(Action::page_prev)},
+        {1.0f, nullptr, action_bit(Action::page_prev)},
+        {0.6f, nullptr, 0, nullptr, Direction::right},
+        {1.6f, nullptr, kConfirm}, // Updates, in Settings
+        {0.6f, nullptr, kBack},
+        {1.0f, nullptr, kBack, "s6-end"},
     };
     return beats;
 }
@@ -794,6 +820,21 @@ const std::vector<Beat> &script()
         {0.6f, [](Model &m) { m.update.state = screens::Update::State::ready; }, 0, "18e2-update-ready"},
         {0.6f, nullptr, action_bit(Action::confirm), "18f-update-install"},
         {0.5f, nullptr, action_bit(Action::back)},
+        {0.5f, nullptr, 0, "18f1-news-row", Direction::down},
+        {1.4f, nullptr, action_bit(Action::confirm), "24-news-look"},
+        {1.2f, nullptr, action_bit(Action::page_next), "24b-news-games"},
+        {0.5f, nullptr, 0, "24c-news-toggle", Direction::right},
+        {0.16f, nullptr, action_bit(Action::page_next), "24d-news-turning"},
+        {1.0f, nullptr, 0, "24e-news-profile"},
+        {1.2f, nullptr, action_bit(Action::page_next), "24f-news-lossless"},
+        {1.2f, nullptr, action_bit(Action::page_next), "24g-news-updates"},
+        {1.2f, nullptr, action_bit(Action::page_next), "24h-news-lyrics"},
+        {1.2f, nullptr, action_bit(Action::page_next), "24i-news-canvas"},
+        {0.9f, nullptr, action_bit(Action::back), "24j-news-row-again"},
+        {0.5f, nullptr, 0, nullptr, Direction::down},
+        {1.2f, nullptr, action_bit(Action::confirm), "24k-notes"},
+        {1.0f, nullptr, action_bit(Action::page_next), "24l-notes-scrolled"},
+        {0.9f, nullptr, action_bit(Action::back)},
         {0.6f, nullptr, 0, "18f2-logs-row", Direction::down},
         {1.0f, [](Model &m) { m.logs.state = screens::Logs::State::collecting; }, action_bit(Action::confirm), "18f3-logs-collecting"},
         {1.2f, [](Model &m) {
@@ -917,6 +958,9 @@ int main(int argc, char **argv)
     screens::Settings settings;
     g_settings = &settings;
     screens::Context context{fonts, settings};
+    settings.news_seen = screens::kNews; // it waits for its own beats
+    save::read_file(assets + "/release-notes.md", &context.release_notes);
+    g_assets = assets;
     context.art = preview_art;
     hui::ps5::ClipPlayer clips;
     std::string clip;

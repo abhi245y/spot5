@@ -317,7 +317,11 @@ struct Settings
     int minutes = 0;              // minutes in the app over all starts, up to 30 (Shell::consider_notes)
     bool star_asked = false;      // "Do you like Spot5?" was answered (screens/star_prompt.hpp)
     std::string update_skipped;   // the version the last note was about (Shell::consider_notes)
+    std::string news_seen;        // the last "What's new" that was closed (kNews)
 };
+
+// The version "What's new" is about (screens/news.cpp): it comes up once where another was seen last.
+inline constexpr const char *kNews = "1.3";
 
 // Facts for Control Room's About page.
 struct About

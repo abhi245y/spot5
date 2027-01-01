@@ -17,6 +17,7 @@
 #include "service/core_protocol.hpp"
 #include "service/list_loop.hpp"
 #include "service/sleep_timer.hpp"
+#include "screens/news.hpp"
 
 namespace
 {
@@ -312,6 +313,11 @@ void settings_of_a_wrong_type()
     }
     const screens::Settings fresh = app::load_settings("build/tests/missing-settings.json", "PS5-LivingRoom");
     assert(fresh.device_name == "PS5-LivingRoom" && !fresh.device_name_custom);
+    // What's new is for those who had Spot5 before; a first start has nothing to compare with.
+    assert(fresh.news_seen == screens::kNews && read.news_seen.empty());
+    const std::vector<screens::NoteLine> notes = screens::read_notes(app::read_file("assets/release-notes.md"));
+    assert(notes.size() > 3 && notes[0].kind == screens::NoteLine::Kind::version && notes[0].text.starts_with(screens::kNews));
+    assert(notes[1].kind == screens::NoteLine::Kind::heading && notes[2].kind == screens::NoteLine::Kind::item);
 
     assert(app::write_file(path, R"({"device_name":"PS5"})"));
     const screens::Settings migrated = app::load_settings(path, "PS5-LivingRoom");

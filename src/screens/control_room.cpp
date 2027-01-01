@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <utility>
 #include <string>
 
 #include "core/tween.hpp"
@@ -110,6 +111,8 @@ enum class Field : std::uint8_t
     song_menu,
     updates,
     check_update,
+    news,
+    notes,
     collect_logs,
     clear_cache,
     reset,
@@ -221,6 +224,10 @@ constexpr Row kAboutRows[] = {
      "Looks for a new version of Spot5 now. Spot5 checks the developer's signature on every update before "
      "installing it.",
      Kind::update, Field::check_update},
+    {"What's new", "Shows the new features again. You can turn some of them on there.",
+     Kind::action, Field::news},
+    {"Release notes", "Lists everything that is new, better and fixed in each version of Spot5.", Kind::action,
+     Field::notes},
     {"Collect logs",
      "Collects all of Spot5's logs into one ZIP file. Download it to your phone and attach it to your GitHub "
      "issue.",
@@ -243,7 +250,7 @@ constexpr int kAbout = 4;
 constexpr int kQuit = 5;
 constexpr Category kCategories[] = {
     {"Playback", kPlaybackRows, 6}, {"Display", kDisplayRows, 4}, {"Device", kDeviceRows, 2},
-    {"Account", kAccountRows, 2},   {"About", kAboutRows, 5},     {"Quit", kQuitRows, 1},
+    {"Account", kAccountRows, 2},   {"About", kAboutRows, 7},     {"Quit", kQuitRows, 1},
 };
 constexpr int kCategoryCount = 6;
 
@@ -361,6 +368,8 @@ class ControlRoom final : public Screen
 
     void enter() override
     {
+        toast_left_ = save_wait_ = 0.0f; // the last visit's "Saved" is no news now
+        toast_.snap(0.0f);
         age_ = 0.0f;
         content_age_ = -0.2f;
         leave_.running = false;
@@ -371,12 +380,19 @@ class ControlRoom final : public Screen
         close_ = false;
         column_ = Column::rail;
         scroll_.snap(0.0f);
-        if (context_.settings_at_updates) // a note said there is something to see
+        if (const SettingsAt at = std::exchange(context_.settings_at, SettingsAt::top); at != SettingsAt::top)
         {
-            category_ = previous_ = kAbout;
-            row_[kAbout] = 1;
-            column_ = Column::rows;
-            context_.settings_at_updates = false;
+            constexpr Field kFields[] = {Field::count, Field::quality, Field::updates, Field::check_update, Field::news, Field::notes};
+            for (int c = 0; c < kCategoryCount; ++c)
+                for (int r = 0; r < kCategories[c].count; ++r)
+                    if (kCategories[c].rows[r].field == kFields[static_cast<std::size_t>(at)])
+                    {
+                        category_ = previous_ = c;
+                        row_[c] = r;
+                        column_ = Column::rows;
+                    }
+            marker_.snap(rail_rect(category_).y);
+            scroll_.snap(scroll_goal());
         }
         ring_.forget();
     }
@@ -940,6 +956,14 @@ class ControlRoom final : public Screen
             break;
         }
         case Kind::action:
+            if (row.field == Field::news || row.field == Field::notes)
+            {
+                const bool news = row.field == Field::news;
+                context_.news = news ? NewsView::pages : NewsView::notes;
+                context_.settings_at = news ? SettingsAt::news : SettingsAt::notes; // and back to this row
+                feedback.play(audio::Cue::open);
+                break;
+            }
             if (row.field == Field::collect_logs)
             {
                 logs_open_ = true;
@@ -1129,6 +1153,7 @@ class ControlRoom final : public Screen
                 fresh.minutes = context_.settings.minutes;
                 fresh.star_asked = context_.settings.star_asked;
                 fresh.update_skipped = context_.settings.update_skipped;
+                fresh.news_seen = context_.settings.news_seen;
                 context_.settings = fresh;
                 mark_changed("Defaults restored");
                 break;

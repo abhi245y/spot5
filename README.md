@@ -28,7 +28,7 @@
 ## Features
 
 **Background play**
-- Music goes on in games, on the home screen, and also when you close Spot5 there. Turn it on in **Settings › Playback › Background play** (off by default). It needs the ELF loader on port 9021.
+- Music goes on in games, on the home screen, and also when you close Spot5 there. On by default; turn it off in **Settings › Playback › Background play**. It needs the ELF loader on port 9021.
 - **Control Center menu:** press the PS button and open Spot5. See the cover and move through the song. Play, pause, skip, shuffle, repeat, change the volume or mute. Pick a song from **Up next** to jump to it, change the audio quality, set a sleep timer or stop Spot5.
 - Works beside [Dcord](https://github.com/abhi245y/dcord), our Discord app for PS5.
 - Quitting from inside Spot5 (hold the touchpad, or **Settings › Quit**) stops the music.
@@ -38,7 +38,7 @@
 - **Search** for songs, artists, albums and playlists, with recent searches.
 - **Your profile** with your picture, followers, top songs and artists this month, songs you've played lately and your public playlists.
 - **Now Playing** with the queue, seeking and repeat for the whole list.
-- **Lyrics** in time with the song. Choose a line to jump there. Off by default.
+- **Lyrics** in time with the song. Choose a line to jump there. On by default.
 - **Canvas:** the short looping video some songs have, in the cover's place. Off by default.
 - **Song menu** on any song: song radio, go to album or artist, details.
 - Names in many scripts, including Japanese, Chinese, Korean, Thai, Arabic, Hebrew and Indian scripts.
@@ -46,6 +46,7 @@
 **Easy to use**
 - Everything works with the controller. No PSN.
 - **Updates** from inside Spot5. Choose **Off**, **Ask first** or **Automatic** in **Settings › About › Updates**. Spot5 checks the developer's signature before it installs an update. The update goes in after you close Spot5.
+- **What's new** shows the new features after an update, with pictures, and lets you switch them on right there. See it again, or read the **Release notes**, in **Settings › About**.
 - [Sign in](#signing-in) once, from the Spotify app on your phone or with a code. Spot5 remembers you.
 - Spot5 also shows up as a speaker in Spotify on your phone, tablet or computer.
 - Streams at 96, 160 or 320 kbps (up to 160 kbps on free accounts), and **lossless FLAC** on Premium Platinum accounts - a small LOSSLESS chip marks the songs that play lossless.
@@ -66,8 +67,10 @@
 | Song menu | First sign-in |
 | <img src="docs/screenshots/settings.jpg" alt="Settings"> | <img src="docs/screenshots/now-playing.jpg" alt="Now Playing"> |
 | Settings | Now Playing |
+| <img src="docs/screenshots/profile.jpg" alt="Your profile"> | <img src="docs/screenshots/whats-new.jpg" alt="What's new"> |
+| Your profile | What's new |
 
-The songs, covers and names in these pictures are made up, except in the Control Center picture: "Sneaky Snitch" by Kevin MacLeod.
+The songs, covers and names in these pictures are made up.
 
 ## Requirements
 
@@ -126,9 +129,9 @@ These files are unedited and show your Spotify username, console name and song t
 | Anywhere | Touchpad (hold 2 s) | Quit Spot5 |
 | Anywhere | L3 (press the left stick) | Play / pause |
 | Any song | Options | Song menu: song radio, go to album or artist, details |
-| Home, Library, Search | L1 / R1 | Move between Home, Your Library and Search |
+| Home, Library, Search, your profile | L1 / R1 | Move between them |
 | Home, Library | R3 | Refresh |
-| Home, Library, Search, pages | △ | Open Now Playing |
+| Home, Library, Search, your profile, pages | △ | Open Now Playing |
 | Your Library | L2 / R2, □ | Filter, sort |
 | Playlist page | ✕ / L1, R1 | Play from the selected song / scroll a page |
 | Now Playing | ✕ | Press the selected button: previous, play / pause, next, repeat the list |
@@ -142,11 +145,11 @@ These files are unedited and show your Spotify username, console name and song t
 
 ### Settings
 
-- **Playback** — audio quality (96, 160 or 320 kbps, plus **Lossless** when your Spotify plan is Premium Platinum), volume, whether your phone's volume buttons control the console, **Background play** (off by default; switching stops the song), **Control Center card** (on by default, used with Background play) and **Lyrics** (off by default).
+- **Playback** — audio quality (96, 160 or 320 kbps, plus **Lossless** when your Spotify plan is Premium Platinum), volume, whether your phone's volume buttons control the console, **Background play** (on by default; switching stops the song), **Control Center card** (on by default, used with Background play) and **Lyrics** (on by default).
 - **Device** — the name shown in Spotify's device list, and the time zone for Home.
 - **Account** — who is signed in, *Forget this login*, and *Song note* (off by default; a note of the current song for other apps on the console).
 - **Display** — resolution (1080p, 1440p, 4K), reduce motion, **Canvas** (off by default; also off while Reduce motion is on) and how the song menu opens.
-- **About** — version details, *Clear cache* and *Reset all settings*.
+- **About** — version details, *Updates*, *What's new*, *Release notes*, *Collect logs*, *Clear cache* and *Reset all settings*.
 - **Quit** — stop the music and close Spot5.
 
 Lyrics come from [LRCLIB](https://lrclib.net) and Lastwave Lyrics. When Lyrics is on, LRCLIB gets the song's title, artist, album and length; Lastwave Lyrics gets the same without the album.
@@ -172,7 +175,7 @@ Spot5 grows in small releases.
 - ✅ **v1.1.0** — faster artwork, names in more languages, button hints.
 - ✅ **v1.2.0** — Background play with the Control Center card, sign-in with a code, Search, Lyrics, Canvas, song menu, repeat.
 - ✅ **v1.2.1** — Fixed issue with playback for newer Premium accounts, 1440p startup fallback, Spotify display-name & PS5 console-name detection, Punjabi/Gujarati script fonts, session and log hardening.
-- ✅ **v1.3.0** — Updates from inside Spot5, your profile, a new look and launch screen, and more controls in the Control Center menu.
+- ✅ **v1.3.0** — Updates from inside Spot5, your profile, lossless audio, playback on free accounts, a new look and launch screen, What's new, and more controls in the Control Center menu.
 
 ## Releases and branches
 
