@@ -407,7 +407,7 @@ void Controller::connect()
     }
     catch (const std::exception &)
     {
-        set_state(State::Error, "Couldn't read the saved login. Choose Forget this login in Settings > Account.",
+        set_state(State::Error, "Couldn't read the saved login. Choose Log out in Settings > Account.",
                   "Can't sign in");
         return;
     }

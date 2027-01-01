@@ -44,7 +44,8 @@ constexpr Page kPages[] = {
      "page to player. The start screen moves too.",
      "/app0/assets/news/look.jpg", true, {}},
     {"Play music during games",
-     "Music keeps playing in games and after you close or minimize Spot5.",
+     "Music keeps playing in games and after you close or minimize Spot5. The Control Center menu may take a few "
+     "seconds to load.",
      "/app0/assets/news/games.jpg", true, {"Background play", &Settings::background}},
     {"A new Control Center menu",
      "Press the PS button and open the Spot5 icon. See a big cover with colours to match. Pick any song in Up next, or "

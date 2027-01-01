@@ -108,7 +108,7 @@ std::unique_ptr<LocalEngine> LocalEngine::start(const EngineConfig &config,
         ctx.config.username = login->username; // a token login learns it here
         if (ctx.config.authData.empty())
         {
-            error = "Spotify didn't accept the login. Try again, or forget it in Settings > Account.";
+            error = "Spotify didn't accept the login. Try again, or log out in Settings > Account.";
             return nullptr;
         }
     }

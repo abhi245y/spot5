@@ -166,7 +166,9 @@ constexpr Row kPlaybackRows[] = {
      Kind::slider, Field::volume},
     {"Control volume with phone", "Use your phone to control Spotify's music volume.",
      Kind::toggle, Field::phone_volume},
-    {"Background play", "Music keeps playing in games and after you close or minimize Spot5.",
+    {"Background play",
+     "Music keeps playing in games and after you close or minimize Spot5. The Control Center menu may take a few "
+     "seconds to load.",
      Kind::toggle, Field::background},
     {"Control Center card",
      "Press the PS button to see Spot5's music controls in the Control Center. Background play needs to be on. "
@@ -207,7 +209,7 @@ constexpr Row kAccountRows[] = {
      "Keeps a small file on this PS5 with the song you're playing. Other homebrew apps can use it to show what "
      "you're listening to.",
      Kind::toggle, Field::share},
-    {"Forget this login",
+    {"Log out",
      "Deletes your saved login from this PS5. You'll need to sign in again. Spotify on your phone stays signed in.",
      Kind::action, Field::forget},
 };
@@ -1789,7 +1791,7 @@ class ControlRoom final : public Screen
         switch (ask)
         {
         case Ask::forget:
-            return {"Forget this login?", "You'll need to sign in again on this PS5. Spotify on your phone stays signed in.", "Forget", true};
+            return {"Do you want to log out?", "You'll need to sign in again on this PS5. Spotify on your phone stays signed in.", "Log out", true};
         case Ask::clear:
             return {"Clear cache?",
                     "Spot5 will download covers, Home and Your Library again as you browse. Your login and settings stay.", "Clear", true};
