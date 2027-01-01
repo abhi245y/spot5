@@ -652,6 +652,7 @@ void App::run()
     const screens::About about = about_facts();
     settings.starts = std::min(settings.starts + 1, 99);
     std::int64_t save_at = sys::monotonic_us(); // when to write settings.json; 0: nothing pending
+    int minutes_kept = settings.minutes;        // as in the file; written every five, without an apply
     screens::Shell shell(context);
     PadSample samples[64];
     std::int64_t last = sys::monotonic_us();
@@ -727,8 +728,7 @@ void App::run()
             if (command == screens::Command::quit ||
                 (command == screens::Command::install_update && model.update.state == screens::Update::State::ready))
             {
-                if (save_at != 0 || context.settings_changed)
-                    save_settings(settings);
+                save_settings(settings); // the minutes too
                 quit(display);
             }
             if (command == screens::Command::check_update || command == screens::Command::download_update ||
@@ -796,9 +796,10 @@ void App::run()
                 save_at = now + 750000;
             }
         }
-        if (save_at != 0 && now >= save_at)
+        if ((save_at != 0 && now >= save_at) || settings.minutes >= minutes_kept + 5)
         {
             save_at = 0;
+            minutes_kept = settings.minutes;
             if (!save_settings(settings))
                 sys::log("[APP] could not save %s", paths::kSettings.c_str());
         }

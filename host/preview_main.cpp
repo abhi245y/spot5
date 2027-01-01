@@ -457,6 +457,13 @@ const std::vector<Beat> &story()
         {0.7f, nullptr, action_bit(Action::jump_next)},
         {0.7f, nullptr, kBack},
         {1.0f, nullptr, kBack, "s4-end"},
+        {4.0f, [](Model &) { g_settings->minutes = 30; g_settings->star_asked = false; }, 0, "s5-star"}, // the question comes after 5 s
+        {2.6f, nullptr},
+        {1.8f, nullptr, kConfirm},
+        {0.9f, nullptr, kBack},
+        {0.7f, nullptr, 0, nullptr, Direction::left},
+        {1.8f, nullptr, kConfirm},
+        {1.2f, nullptr, kConfirm, "s5-end"},
     };
     return beats;
 }
@@ -813,8 +820,14 @@ const std::vector<Beat> &script()
         // The notes: a new version, then the star, on Home.
         {1.0f, [](Model &m) { g_settings->update_skipped = "1.3.1+"; m.update.version = "1.3.1"; }, action_bit(Action::back)},
         {3.2f, [](Model &m) { m.update.state = screens::Update::State::available; }, 0, "22-note-update"},
-        {15.0f, [](Model &) { g_settings->starts = 5; }},
-        {18.0f, nullptr, 0, "23-note-star"},
+        {14.0f, nullptr}, // the note leaves
+        {8.0f, [](Model &) { g_settings->minutes = 30; }, 0, "23-star-question"},
+        {0.12f, nullptr, action_bit(Action::confirm), "23b-star-turning"},
+        {1.0f, nullptr, 0, "23c-star-code"},
+        {0.6f, nullptr, action_bit(Action::back)},
+        {0.5f, nullptr, 0, "23d-coffee-chosen", Direction::left},
+        {1.2f, nullptr, action_bit(Action::confirm), "23e-coffee-code"},
+        {1.0f, nullptr, action_bit(Action::confirm), "23f-star-answered"},
     };
     return beats;
 }

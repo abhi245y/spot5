@@ -20,6 +20,7 @@
 #include "screens/note.hpp"
 #include "screens/screen.hpp"
 #include "screens/song_menu.hpp"
+#include "screens/star_prompt.hpp"
 #include "ui/motion.hpp"
 
 #include <optional>
@@ -119,6 +120,7 @@ class Shell
     // The touchpad: a tap opens / closes Control Room; holding it quits.
     std::int64_t touch_down_us_ = 0; // when the touchpad went down (real clock); 0: up
     float touch_held_ = 0.0f;        // seconds it has been down
+    bool touch_taken_ = false;       // a menu or a question had the buttons meanwhile: no tap
     float quit_progress_ = 0.0f; // 0..1 of the hold, kept while the ring fades
     bool quit_sent_ = false;
     tween::Spring quit_shown_;
@@ -129,8 +131,10 @@ class Shell
     bool notice_stays_ = false;
     void consider_notes(const Model &model, const InputFrame &input, float dt, ui::Feedback &feedback);
     Note note_;
+    StarPrompt star_;
     float lost_ = 0.0f; // seconds since the connection went
     float still_ = 0.0f; // seconds since the last button
+    float used_ = 0.0f;  // seconds of the current minute (Settings::minutes)
 };
 
 } // namespace screens

@@ -1,4 +1,4 @@
-// spot5 - A small card in the lower left that asks or tells something once.
+// spot5 - A small card in the lower left that tells something once.
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // It never takes the controller: it slides in, waits, and leaves by itself.
@@ -11,7 +11,6 @@
 #include <vector>
 
 #include "core/tween.hpp"
-#include "screens/qr.hpp"
 #include "screens/screen.hpp"
 #include "screens/style.hpp"
 #include "ui/fonts.hpp"
@@ -23,13 +22,11 @@ namespace screens
 class Note
 {
   public:
-    // `link`: shown as a QR code; empty: the Spot5 mark stands there.
-    void show(std::string title, std::string body, const char *button, const std::string &link, float seconds)
+    void show(std::string title, std::string body, const char *button, float seconds)
     {
         title_ = std::move(title);
         body_ = std::move(body);
         button_ = button;
-        code_.encode(link);
         left_ = seconds_ = seconds;
         in_.snap(0.0f);
     }
@@ -51,8 +48,8 @@ class Note
         using namespace style;
         const ui::Fonts &fonts = context.fonts;
         const float t = in_.value;
-        const float side = code_.empty() ? 104.0f : 186.0f;
-        const float height = code_.empty() ? 148.0f : 226.0f;
+        const float side = 104.0f;
+        const float height = 148.0f;
         const float slide = context.settings.reduced_motion ? 0.0f : 60.0f * (1.0f - t);
         const gfx::Rect r{kMargin, gfx::kVirtualHeight - 64.0f - height + slide, 620.0f, height};
         list.push_opacity(tween::clamp01(t * 1.4f));
@@ -61,15 +58,12 @@ class Note
         list.rounded_rect(r, 26, Color::rgb(0x0b100e, 0.72f));
         list.bordered_rect(r, 26, kClear, 1.5f, kInk.with_alpha(0.16f));
         const float inset = (height - side) * 0.5f;
-        if (code_.empty())
-            draw_logo(list, context, {r.x + inset, r.y + inset, side, side});
-        else
-            code_.draw(list, r.x + inset, r.y + inset, side);
+        draw_logo(list, context, {r.x + inset, r.y + inset, side, side});
         const float x = r.x + 2 * inset + side + 6;
         const float width = r.x + r.w - 28 - x;
-        const float top = r.y + (code_.empty() ? 50.0f : 62.0f);
+        const float top = r.y + 50.0f;
         ui::text(list, fonts.semibold, fonts.semibold.font->fit(title_, 29, width), x, top, 29, kInk);
-        ui::paragraph(list, fonts.regular, body_, x, top + 36, 22, width, 30, kInk.with_alpha(0.74f), code_.empty() ? 1 : 2);
+        ui::paragraph(list, fonts.regular, body_, x, top + 36, 22, width, 30, kInk.with_alpha(0.74f), 1);
         const ui::Hint hint{ui::Button::touchpad, button_};
         ui::HintLayout layout = hint_layout();
         layout.size = 28.0f;
@@ -85,7 +79,6 @@ class Note
   private:
     std::string title_, body_;
     const char *button_ = "";
-    Qr code_;
     float left_ = 0.0f, seconds_ = 1.0f;
     tween::Spring in_;
 };
