@@ -29,21 +29,27 @@ def icon(name, draw_it, colour=WHITE):
     im.resize((SIZE, SIZE), Image.LANCZOS).save(OUT / f"{name}.png", optimize=True)
 
 
-def note(box, poly, oval):
-    """Two joined notes."""
-    poly((30, 22), (80, 12), (80, 26), (30, 36))
-    box(30, 26, 38, 70)
-    box(72, 16, 80, 60)
-    oval(12, 60, 38, 82)
-    oval(54, 50, 80, 72)
+def mark(size):
+    """The app's own sign, the three arcs, as a white shape."""
+    im = Image.open(HERE.parent.parent / "tools" / "icon" / "spot5-mark.png").getchannel("A")
+    im = im.point(lambda a: 0 if a < 24 else a)
+    im = im.crop(im.getbbox())
+    im.thumbnail((size * UP, size * UP), Image.LANCZOS)
+    return im
 
 
-def note_paused(box, poly, oval):
-    """The same, with a pause sign cut into the lower right corner."""
-    note(box, poly, oval)
-    box(48, 46, 96, 96, 10, CLEAR)
-    box(56, 52, 68, 90, 3)
-    box(76, 52, 88, 90, 3)
+def dock(name, paused):
+    shape = mark(78)
+    mask = Image.new("L", (SIZE * UP, SIZE * UP), 0)
+    mask.paste(shape, ((mask.width - shape.width) // 2, (mask.height - shape.height) // 2))
+    if paused:  # a pause sign cut into the lower right corner
+        d = ImageDraw.Draw(mask)
+        d.rounded_rectangle([50 * UP, 48 * UP, 96 * UP, 96 * UP], 10 * UP, fill=0)
+        for x in (58, 78):
+            d.rounded_rectangle([x * UP, 55 * UP, (x + 11) * UP, 91 * UP], 3 * UP, fill=255)
+    im = Image.new("RGBA", mask.size, WHITE)
+    im.putalpha(mask)
+    im.resize((SIZE, SIZE), Image.LANCZOS).save(OUT / f"{name}.png", optimize=True)
 
 
 def play(box, poly, oval):
@@ -108,7 +114,9 @@ def muted(box, poly, oval):
 
 
 OUT.mkdir(exist_ok=True)
-for name, draw_it in {"dock": note, "dock-paused": note_paused, "play": play, "pause": pause,
+dock("dock", False)
+dock("dock-paused", True)
+for name, draw_it in {"play": play, "pause": pause,
                       "next": forward, "previous": back, "volume": volume, "muted": muted,
                       "shuffle": shuffle, "repeat": repeat}.items():
     icon(name, draw_it)
