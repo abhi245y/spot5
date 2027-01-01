@@ -247,6 +247,13 @@ void sleep_timer()
     timer.skipped(0);
     assert(!timer.step(0, "a", 195100, 200000).pause); // the old one still sounds
     assert(!timer.step(kSecond, "b", 0, 100000).pause && timer.choice() == -1);
+    // The same, and Spotify lets the picked song wait for minutes.
+    timer.set(-1, 0);
+    timer.step(0, "a", 195000, 200000);
+    timer.skipped(0);
+    for (int s = 0; s < 330; s += 10)
+        assert(!timer.step(s * kSecond, "a", 195100, 200000, true).pause);
+    assert(!timer.step(331 * kSecond, "b", 0, 100000).pause && timer.choice() == -1);
     // Sought back to the start in the last seconds, and heard to its end then.
     timer.set(-1, 0);
     timer.step(20 * kSecond, "a", 195000, 200000);
