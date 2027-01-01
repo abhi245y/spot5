@@ -14,6 +14,9 @@
 namespace service
 {
 
+constexpr const char *kLoginRefused =
+    "Spotify no longer accepts this login. Go to Settings > Account > Log out, then sign in again.";
+
 inline std::string failure_text(const cspot::TrackFailure &failure)
 {
     std::string title = "this song";
@@ -59,6 +62,8 @@ inline std::string failure_text(const cspot::TrackFailure &failure)
         return "Paused: Spotify is still limiting requests. Press Play to try again.";
     case Reason::NO_MEMORY:
         return "Paused: Spot5 ran short of memory for the next song. Press Play to try again.";
+    case Reason::LOGIN_REFUSED:
+        return kLoginRefused;
     }
     if (failure.name.empty() && (failure.reason == Reason::UNAVAILABLE || failure.reason == Reason::KEY_OUTDATED))
         text[0] = 'T';
@@ -68,7 +73,8 @@ inline std::string failure_text(const cspot::TrackFailure &failure)
 // Playback stopped there, so the app's message stays until it goes on.
 inline bool stays(const cspot::TrackFailure &failure)
 {
-    return failure.repeated || failure.reason == cspot::TrackFailure::Reason::NO_MEMORY;
+    return failure.repeated || failure.reason == cspot::TrackFailure::Reason::NO_MEMORY ||
+           failure.reason == cspot::TrackFailure::Reason::LOGIN_REFUSED;
 }
 
 // The last failure, as the core keeps it: for the app, which may be closed, until it is told, and

@@ -529,6 +529,20 @@ void badFile() {
   reach(rig.notices == 2 && rig.held);
 }
 
+// Nothing loads because Spotify refuses the saved login: that is the reason
+// told, and not the network.
+void refusedLogin() {
+  Rig rig(1000, 60000);
+  rig.start();
+  reach(rig.notices == 1);
+  gAccessKeyDelay = 1 << 30;
+  gLoginRefused = true;
+  assert(comesTrue([&] { return rig.failed == 1; }, 30000));
+  rig.assertFailed(Reason::LOGIN_REFUSED);
+  gLoginRefused = false;
+  gAccessKeyDelay = 0;
+}
+
 // A pause that comes while the start is announced wins.
 void race() {
   App app(300, 60000);
@@ -1246,6 +1260,7 @@ const struct {
     {"no-token", noToken},
     {"skip-to-slow", skipToSlow},
     {"bad-file", badFile},
+    {"refused-login", refusedLogin},
     {"race", race},
     {"skipped", skipped},
     {"next", next},

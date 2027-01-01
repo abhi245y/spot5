@@ -250,7 +250,7 @@ void CoreEngine::handle(const std::string &text)
             failure_ = cspot::TrackFailure{
                 static_cast<cspot::TrackFailure::Reason>(
                     std::clamp(from.value("reason", 2), 0,
-                              static_cast<int>(cspot::TrackFailure::Reason::NO_MEMORY))),
+                              static_cast<int>(cspot::TrackFailure::Reason::LOGIN_REFUSED))),
                 from.value("name", std::string()), from.value("repeated", false)};
         }
         if (message.contains("position"))

@@ -104,6 +104,8 @@ class Browser
     Browser(const Browser &) = delete;
     Browser &operator=(const Browser &) = delete;
 
+    // Spotify does not accept the saved login for anything but the connection.
+    bool login_refused() const;
     // Fetch Home again (the caller decides how often). `forget`: drop the
     // metadata kept in memory first, so every title and cover is fetched anew.
     void refresh(bool forget = false);
@@ -235,7 +237,7 @@ class Browser
     std::string timezone_; // under lock_ (set_timezone from the controller thread)
     std::string country_, catalogue_; // under lock_ (set_market, likewise)
     home::MetadataHeader metadata_header();
-    std::shared_ptr<cspot::AccessKeyFetcher> keys_; // worker thread only
+    std::shared_ptr<cspot::AccessKeyFetcher> keys_; // worker thread only, but for login_refused()
 
     // Worker thread only.
     std::vector<home::Section> sections_;
