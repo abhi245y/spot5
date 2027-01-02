@@ -15,6 +15,13 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/abhi245y/spot5/releases/latest"><picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/abhi245y/spot5/stats/download-dark.svg">
+    <img src="https://raw.githubusercontent.com/abhi245y/spot5/stats/download-light.svg" alt="Download Spot5" width="320">
+  </picture></a>
+</p>
+
+<p align="center">
   <img src="https://img.shields.io/badge/platform-PS5%20(homebrew)-1ed760" alt="Platform: PS5 homebrew">
   <img src="https://img.shields.io/badge/firmware-up%20to%2014.42-1ed760" alt="Firmware up to 14.42">
   <img src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue" alt="License: GPL-3.0-or-later">

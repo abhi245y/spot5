@@ -110,7 +110,7 @@ included.
 
 | Typeface | Copyright | Licence |
 | --- | --- | --- |
-| Inter Regular, SemiBold | (c) 2016 The Inter Project Authors | SIL Open Font License 1.1 (`assets/fonts/Inter-LICENSE.txt`) |
+| Inter Regular, SemiBold; Inter Display Medium, Bold in `tools/download-button/` (Latin letters only) | (c) 2016 The Inter Project Authors | SIL Open Font License 1.1 (`assets/fonts/Inter-LICENSE.txt`) |
 | Montserrat Medium | (c) 2011 The Montserrat Project Authors | SIL Open Font License 1.1 (`assets/fonts/Montserrat-LICENSE.txt`) |
 | DejaVu Sans Mono | (c) 2003 Bitstream, Inc.; DejaVu changes are public domain | Bitstream Vera licence (`assets/fonts/DejaVu-LICENSE.txt`) |
 | Press Start 2P | (c) 2012 The Press Start 2P Project Authors | SIL Open Font License 1.1 (`assets/fonts/PressStart2P-LICENSE.txt`) |
