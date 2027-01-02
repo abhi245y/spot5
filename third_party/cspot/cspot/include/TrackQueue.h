@@ -310,7 +310,9 @@ class TrackQueue : public bell::Task {
                              std::shared_ptr<QueuedTrack>& current);
 
  private:
-  static const int MAX_TRACKS_PRELOAD = 3;
+  // spot5: the song that plays and the next one. Each costs a key request when
+  // a list starts, and Spotify counts those.
+  static const int MAX_TRACKS_PRELOAD = 2;
 
   std::shared_ptr<cspot::AccessKeyFetcher> accessKeyFetcher;
   std::shared_ptr<cspot::AudioFilesFetcher> audioFilesFetcher;
