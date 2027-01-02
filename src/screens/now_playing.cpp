@@ -174,13 +174,18 @@ class NowPlaying final : public Screen
         else if (model.track.art != current_.art)
         {
             // The cover arrived after the track: fade it in and ease the
-            // colours from the name-based guess to the cover's own.
+            // colours from the name-based guess to the cover's own. The full
+            // size replacing its small stand-in is the same picture: no fade.
+            const bool first = !current_.art;
             current_.art = model.track.art;
             if (model.track.has_palette)
                 current_.palette = model.track.palette;
             apply_palette(false);
-            art_in_.snap(0.0f);
-            art_in_.target = 1.0f;
+            if (first)
+            {
+                art_in_.snap(0.0f);
+                art_in_.target = 1.0f;
+            }
         }
         // spot5: the flag follows the track's format, and a format can change
         // without a new id (a replay that fell back to ogg, or back to FLAC).
