@@ -10,8 +10,8 @@
 </p>
 
 <p align="center">
-  <b><a href="https://discord.gg/khgDKpG7tZ">Join our Discord</a></b> for early updates, test versions and faster help (shared with Dcord).<br>
-  If you like Spot5, you can <b><a href="https://ko-fi.com/abhi245y">buy me a coffee on Ko-fi</a></b>.
+  <b><a href="https://discord.gg/khgDKpG7tZ">Join our Discord</a></b> for early updates, test versions and faster help.<br>
+  If you like Spot5, you can <b><a href="https://ko-fi.com/abhi245y">buy me a coffee</a></b>.
 </p>
 
 <p align="center">
@@ -33,6 +33,7 @@
 - **Control Center menu:** press the PS button and open the Spot5 icon. See a big cover with colours to match. Play, pause, skip, move through the song, shuffle, repeat, change the volume or mute. Scroll through the whole queue with covers in **Up next** and pick a song to jump to it. **Song radio** has 50 similar songs, and you can start with any of them. Open the gear for audio quality, the sleep timer and Stop Spot5.
 - Works beside [Dcord](https://github.com/abhi245y/dcord), our Discord app for PS5.
 - Quitting from inside Spot5 (hold the touchpad, or **Settings › Quit**) stops the music.
+- Works for free and premium users (new and old).
 
 **Your music**
 - **Home**, **Your Library**, playlist, album and artist pages.
@@ -72,8 +73,6 @@
 | <img src="docs/screenshots/profile.jpg" alt="Your profile"> | <img src="docs/screenshots/whats-new.jpg" alt="What's new"> |
 | Your profile | What's new |
 
-Most of these pictures were taken on a PS5. Lyrics, Your Library, First sign-in and Your profile are previews made on a PC, with made-up songs and names.
-
 ## Requirements
 
 - A jailbroken PS5 that runs homebrew apps, firmware up to 14.42. Tested on 13.00 and 14.42; other versions are expected to work, and reports are welcome. You also need:
@@ -89,6 +88,11 @@ Most of these pictures were taken on a PS5. Lyrics, Your Library, First sign-in 
    From a source checkout this is one command: `make deploy PS5_HOST=<console IP>`.
 3. **Register it.** Use your homebrew launcher to register the folder. A **Spot5** tile appears on the home screen.
 4. **Launch Spot5** and [sign in](#signing-in).
+
+## You can also find the app on below stores
+
+- [Prospero store](https://prosperostore.net/app/PPSA99061)
+- [Recomp Store](https://recompstore.com/game/PPSA99061)
 
 ### Signing in
 
