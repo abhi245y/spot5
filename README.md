@@ -10,7 +10,8 @@
 </p>
 
 <p align="center">
-  <b><a href="https://discord.gg/khgDKpG7tZ">Join our Discord</a></b> for early updates, test versions and faster help (shared with Dcord).
+  <b><a href="https://discord.gg/khgDKpG7tZ">Join our Discord</a></b> for early updates, test versions and faster help (shared with Dcord).<br>
+  If you like Spot5, you can <b><a href="https://ko-fi.com/abhi245y">buy me a coffee on Ko-fi</a></b>.
 </p>
 
 <p align="center">
@@ -71,7 +72,7 @@
 | <img src="docs/screenshots/profile.jpg" alt="Your profile"> | <img src="docs/screenshots/whats-new.jpg" alt="What's new"> |
 | Your profile | What's new |
 
-The songs, covers and names in these pictures are made up, except in the song menu picture.
+Most of these pictures were taken on a PS5. Lyrics, Your Library, First sign-in and Your profile are previews made on a PC, with made-up songs and names.
 
 ## Requirements
 
@@ -164,7 +165,6 @@ Lyrics come from [LRCLIB](https://lrclib.net) and Lastwave Lyrics. When Lyrics i
 
 ## In the works
 
-- Add songs to Liked Songs and to your playlists
 - More than one Spotify account on one console
 - Quieter music during a Dcord call
 
