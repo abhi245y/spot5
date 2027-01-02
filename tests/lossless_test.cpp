@@ -633,6 +633,7 @@ void testPreloadFallback() {
   playback->innerFrame.state.has_playing_track_index = true;
   playback->innerFrame.state.playing_track_index = 0;
   queue.updateTracks(0, true);
+  int first = 0;  // the song at the head of the queue
   auto ready = [&](std::shared_ptr<cspot::QueuedTrack> prev, int index,
                    AudioFormat format) {
     const auto deadline = std::chrono::steady_clock::now() +
@@ -649,13 +650,12 @@ void testPreloadFallback() {
       std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
     assert(track && track->state == cspot::QueuedTrack::State::READY);
-    assert(offset == index && track->ref.uri == refs[index].uri);
+    assert(offset == index - first && track->ref.uri == refs[index].uri);
     assert(track->getFileFormat() == format);
     return track;
   };
   auto a = ready(nullptr, 0, AudioFormat_FLAC_FLAC);
   auto b = ready(a, 1, AudioFormat_FLAC_FLAC);
-  auto c = ready(b, 2, AudioFormat_FLAC_FLAC);
 
   // As in TrackPlayer::giveUp, with A still at the head.
   assert(ready(nullptr, 0, AudioFormat_FLAC_FLAC) == a);
@@ -665,7 +665,13 @@ void testPreloadFallback() {
   assert(!streak.add(queue.preloadAfter(a)));
   auto next = ready(a, 1, AudioFormat_OGG_VORBIS_320);
   assert(next != b);
-  assert(ready(next, 2, AudioFormat_OGG_VORBIS_320) != c);
+  // It is heard, so the queue goes on past A and loads what follows.
+  std::shared_ptr<cspot::QueuedTrack> heard;
+  assert(queue.notifyTrackReached(next->identifier, heard) ==
+         cspot::TrackQueue::Reached::CONSUMED_PENDING);
+  assert(heard == next);
+  first = 1;
+  ready(next, 2, AudioFormat_OGG_VORBIS_320);
   queue.stopTask();
 }
 

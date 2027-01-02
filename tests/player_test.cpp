@@ -261,6 +261,9 @@ struct App {
   std::function<void(Type)> hook;
   std::vector<std::string> heard;  // the songs that gave sound, by id
   std::string entry;               // what the queue calls the last of them
+  // Say that a song is heard, as the speaker does. Only then the queue goes on
+  // and loads the one after the next.
+  std::atomic<bool> tells{false};
 
   App(int waitMs, int holdLimitMs) : ctx(limitedCtx(waitMs, holdLimitMs)) {
     spirc = std::make_shared<cspot::SpircHandler>(ctx);
@@ -280,10 +283,15 @@ struct App {
     spirc->getTrackPlayer()->setDataCallback(
         [this](uint8_t*, size_t size, std::string_view from) {
           const auto song = spirc->getTrackQueue()->getTrackInfo(from).trackId;
-          std::scoped_lock lock(mutex);
-          if (song.empty()) return size;  // just replaced, and about to stop
-          entry = from;
-          if (heard.empty() || heard.back() != song) heard.push_back(song);
+          bool another = false;
+          {
+            std::scoped_lock lock(mutex);
+            if (song.empty()) return size;  // just replaced, and about to stop
+            entry = from;
+            another = heard.empty() || heard.back() != song;
+            if (another) heard.push_back(song);
+          }
+          if (another && tells) spirc->notifyAudioReachedPlayback(from);
           return size;
         });
     spirc->subscribeToMercury();
@@ -482,7 +490,9 @@ void rested() {
   assert(gPosts == had);
   gGrants = 2;
   gAccessKeyDelay = 0;
-  reach(gPosts == had + 2);
+  reach(gPosts == had + 1);
+  pause(300ms);  // and the one after it waits until this one is heard
+  assert(gPosts == had + 1);
   assert(rig.notices == 0 && rig.failed == 0);
 }
 
@@ -700,6 +710,7 @@ void replaceSlow() {
 // held one is the second, or Previous left another song loaded behind it.
 void replaceNext(bool second, bool back = false) {
   App app(300, 60000);
+  app.tells = true;
   gGrants = second ? 1 : 0;
   app.loadHeld();
   if (back) {
@@ -759,6 +770,12 @@ void replaceGivenUp(bool last, bool other = false) {
   if (!last) {
     app.receive(MessageType_kMessageTypeReplace, 0, other, list);
     pause(200ms);
+    if (!other) {  // now it is heard
+      std::unique_lock lock(app.mutex);
+      const std::string entry = app.entry;
+      lock.unlock();
+      app.spirc->notifyAudioReachedPlayback(entry);
+    }
     gLength = 5;
     reach(app.heardAre({next, 3 - next}));
   }
@@ -1018,6 +1035,7 @@ void seekSlow(bool paused, bool opening) {
 // that song is needed, nobody notices.
 void noRoomOnce() {
   App app(300, 60000);
+  app.tells = true;
   gLength = INT_MAX / 2;
   gGrants = 3;
   gRoom = 1;
@@ -1102,8 +1120,11 @@ void haltReplaced(Instead what) {
   } else {
     gRoom = 1;
     app.load();
-    reach(app.heardAre(what == Instead::ROW ? std::vector<size_t>{0, 2}
-                                            : std::vector<size_t>{0, 1, 2}));
+    // Nobody says that a song is heard, so the list stays at its first: that one
+    // and the next are all that is loaded.
+    reach(app.heardAre(what == Instead::ROW    ? std::vector<size_t>{0, 2}
+                       : what == Instead::LIST ? std::vector<size_t>{0, 1}
+                                               : std::vector<size_t>{0, 1, 2}));
   }
   assert(once && app.count(Type::TRACK_FAILED) == 0);
   for (const int paused : app.all(Type::PLAY_PAUSE)) assert(!paused);
