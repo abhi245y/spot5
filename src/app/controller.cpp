@@ -41,6 +41,9 @@ constexpr int kMaxCoreFailures = 3;
 // where the limit is. A guess, for real logs to correct: this many new songs in 10 minutes is skipping.
 constexpr std::size_t kManySongs = 8;
 constexpr std::int64_t kSlowMs = 10 * 60 * 1000;
+// Fast skipping gets there sooner: the 7th key within 30 seconds was refused (2027-01-02).
+constexpr std::size_t kFastSongs = 5;
+constexpr std::int64_t kFastMs = 60 * 1000;
 
 std::int64_t now_ms()
 {
@@ -1425,7 +1428,8 @@ void Controller::publish_now_playing()
         song_times_.push_back(at);
         while (at - song_times_.front() > kSlowMs)
             song_times_.pop_front();
-        if (song_times_.size() >= kManySongs)
+        const std::size_t songs = song_times_.size();
+        if (songs >= kManySongs || (songs >= kFastSongs && at - song_times_[songs - kFastSongs] <= kFastMs))
         {
             song_times_.clear(); // said once, then counted anew
             set_notice("Take it slow for a few minutes. Skipping through many songs can make Spotify pause your music.");
