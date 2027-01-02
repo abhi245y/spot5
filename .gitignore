@@ -34,3 +34,7 @@ tests/home-fixture/
 
 # Scratch dirs (agent work, decoder experiments).
 tmp/
+
+# Local proof of concept, not part of the app.
+/poc/
+/build-poc/
