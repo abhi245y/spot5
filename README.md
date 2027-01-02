@@ -28,12 +28,12 @@
 
 ## Features
 
+**Works with free and premium users (new and old).**
 **Background play**
 - Music goes on in games, on the home screen, and also when you close Spot5 there. On by default; turn it off in **Settings › Playback › Background play**. It needs the ELF loader on port 9021.
 - **Control Center menu:** press the PS button and open the Spot5 icon. See a big cover with colours to match. Play, pause, skip, move through the song, shuffle, repeat, change the volume or mute. Scroll through the whole queue with covers in **Up next** and pick a song to jump to it. **Song radio** has 50 similar songs, and you can start with any of them. Open the gear for audio quality, the sleep timer and Stop Spot5.
 - Works beside [Dcord](https://github.com/abhi245y/dcord), our Discord app for PS5.
 - Quitting from inside Spot5 (hold the touchpad, or **Settings › Quit**) stops the music.
-- Works for free and premium users (new and old).
 
 **Your music**
 - **Home**, **Your Library**, playlist, album and artist pages.
